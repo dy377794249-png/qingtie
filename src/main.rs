@@ -1,17 +1,20 @@
 #![windows_subsystem = "windows"]
 
 mod clipboard;
+mod img;
 mod model;
 mod settings;
 mod ui;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::mem::size_of;
 use std::ptr;
 use std::thread::sleep;
 use std::time::Duration;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE,
     DWMWCP_ROUND,
@@ -25,7 +28,11 @@ use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, GetClipboardSequenceNumber, RemoveClipboardFormatListener,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_QUERY};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -36,8 +43,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_ESCAPE, VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
@@ -123,6 +130,7 @@ pub struct App {
     pub settings_recording: bool,
     pub settings_note: Option<(String, bool)>,
     pub settings_prev: HWND,
+    pub thumbs: RefCell<HashMap<u64, ui::Thumb>>,
 }
 
 impl App {
@@ -274,6 +282,7 @@ impl App {
     }
 
     fn rebuild_fonts(&mut self) {
+        self.thumbs.borrow_mut().clear();
         unsafe {
             self.fonts.destroy();
             self.fonts = Fonts::new(self.scale);
@@ -378,9 +387,43 @@ impl App {
     }
 
     fn clipboard_put(&mut self, entry: &Entry) -> bool {
-        let ok = if entry.is_image() {
+        let ok = if entry.is_file() {
+            clipboard::set_files_clipboard(self.hwnd, &entry.paths)
+        } else if entry.is_image() {
             match std::fs::read(self.store.image_path(entry)) {
-                Ok(bytes) => clipboard::set_image_clipboard(self.hwnd, &bytes),
+                Ok(bytes) => {
+                    if entry.image.to_ascii_lowercase().ends_with(".png") {
+                        match img::decode_to_rgba(&bytes) {
+                            Some((rgba, w, h)) => {
+                                let dibv5 = img::rgba_to_dibv5(&rgba, w, h);
+                                let dib = img::rgba_to_dib24(&rgba, w, h, [255, 255, 255]);
+                                clipboard::set_image_clipboard_formats(
+                                    self.hwnd,
+                                    Some(&bytes),
+                                    dibv5.as_deref(),
+                                    dib.as_deref(),
+                                )
+                            }
+                            None => false,
+                        }
+                    } else {
+                        // 旧版历史里的原始 .dib：能解码就升级为 PNG + V5 + 24 位，失败则按原格式贴出
+                        match img::dib_to_rgba(&bytes) {
+                            Some((rgba, w, h)) => {
+                                let png = img::encode_png(&rgba, w, h);
+                                let dibv5 = img::rgba_to_dibv5(&rgba, w, h);
+                                let dib = img::rgba_to_dib24(&rgba, w, h, [255, 255, 255]);
+                                clipboard::set_image_clipboard_formats(
+                                    self.hwnd,
+                                    png.as_deref(),
+                                    dibv5.as_deref(),
+                                    dib.as_deref(),
+                                )
+                            }
+                            None => clipboard::set_legacy_dib_clipboard(self.hwnd, &bytes),
+                        }
+                    }
+                }
                 Err(_) => false,
             }
         } else {
@@ -394,12 +437,39 @@ impl App {
         ok
     }
 
+    pub fn notify_tray(&self, title: &str, body: &str, warning: bool) {
+        if !self.tray_added {
+            return;
+        }
+        unsafe {
+            let mut nid = NOTIFYICONDATAW {
+                cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: self.hwnd,
+                uID: 1,
+                uFlags: NIF_INFO,
+                ..Default::default()
+            };
+            for (i, ch) in title.encode_utf16().take(63).enumerate() {
+                nid.szInfoTitle[i] = ch;
+            }
+            for (i, ch) in body.encode_utf16().take(255).enumerate() {
+                nid.szInfo[i] = ch;
+            }
+            nid.dwInfoFlags = if warning { NIIF_WARNING } else { NIIF_INFO };
+            let ok = Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool();
+            dlog(
+                self,
+                &format!("notify_tray ok={ok} warning={warning}: {title} / {body}"),
+            );
+        }
+    }
+
     fn restore_target(&self, target: HWND, focus: HWND, do_paste: bool) {
         unsafe {
-            dlog(self, &format!("restore: target={:?} fg_before={:?}", target.0, GetForegroundWindow().0));
             if target.0.is_null() || !IsWindow(Some(target)).as_bool() {
                 return;
             }
+            dlog(self, &format!("restore: target={:?} fg_before={:?}", target.0, GetForegroundWindow().0));
             let ok_fg = SetForegroundWindow(target);
             let mut tries = 0;
             for _ in 0..20 {
@@ -412,10 +482,38 @@ impl App {
             restore_focus_across_threads(target, focus);
             sleep(Duration::from_millis(30));
             dlog(self, &format!("restore: setfg={:?} tries={tries} fg_now={:?}", ok_fg, GetForegroundWindow().0));
-            if do_paste {
-                let sent = send_ctrl_v();
-                sleep(Duration::from_millis(30));
-                dlog(self, &format!("restore: sendinput={sent:?} fg_after={:?}", GetForegroundWindow().0));
+            if !do_paste {
+                return;
+            }
+            let target_elevated = window_process_elevated(target);
+            let self_elevated = current_process_elevated();
+            let simulate_uipi = std::env::var_os("QINGTIE_SIMULATE_UIPI").is_some();
+            dlog(self, &format!("restore: target_elevated={target_elevated} self_elevated={self_elevated} simulate={simulate_uipi}"));
+            if (target_elevated && !self_elevated) || simulate_uipi {
+                self.notify_tray(
+                    "轻贴",
+                    "目标窗口以管理员权限运行，无法自动粘贴。内容已复制到剪贴板，请按 Ctrl+V 手动粘贴。",
+                    true,
+                );
+                return;
+            }
+            if GetForegroundWindow() != target {
+                self.notify_tray(
+                    "轻贴",
+                    "无法切回目标窗口，内容已在剪贴板，请按 Ctrl+V 手动粘贴。",
+                    true,
+                );
+                return;
+            }
+            let sent = send_ctrl_v();
+            sleep(Duration::from_millis(30));
+            dlog(self, &format!("restore: sendinput={sent:?} fg_after={:?}", GetForegroundWindow().0));
+            if sent.0 == 0 || sent.1 == 0 {
+                self.notify_tray(
+                    "轻贴",
+                    "自动粘贴被系统拦截，内容已在剪贴板，请按 Ctrl+V 手动粘贴。",
+                    true,
+                );
             }
         }
     }
@@ -480,6 +578,7 @@ impl App {
         let Some((entry, index)) = self.store.take_out(id) else {
             return;
         };
+        self.thumbs.borrow_mut().remove(&id);
         if let Some(old) = self.undo.take() {
             self.store.drop_file(&old.entry);
         }
@@ -499,6 +598,7 @@ impl App {
         if model::now_ms().saturating_sub(u.at) > UNDO_WINDOW_MS {
             if let Some(u) = self.undo.take() {
                 self.store.drop_file(&u.entry);
+                self.thumbs.borrow_mut().remove(&u.entry.id);
             }
             self.status = None;
             self.finish_timer_if_idle();
@@ -545,6 +645,7 @@ impl App {
             if now.saturating_sub(u.at) > UNDO_WINDOW_MS {
                 if let Some(u) = self.undo.take() {
                     self.store.drop_file(&u.entry);
+                    self.thumbs.borrow_mut().remove(&u.entry.id);
                 }
             }
         }
@@ -681,9 +782,29 @@ impl App {
             };
             let changed = match clip {
                 Clip::Text(text) => self.store.add_text(&text, &app_name),
-                Clip::Image { dib, width, height } => {
-                    self.store.add_image(&dib, width, height, &app_name)
-                }
+                Clip::Files(paths) => self.store.add_files(&paths, &app_name),
+                Clip::Png(bytes) => match img::decode_to_rgba(&bytes) {
+                    Some((_, w, h)) => self.store.add_image_png(&bytes, w, h, &app_name),
+                    None => false,
+                },
+                Clip::Jpeg(bytes) => match img::decode_to_rgba(&bytes) {
+                    Some((rgba, w, h)) => match img::encode_png(&rgba, w, h) {
+                        Some(png) => self.store.add_image_png(&png, w, h, &app_name),
+                        None => false,
+                    },
+                    None => false,
+                },
+                Clip::Image {
+                    dib,
+                    width,
+                    height,
+                } => match img::dib_to_rgba(&dib) {
+                    Some((rgba, w, h)) => match img::encode_png(&rgba, w, h) {
+                        Some(png) => self.store.add_image_png(&png, w, h, &app_name),
+                        None => self.store.add_image(&dib, width, height, &app_name),
+                    },
+                    None => self.store.add_image(&dib, width, height, &app_name),
+                },
             };
             if changed {
                 if IsWindowVisible(self.hwnd).as_bool() {
@@ -897,6 +1018,7 @@ impl App {
             self.store.drop_file(&u.entry);
         }
         self.store.clear_all();
+        self.thumbs.borrow_mut().clear();
         self.status = None;
         self.finish_timer_if_idle();
         self.refresh_list();
@@ -993,6 +1115,48 @@ impl App {
                 MB_OK | MB_ICONINFORMATION,
             );
         }
+    }
+}
+
+unsafe fn token_elevated(process: HANDLE) -> Option<bool> {
+    let mut tok = HANDLE(ptr::null_mut());
+    if OpenProcessToken(process, TOKEN_QUERY, &mut tok).is_err() {
+        return None;
+    }
+    let mut elev: u32 = 0;
+    let mut ret: u32 = 0;
+    let res = GetTokenInformation(
+        tok,
+        TokenElevation,
+        Some(&mut elev as *mut u32 as *mut core::ffi::c_void),
+        size_of::<u32>() as u32,
+        &mut ret,
+    );
+    let _ = CloseHandle(tok);
+    if res.is_ok() {
+        Some(elev != 0)
+    } else {
+        None
+    }
+}
+
+unsafe fn current_process_elevated() -> bool {
+    token_elevated(GetCurrentProcess()).unwrap_or(false)
+}
+
+unsafe fn window_process_elevated(hwnd: HWND) -> bool {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 {
+        return false;
+    }
+    match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+        Ok(p) => {
+            let e = token_elevated(p).unwrap_or(false);
+            let _ = CloseHandle(p);
+            e
+        }
+        Err(_) => false,
     }
 }
 
@@ -1561,6 +1725,7 @@ fn main() {
             settings_recording: false,
             settings_note: None,
             settings_prev: HWND(ptr::null_mut()),
+            thumbs: RefCell::new(HashMap::new()),
         });
         let app_ptr: *mut App = &mut *boxed;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);

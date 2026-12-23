@@ -94,11 +94,17 @@ pub struct Entry {
     pub app: String,
     #[serde(default)]
     pub hash: u64,
+    #[serde(default)]
+    pub paths: Vec<String>,
 }
 
 impl Entry {
     pub fn is_image(&self) -> bool {
         self.kind == "image"
+    }
+
+    pub fn is_file(&self) -> bool {
+        self.kind == "file"
     }
 }
 
@@ -233,6 +239,9 @@ impl Store {
             if entry.text.is_empty() {
                 entry.text = old.text;
             }
+            if entry.paths.is_empty() {
+                entry.paths = old.paths;
+            }
             entry.id = old.id;
             entry.pinned = old.pinned;
             entry.pinned_at = old.pinned_at;
@@ -287,6 +296,7 @@ impl Store {
             pinned_at: 0,
             app: app.to_string(),
             hash,
+            paths: Vec::new(),
         };
         self.insert_or_bump(entry)
     }
@@ -316,6 +326,7 @@ impl Store {
                 pinned_at: 0,
                 app: app.to_string(),
                 hash,
+                paths: Vec::new(),
             };
             return self.insert_or_bump(entry);
         }
@@ -338,6 +349,66 @@ impl Store {
             pinned_at: 0,
             app: app.to_string(),
             hash,
+            paths: Vec::new(),
+        };
+        self.insert_or_bump(entry)
+    }
+
+    pub fn add_files(&mut self, raw_paths: &[String], app: &str) -> bool {
+        let paths: Vec<String> = raw_paths
+            .iter()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .take(200)
+            .collect();
+        if paths.is_empty() {
+            return false;
+        }
+        let joined = paths.join("\n");
+        let hash = fnv1a(joined.as_bytes());
+        let entry = Entry {
+            id: self.alloc_id(),
+            kind: "file".into(),
+            text: String::new(),
+            image: String::new(),
+            width: 0,
+            height: 0,
+            bytes: 0,
+            created_at: now_ms(),
+            pinned: false,
+            pinned_at: 0,
+            app: app.to_string(),
+            hash,
+            paths,
+        };
+        self.insert_or_bump(entry)
+    }
+
+    pub fn add_image_png(&mut self, png: &[u8], width: u32, height: u32, app: &str) -> bool {
+        if png.len() < 8 || width == 0 || height == 0 {
+            return false;
+        }
+        let hash = fnv1a(png);
+        let id = self.alloc_id();
+        let name = format!("{id}.png");
+        let path = self.data_dir.join("images").join(&name);
+        if fs::write(&path, png).is_err() {
+            return false;
+        }
+        let entry = Entry {
+            id,
+            kind: "image".into(),
+            text: String::new(),
+            image: name,
+            width,
+            height,
+            bytes: png.len() as u64,
+            created_at: now_ms(),
+            pinned: false,
+            pinned_at: 0,
+            app: app.to_string(),
+            hash,
+            paths: Vec::new(),
         };
         self.insert_or_bump(entry)
     }
@@ -397,6 +468,17 @@ impl Store {
             let mut text: String = entry.text.chars().take(80).collect();
             if entry.is_image() {
                 text = "图片".to_string();
+            } else if entry.is_file() {
+                text = entry
+                    .paths
+                    .iter()
+                    .take(8)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(100)
+                    .collect();
             }
             let init = pinyin_initials(&text);
             self.initials_cache.insert(id, init);
@@ -410,7 +492,7 @@ impl Store {
         let mut pinned: Vec<usize> = Vec::new();
         let mut normal: Vec<usize> = Vec::new();
         for idx in 0..self.entries.len() {
-            let (kind, pinned_flag, pinned_at, created_at, app, text) = {
+            let (kind, pinned_flag, pinned_at, created_at, app, text, paths_lower) = {
                 let e = &self.entries[idx];
                 (
                     e.kind.clone(),
@@ -419,6 +501,7 @@ impl Store {
                     e.created_at,
                     e.app.to_lowercase(),
                     e.text.to_lowercase(),
+                    e.paths.join(" ").to_lowercase(),
                 )
             };
             let matches = if q.is_empty() {
@@ -427,6 +510,11 @@ impl Store {
                 "图片 image 截图 图像".contains(&q)
                     || app.contains(&q)
                     || self.initials_of(idx).to_lowercase().contains(&q)
+            } else if kind == "file" {
+                paths_lower.contains(&q)
+                    || app.contains(&q)
+                    || self.initials_of(idx).contains(&q)
+                    || "文件 file 文件夹".contains(&q)
             } else {
                 text.contains(&q)
                     || app.contains(&q)

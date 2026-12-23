@@ -1,10 +1,12 @@
+use std::sync::OnceLock;
 use std::thread::sleep;
 use std::time::Duration;
 
+use windows::core::w;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    SetClipboardData,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
@@ -12,15 +14,19 @@ use windows::Win32::System::Memory::{
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-use windows::core::PWSTR;
 
 pub const CF_UNICODETEXT: u32 = 13;
 pub const CF_DIB: u32 = 8;
 pub const CF_DIBV5: u32 = 17;
+pub const CF_HDROP: u32 = 15;
 
 pub enum Clip {
     Text(String),
+    Files(Vec<String>),
+    Png(Vec<u8>),
+    Jpeg(Vec<u8>),
     Image {
         dib: Vec<u8>,
         width: u32,
@@ -38,12 +44,57 @@ fn open_retry(hwnd: HWND) -> bool {
     false
 }
 
+pub fn png_format() -> u32 {
+    static FMT: OnceLock<u32> = OnceLock::new();
+    *FMT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("PNG")) })
+}
+
+pub fn jfif_format() -> u32 {
+    static FMT: OnceLock<u32> = OnceLock::new();
+    *FMT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("JFIF")) })
+}
+
+unsafe fn read_format_bytes(h: HANDLE, max: usize) -> Option<Vec<u8>> {
+    let hg = HGLOBAL(h.0);
+    let size = GlobalSize(hg);
+    if size == 0 || size > max {
+        return None;
+    }
+    let ptr = GlobalLock(hg) as *const u8;
+    if ptr.is_null() {
+        return None;
+    }
+    let bytes = std::slice::from_raw_parts(ptr, size).to_vec();
+    let _ = GlobalUnlock(hg);
+    Some(bytes)
+}
+
+unsafe fn read_hdrop(h: HANDLE) -> Vec<String> {
+    let hdrop = HDROP(h.0);
+    let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, None);
+    let mut out = Vec::new();
+    for i in 0..count.min(200) {
+        let len = DragQueryFileW(hdrop, i, None);
+        if len == 0 || len > 4096 {
+            continue;
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let n = DragQueryFileW(hdrop, i, Some(&mut buf));
+        if n > 0 {
+            out.push(String::from_utf16_lossy(&buf[..n as usize]));
+        }
+    }
+    out
+}
+
 pub fn read_clipboard(hwnd: HWND) -> Option<Clip> {
     if !open_retry(hwnd) {
         return None;
     }
     let result = unsafe {
         let mut out: Option<Clip> = None;
+
+        // 1. 文本
         if IsClipboardFormatAvailable(CF_UNICODETEXT).is_ok() {
             if let Ok(h) = GetClipboardData(CF_UNICODETEXT) {
                 let hg = HGLOBAL(h.0);
@@ -65,6 +116,46 @@ pub fn read_clipboard(hwnd: HWND) -> Option<Clip> {
                 }
             }
         }
+
+        // 2. 文件/文件夹（资源管理器复制）
+        if out.is_none() && IsClipboardFormatAvailable(CF_HDROP).is_ok() {
+            if let Ok(h) = GetClipboardData(CF_HDROP) {
+                let paths = read_hdrop(h);
+                if !paths.is_empty() {
+                    out = Some(Clip::Files(paths));
+                }
+            }
+        }
+
+        // 3. PNG（浏览器/截图工具的透明图）
+        if out.is_none() {
+            let fmt = png_format();
+            if IsClipboardFormatAvailable(fmt).is_ok() {
+                if let Ok(h) = GetClipboardData(fmt) {
+                    if let Some(bytes) = read_format_bytes(h, 64 * 1024 * 1024) {
+                        if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+                            out = Some(Clip::Png(bytes));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. JPEG（"JFIF"）
+        if out.is_none() {
+            let fmt = jfif_format();
+            if IsClipboardFormatAvailable(fmt).is_ok() {
+                if let Ok(h) = GetClipboardData(fmt) {
+                    if let Some(bytes) = read_format_bytes(h, 64 * 1024 * 1024) {
+                        if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                            out = Some(Clip::Jpeg(bytes));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. DIBV5 / DIB
         if out.is_none() {
             let fmt = if IsClipboardFormatAvailable(CF_DIBV5).is_ok() {
                 CF_DIBV5
@@ -73,20 +164,13 @@ pub fn read_clipboard(hwnd: HWND) -> Option<Clip> {
             };
             if IsClipboardFormatAvailable(fmt).is_ok() {
                 if let Ok(h) = GetClipboardData(fmt) {
-                    let hg = HGLOBAL(h.0);
-                    let size = GlobalSize(hg);
-                    if size >= 40 && size <= 64 * 1024 * 1024 {
-                        let ptr = GlobalLock(hg) as *const u8;
-                        if !ptr.is_null() {
-                            let bytes = std::slice::from_raw_parts(ptr, size).to_vec();
-                            let _ = GlobalUnlock(hg);
-                            if let Some((w, hgt)) = dib_dimensions(&bytes) {
-                                out = Some(Clip::Image {
-                                    dib: bytes,
-                                    width: w,
-                                    height: hgt,
-                                });
-                            }
+                    if let Some(dib) = read_format_bytes(h, 64 * 1024 * 1024) {
+                        if let Some((w, hgt)) = dib_dimensions(&dib) {
+                            out = Some(Clip::Image {
+                                dib,
+                                width: w,
+                                height: hgt,
+                            });
                         }
                     }
                 }
@@ -111,14 +195,104 @@ pub fn dib_dimensions(dib: &[u8]) -> Option<(u32, u32)> {
     Some((width as u32, height.unsigned_abs()))
 }
 
+unsafe fn put_format(format: u32, bytes: &[u8]) -> bool {
+    match GlobalAlloc(GMEM_MOVEABLE, bytes.len()) {
+        Ok(hg) => {
+            let ptr = GlobalLock(hg);
+            if ptr.is_null() {
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+            let _ = GlobalUnlock(hg);
+            SetClipboardData(format, Some(HANDLE(hg.0))).is_ok()
+        }
+        Err(_) => false,
+    }
+}
+
+/// 一次打开剪贴板写入多种格式；任一格式成功即返回 true
+fn write_clipboard_formats(hwnd: HWND, items: &[(u32, &[u8])]) -> bool {
+    for _ in 0..10 {
+        if unsafe { OpenClipboard(Some(hwnd)) }.is_ok() {
+            let ok = unsafe {
+                let mut any = false;
+                if EmptyClipboard().is_ok() {
+                    for (fmt, bytes) in items {
+                        if !bytes.is_empty() && put_format(*fmt, bytes) {
+                            any = true;
+                        }
+                    }
+                }
+                let _ = CloseClipboard();
+                any
+            };
+            if ok {
+                return true;
+            }
+        }
+        sleep(Duration::from_millis(12));
+    }
+    false
+}
+
 pub fn set_text_clipboard(hwnd: HWND, text: &str) -> bool {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
-    set_clipboard_bytes(hwnd, CF_UNICODETEXT, bytes)
+    write_clipboard_formats(hwnd, &[(CF_UNICODETEXT, bytes)])
 }
 
-pub fn set_image_clipboard(hwnd: HWND, dib: &[u8]) -> bool {
-    // BITMAPV5HEADER 以 CF_DIBV5 提供，其余按 CF_DIB
+/// 文件：CF_HDROP（资源管理器/聊天窗口可粘贴文件）+ 路径文本回退
+pub fn set_files_clipboard(hwnd: HWND, paths: &[String]) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let mut wide: Vec<u16> = Vec::new();
+    for p in paths {
+        wide.extend(p.encode_utf16());
+        wide.push(0);
+    }
+    wide.push(0);
+    let mut drop = Vec::with_capacity(20 + wide.len() * 2);
+    drop.extend(20u32.to_le_bytes()); // pFiles
+    drop.extend(0i32.to_le_bytes()); // pt.x
+    drop.extend(0i32.to_le_bytes()); // pt.y
+    drop.extend(0u32.to_le_bytes()); // fNC
+    drop.extend(1u32.to_le_bytes()); // fWide
+    for u in &wide {
+        drop.extend(u.to_le_bytes());
+    }
+    let text = paths.join("\r\n");
+    let text_wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let text_bytes =
+        unsafe { std::slice::from_raw_parts(text_wide.as_ptr() as *const u8, text_wide.len() * 2) };
+    write_clipboard_formats(hwnd, &[(CF_HDROP, &drop), (CF_UNICODETEXT, text_bytes)])
+}
+
+/// 新图片：优先 PNG（保留透明），同时给 CF_DIBV5（带 alpha）与 CF_DIB（透明处合成白底）
+pub fn set_image_clipboard_formats(
+    hwnd: HWND,
+    png: Option<&[u8]>,
+    dibv5: Option<&[u8]>,
+    dib: Option<&[u8]>,
+) -> bool {
+    let mut items: Vec<(u32, &[u8])> = Vec::new();
+    if let Some(b) = png {
+        items.push((png_format(), b));
+    }
+    if let Some(b) = dibv5 {
+        items.push((CF_DIBV5, b));
+    }
+    if let Some(b) = dib {
+        items.push((CF_DIB, b));
+    }
+    if items.is_empty() {
+        return false;
+    }
+    write_clipboard_formats(hwnd, &items)
+}
+
+/// 旧版历史里的原始 DIB 字节（无法解码时）
+pub fn set_legacy_dib_clipboard(hwnd: HWND, dib: &[u8]) -> bool {
     let fmt = if dib.len() >= 4 {
         let hdr = u32::from_le_bytes([dib[0], dib[1], dib[2], dib[3]]);
         if hdr >= 124 {
@@ -129,47 +303,7 @@ pub fn set_image_clipboard(hwnd: HWND, dib: &[u8]) -> bool {
     } else {
         CF_DIB
     };
-    set_clipboard_bytes(hwnd, fmt, dib)
-}
-
-fn set_clipboard_bytes(hwnd: HWND, format: u32, bytes: &[u8]) -> bool {
-    for _ in 0..10 {
-        if unsafe { OpenClipboard(Some(hwnd)) }.is_ok() {
-            let ok = unsafe {
-                let mut ok = EmptyClipboard().is_ok();
-                if ok {
-                    match GlobalAlloc(GMEM_MOVEABLE, bytes.len()) {
-                        Ok(hg) => {
-                            let ptr = GlobalLock(hg);
-                            if ptr.is_null() {
-                                ok = false;
-                            } else {
-                                std::ptr::copy_nonoverlapping(
-                                    bytes.as_ptr(),
-                                    ptr as *mut u8,
-                                    bytes.len(),
-                                );
-                                let _ = GlobalUnlock(hg);
-                                if SetClipboardData(format, Some(HANDLE(hg.0))).is_err() {
-                                    let _ = CloseClipboard();
-                                    return false;
-                                }
-                                ok = true;
-                            }
-                        }
-                        Err(_) => ok = false,
-                    }
-                }
-                let _ = CloseClipboard();
-                ok
-            };
-            if ok {
-                return true;
-            }
-        }
-        sleep(Duration::from_millis(12));
-    }
-    false
+    write_clipboard_formats(hwnd, &[(fmt, dib)])
 }
 
 pub fn foreground_app_name(own_panel: HWND, own_edit: HWND) -> String {
@@ -196,7 +330,7 @@ unsafe fn app_name_of_window(hwnd: HWND) -> String {
     let res = QueryFullProcessImageNameW(
         process,
         PROCESS_NAME_FORMAT(0),
-        PWSTR(buf.as_mut_ptr()),
+        windows::core::PWSTR(buf.as_mut_ptr()),
         &mut len,
     );
     let _ = CloseHandle(process);

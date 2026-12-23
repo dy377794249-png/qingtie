@@ -3,17 +3,27 @@ use std::fs;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush,
-    DeleteObject, DrawTextW, FillRect, GetStockObject, HGDIOBJ, RoundRect, SelectObject, SetBkMode,
-    SetBrushOrgEx, SetStretchBltMode, SetTextColor, StretchDIBits, BITMAPINFO, CLIP_DEFAULT_PRECIS,
-    CLEARTYPE_QUALITY, DEFAULT_CHARSET, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS,
-    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, HALFTONE, NULL_BRUSH, NULL_PEN,
-    OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY, TRANSPARENT,
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateRoundRectRgn,
+    CreateSolidBrush, DeleteObject, DrawTextW, FillRect, GetStockObject, HGDIOBJ, RoundRect,
+    SelectClipRgn, SelectObject, SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor,
+    StretchDIBits, BITMAPINFO, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_CHARSET,
+    DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, HALFTONE, NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS,
+    PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
-use crate::model::{format_time, now_ms};
+use crate::model::{format_time, now_ms, Entry};
 use crate::App;
+
+#[derive(Clone)]
+pub struct Thumb {
+    pub w: i32,
+    pub h: i32,
+    pub rgba: Vec<u8>,
+    pub box_w: i32,
+    pub box_h: i32,
+}
 
 #[derive(Clone, Copy)]
 pub struct Theme {
@@ -347,6 +357,22 @@ pub unsafe fn draw_text(
     SelectObject(hdc, old);
 }
 
+fn file_title(entry: &Entry) -> String {
+    fn leaf(p: &str) -> String {
+        std::path::Path::new(p)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(p)
+            .to_string()
+    }
+    match entry.paths.len() {
+        0 => "文件".into(),
+        1 => leaf(&entry.paths[0]),
+        n => format!("{} 等 {} 项", leaf(&entry.paths[0]), n),
+    }
+}
+
 unsafe fn preview_line(text: &str) -> String {
     let joined: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     joined.chars().take(160).collect()
@@ -545,6 +571,8 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             let mut content_x = rect.left + px(42.0, sc);
             let title = if entry.is_image() {
                 format!("图片  {} × {}", entry.width, entry.height)
+            } else if entry.is_file() {
+                file_title(entry)
             } else {
                 preview_line(&entry.text)
             };
@@ -555,6 +583,12 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             meta_parts.push(format_time(entry.created_at, now));
             if entry.is_image() {
                 meta_parts.push(format_size(entry.bytes));
+            } else if entry.is_file() {
+                meta_parts.push(if entry.paths.len() > 1 {
+                    format!("{} 个文件", entry.paths.len())
+                } else {
+                    "文件".to_string()
+                });
             } else {
                 let n = entry.text.chars().count();
                 meta_parts.push(format!("{n} 字"));
@@ -584,6 +618,15 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 };
                 draw_thumbnail(hdc, app, entry, thumb);
                 content_x = thumb.right + px(10.0, sc);
+            } else if entry.is_file() {
+                let icon = RECT {
+                    left: content_x,
+                    top: rect.top + px(10.0, sc),
+                    right: content_x + px(56.0, sc),
+                    bottom: rect.top + px(46.0, sc),
+                };
+                draw_file_glyph(hdc, icon, app);
+                content_x = icon.right + px(10.0, sc);
             }
 
             let title_rect = RECT {
@@ -709,17 +752,81 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
     }
 }
 
-unsafe fn draw_thumbnail(
+fn colorref_rgb(c: COLORREF) -> (u8, u8, u8) {
+    (
+        (c.0 & 0xFF) as u8,
+        ((c.0 >> 8) & 0xFF) as u8,
+        ((c.0 >> 16) & 0xFF) as u8,
+    )
+}
+
+fn get_thumb(app: &App, entry: &Entry, bw: i32, bh: i32) -> Option<Thumb> {
+    if let Some(t) = app.thumbs.borrow().get(&entry.id) {
+        if t.box_w == bw && t.box_h == bh {
+            return Some(t.clone());
+        }
+    }
+    let bytes = fs::read(app.store.image_path(entry)).ok()?;
+    let lower = entry.image.to_ascii_lowercase();
+    let (rgba, w, h) = if lower.ends_with(".png") {
+        crate::img::decode_to_rgba(&bytes)?
+    } else {
+        crate::img::dib_to_rgba(&bytes)?
+    };
+    let (tr, tw, th) = crate::img::thumbnail_rgba(&rgba, w, h, bw.max(1) as u32, bh.max(1) as u32)?;
+    let t = Thumb {
+        w: tw as i32,
+        h: th as i32,
+        rgba: tr,
+        box_w: bw,
+        box_h: bh,
+    };
+    app.thumbs.borrow_mut().insert(entry.id, t.clone());
+    Some(t)
+}
+
+unsafe fn draw_file_glyph(hdc: windows::Win32::Graphics::Gdi::HDC, r: RECT, app: &App) {
+    let th = &app.theme;
+    let s = app.scale;
+    fill_round(hdc, r, px(6.0, s), th.thumb_bg);
+    let sw = px(18.0, s);
+    let sh = px(22.0, s);
+    let sheet = RECT {
+        left: r.left + ((r.right - r.left) - sw) / 2,
+        top: r.top + ((r.bottom - r.top) - sh) / 2,
+        right: r.left + ((r.right - r.left) - sw) / 2 + sw,
+        bottom: r.top + ((r.bottom - r.top) - sh) / 2 + sh,
+    };
+    fill_round(hdc, sheet, px(2.0, s), th.bg);
+    stroke_round(hdc, sheet, px(2.0, s), th.secondary, 1);
+    let lx1 = sheet.left + px(4.0, s);
+    let lx2 = sheet.right - px(4.0, s);
+    let lh = px(1.5, s).max(1);
+    for i in 0..3 {
+        let y = sheet.top + px(6.0 + i as f32 * 5.0, s);
+        let right = if i == 2 { lx2 - px(4.0, s) } else { lx2 };
+        fill_rect(
+            hdc,
+            RECT {
+                left: lx1,
+                top: y,
+                right,
+                bottom: y + lh,
+            },
+            th.secondary,
+        );
+    }
+}
+
+unsafe fn draw_legacy_dib(
     hdc: windows::Win32::Graphics::Gdi::HDC,
     app: &App,
-    entry: &crate::model::Entry,
+    entry: &Entry,
     thumb: RECT,
 ) {
-    let theme = &app.theme;
-    fill_round(hdc, thumb, px(6.0, app.scale), theme.thumb_bg);
-    let path = app.store.image_path(entry);
-    let Ok(bytes) = fs::read(&path) else {
-        return;
+    let bytes = match fs::read(app.store.image_path(entry)) {
+        Ok(b) => b,
+        Err(_) => return,
     };
     if bytes.len() < 40 || entry.width == 0 || entry.height == 0 {
         return;
@@ -748,6 +855,96 @@ unsafe fn draw_thumbnail(
         DIB_RGB_COLORS,
         SRCCOPY,
     );
+}
+
+unsafe fn draw_thumbnail(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    app: &App,
+    entry: &Entry,
+    thumb: RECT,
+) {
+    let theme = &app.theme;
+    let s = app.scale;
+    let bw = thumb.right - thumb.left;
+    let bh = thumb.bottom - thumb.top;
+    if bw <= 0 || bh <= 0 {
+        return;
+    }
+    let (br, bg, bb) = colorref_rgb(theme.thumb_bg);
+    let cached = get_thumb(app, entry, bw, bh);
+    let mut buf = vec![0u8; (bw * bh * 4) as usize];
+    for px in buf.chunks_exact_mut(4) {
+        px[0] = bb;
+        px[1] = bg;
+        px[2] = br;
+        px[3] = 255;
+    }
+    if let Some(t) = &cached {
+        let ox = (bw - t.w) / 2;
+        let oy = (bh - t.h) / 2;
+        for y in 0..t.h {
+            for x in 0..t.w {
+                let si = ((y * t.w + x) * 4) as usize;
+                let a = t.rgba[si + 3] as u32;
+                if a == 0 {
+                    continue;
+                }
+                let inv = 255 - a;
+                let r = ((t.rgba[si] as u32 * a + br as u32 * inv + 127) / 255) as u8;
+                let g = ((t.rgba[si + 1] as u32 * a + bg as u32 * inv + 127) / 255) as u8;
+                let b = ((t.rgba[si + 2] as u32 * a + bb as u32 * inv + 127) / 255) as u8;
+                let dx = ox + x;
+                let dy = oy + y;
+                if dx < 0 || dy < 0 || dx >= bw || dy >= bh {
+                    continue;
+                }
+                let di = ((dy * bw + dx) * 4) as usize;
+                buf[di] = b;
+                buf[di + 1] = g;
+                buf[di + 2] = r;
+                buf[di + 3] = 255;
+            }
+        }
+    }
+    let rad = px(6.0, s);
+    let rgn = CreateRoundRectRgn(
+        thumb.left,
+        thumb.top,
+        thumb.right + 1,
+        thumb.bottom + 1,
+        rad * 2,
+        rad * 2,
+    );
+    let _ = SelectClipRgn(hdc, Some(rgn));
+    let mut hdr = Vec::with_capacity(40);
+    hdr.extend(40u32.to_le_bytes());
+    hdr.extend(bw.to_le_bytes());
+    hdr.extend((-bh).to_le_bytes());
+    hdr.extend(1u16.to_le_bytes());
+    hdr.extend(32u16.to_le_bytes());
+    hdr.extend(0u32.to_le_bytes());
+    hdr.extend(((bw * bh * 4) as u32).to_le_bytes());
+    hdr.extend([0u8; 16]);
+    let _ = StretchDIBits(
+        hdc,
+        thumb.left,
+        thumb.top,
+        bw,
+        bh,
+        0,
+        0,
+        bw,
+        bh,
+        Some(buf.as_ptr() as *const core::ffi::c_void),
+        hdr.as_ptr() as *const BITMAPINFO,
+        DIB_RGB_COLORS,
+        SRCCOPY,
+    );
+    if cached.is_none() && entry.image.to_ascii_lowercase().ends_with(".dib") {
+        draw_legacy_dib(hdc, app, entry, thumb);
+    }
+    let _ = SelectClipRgn(hdc, None);
+    let _ = DeleteObject(HGDIOBJ(rgn.0));
 }
 
 pub unsafe fn paint_window(app: &App, target: windows::Win32::Graphics::Gdi::HDC) {
