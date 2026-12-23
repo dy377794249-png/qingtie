@@ -22,6 +22,14 @@ import ctypes, ctypes.wintypes as wt, subprocess, time, os, sys
 from PIL import ImageGrab
 
 u = ctypes.windll.user32; k = ctypes.windll.kernel32
+# 64 位句柄必须声明 restype，否则 ctypes 默认按 c_int 截断
+k.GlobalAlloc.argtypes = [wt.UINT, ctypes.c_size_t]; k.GlobalAlloc.restype = wt.HGLOBAL
+k.GlobalLock.argtypes = [wt.HGLOBAL]; k.GlobalLock.restype = ctypes.c_void_p
+k.GlobalUnlock.argtypes = [wt.HGLOBAL]; k.GlobalUnlock.restype = wt.BOOL
+u.OpenClipboard.argtypes = [wt.HWND]; u.OpenClipboard.restype = wt.BOOL
+u.EmptyClipboard.restype = wt.BOOL
+u.SetClipboardData.argtypes = [wt.UINT, wt.HANDLE]; u.SetClipboardData.restype = wt.HANDLE
+u.CloseClipboard.restype = wt.BOOL
 try: ctypes.windll.shcore.SetProcessDpiAwareness(2)
 except Exception: u.SetProcessDPIAware()
 
