@@ -1,6 +1,6 @@
 # 轻贴 · 路线图
 
-任务状态以 GitHub Issues 与里程碑为准，本文件只定义规格与验收标准。批次划分沿用 2026-12-23 的 UI 诊断结论：第一批（交互可发现性与信息层级）已在 v0.5.0 完成；第二批（v0.6.0 窗口适配与设置重构）已完成；第三批为 v0.7.0（风格统一与对比度审计）；另按 2026-12-23 用户新增需求设立 v0.8.0（快捷键预设、双栏视图、呼出位置）。
+任务状态以 GitHub Issues 与里程碑为准，本文件只定义规格与验收标准。批次划分沿用 2026-12-23 的 UI 诊断结论：第一批（交互可发现性与信息层级）已在 v0.5.0 完成；第二批（v0.6.0 窗口适配与设置重构）已完成；第三批 v0.7.0（风格统一与对比度审计）已完成；另按 2026-12-23 用户新增需求设立 v0.8.0（快捷键预设、双栏视图、呼出位置）并已完成。
 
 优先级定义：P0 影响可用性、必须做；P1 影响体验一致性；P2 增强项，需产品决策后再排期。
 
@@ -84,11 +84,11 @@
 
 验收：4 字文本不再出现 500px 空编辑区；长文本仍可滚动编辑；提示文案与按钮名逐字一致；编辑后不点按钮直接关闭不写回（现有行为保持）。
 
-## 里程碑 v0.7.0 · 风格统一与无障碍
+## 里程碑 v0.7.0 · 风格统一与对比度 ✅ 已完成（2026-12-23，见 Issue #8 / #9 / #11）
 
-主题：消除自绘界面与系统控件的割裂（原含无障碍路径，#10 已按产品决策取消）。
+主题：消除自绘界面与系统控件的割裂（原含无障碍路径，#10 已按产品决策取消）。验收脚本：`tests/automation/test_scrollbar_v07.py`（21 项）、`tests/automation/test_menu_v07.py`（31 项）、`tools/contrast_audit.py --check`（37 组 0 失败）；全量回归 200 项断言通过。
 
-### 7. 自绘上下文菜单（P1）
+### 7. 自绘上下文菜单（P1）✅ 已完成（见 Issue #8）
 
 现状：右键菜单与托盘菜单用原生 Win32 菜单，灰底系统样式，无快捷键列、无图标、删除项无危险色。
 
@@ -98,7 +98,11 @@
 
 验收：浅色/深色下菜单与面板风格一致；快捷键列与实际按键一致；键盘可完整操作；点击外部关闭。
 
-### 8. 自绘滚动条（P1）
+实现：新增 `src/menu.rs` 与独立弹窗类 `QingTieMenu`（`WS_POPUP` + `WS_EX_TOOLWINDOW | WS_EX_TOPMOST`、圆角 DWM、`CS_DROPSHADOW`），复用 `ui::Theme`、`Fonts` 与 `draw_action_icon`；每项 `MenuItem { cmd, label, shortcut, icon, danger, separator_before }`，按文本测量宽度并钳制到显示器工作区；选中项主色蓝底白字、危险项 `danger_text`、快捷键列 `meta` 字体右对齐；支持鼠标悬停/点击、点击外部关闭（`SetCapture` + 失活关闭）、`↑`/`↓`（循环）/`Home`/`End`/`Enter`/`Esc`，吞 `WM_CHAR`。行右键菜单 5 项 + 1 分隔线（普通条目，191 逻辑高）/ 6 项 + 1 分隔线（敏感条目多「显示/隐藏敏感内容」，225 逻辑高）；托盘菜单 6 项 + 3 分隔线（243 逻辑高），首项动态显示当前呼出快捷键。动作经 `menu_pending` + `PostMessageW(WM_MENU_DONE)` 回到主窗口 `execute_menu_cmd` 派发；删除/清空/退出用危险色。原生 `TrackPopupMenu` / `AppendMenuW` 已从 `main.rs` 移除。
+
+验收：`test_menu_v07.py` 31/31 通过——行菜单浅色白底 `(255,255,255)` / 深色 `(28,28,30)`、首项主色蓝高亮、三项高度断言（191/225/243 逻辑像素）、`Enter` 置顶、`↓↓+Enter` 仅复制且收起面板、鼠标点「预览 / 编辑…」打开预览、点击外部关闭且不穿透、敏感菜单多 1 项并可键盘切换显示、`End+Enter` 删除、托盘菜单 Esc/Enter 打开轻贴、源码文案与快捷键逐项对应、原生菜单 API 已移除；截图 `docs/screenshots/v07_menu_01..06*.png`。
+
+### 8. 自绘滚动条（P1）✅ 已完成（见 Issue #9）
 
 现状：面板与预览使用系统原生滚动条。
 
@@ -107,6 +111,10 @@
 涉及：`src/ui.rs`、`src/main.rs`、`src/preview.rs`、`src/settings.rs`（第 1 项引入滚动后复用）。
 
 验收：拖拽、点击轨道、滚轮三种方式一致；内容不足时不显示；深色下对比度达标。
+
+实现：`ui::panel_scrollbar` / `scrollbar_hit` 新增面板列表滚动条几何与命中（轨道 `SCROLLBAR_RAIL_W=8.0` 逻辑像素贴卡片右边距），`draw_scrollbar` 统一绘制（常态 6px、悬停/拖拽 8px）；`preview.rs` 移除 EDIT 原生 `WS_VSCROLL`，改为自绘滚动条并按 `EM_GETRECT` 高度 ÷ EDIT 实际行高计算一屏行数；`settings.rs` 沿用同一组件并补悬停加宽与 `WM_MOUSELEAVE`。面板滚动条 hover/拖拽、`set_scroll_index`/`scroll_page` 接入 `main.rs` 鼠标事件与捕获；`WM_NCHITTEST` 在滚动条热区返回 `HTCLIENT`、`WM_SETCURSOR` 保持箭头，同时最外侧 3 逻辑像素保留窗口右边缘缩放热区（`panel_scroll_hit`）。令牌 `scroll_bar` 调整为浅 `rgb(130,130,134)` / 深 `rgb(135,135,140)`，对 bg 对比度 3.83/4.76、对 field 3.33/3.90。
+
+验收：`test_scrollbar_v07.py` 21/21 通过——内容不足一屏面板与短文本预览均无滑块；长内容面板常态/悬停滑块宽度 6→8px 与背景对比度达标；滑块拖拽到底/到顶、轨道上下翻页、滚轮滚动后首条与选中一致；长文本预览拖拽滚动条后首行文本变化，点击轨道翻页；浅/深色面板与深色长文预览截图均可见滚动条；面板 6px 右边缘缩放手势仍可用（`test_panel_v06.py` 14/14 回归）。截图 `docs/screenshots/v07_scroll_01..08*.png`。
 
 ### 9. 无障碍暴露（P0，合规向）❌ 已取消（2026-12-23，见 Issue #10）
 
@@ -120,7 +128,7 @@
 
 验收：Windows 讲述人可读出当前选中条目的内容与状态；Tab 移动时焦点播报正确；不引入可感知的性能回退。
 
-### 10. 对比度与主题审计（P1）
+### 10. 对比度与主题审计（P1）✅ 已完成（见 Issue #11）
 
 现状：颜色按源码 hex 人工核算，无系统化记录。
 
@@ -130,9 +138,13 @@
 
 验收：审计表覆盖全部令牌组合；不达标项已修或有明确豁免理由。
 
+实现：新增 `tools/contrast_audit.py`，直接从 `Theme::light()/dark()` 源码解析实际 `rgb()`，核算 37 组配对（20 文字 / 9 图形 / 8 装饰豁免），`--check` 输出 `pairs=37 text=20 graphic=9 exempt=8 failures=0`；新增 `docs/CONTRAST.md` 记录公式、复核命令、令牌调整表与完整 37 组明细（`<!-- BEGIN CONTRAST TABLE -->` 由脚本生成）。本轮调整：`scroll_bar` 旧值对比度 1.48–1.86 → 新值 3.33–4.76；`segment_track` 调整后未选中过滤/设置标签对轨道 `secondary` 4.56/4.85；`segment_selected` 由白/浅灰改为与 `selected` 同色主色蓝并配白字（`selected_text` 4.59），涉及 `src/ui.rs` 过滤分段条与 `src/settings.rs` `draw_segment`。CI 构建前增加 `python tools/contrast_audit.py --check` 静态校验。
+
+验收：`tools/contrast_audit.py --check` 37 组 0 失败；文字最低 4.55（浅）/ 4.58（深），图形最低 3.04（深）/ 3.33（浅）；8 组装饰豁免均在 `docs/CONTRAST.md` 写明替代识别线索；`test_scrollbar_v07.py`、`test_menu_v07.py` 与全量回归均通过。
+
 ## 里程碑 v0.8.0 · 面板布局与呼出增强 ✅ 已完成（2026-12-23，见 Issue #18 / #19 / #20）
 
-主题：呼出方式与面板形态可配置。验收脚本：`tests/automation/test_hotkey_v08.py`（14 项）、`test_columns_v08.py`（16 项）、`test_position_v08.py`（13 项）；全量回归 148 项通过。
+主题：呼出方式与面板形态可配置。验收脚本：`tests/automation/test_hotkey_v08.py`（14 项）、`test_columns_v08.py`（16 项）、`test_position_v08.py`（13 项）；当时全量回归 148 项通过（合入 v0.7.0 后共 200 项）。
 
 ### 11. 呼出快捷键预设与 Win+V 接管（P1）✅ 已完成（见 Issue #18）
 

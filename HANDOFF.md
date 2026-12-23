@@ -1,6 +1,6 @@
 # 轻贴 QingTie · 任务交接书
 
-交接日期：2026-12-23　　交接版本：v0.5.0（commit `dd9fd24`）；main 已继续合入 v0.6.0 第二批与 v0.8.0（未打 tag/Release）　　仓库：https://github.com/dy377794249-png/qingtie
+交接日期：2026-12-23　　交接版本：v0.5.0（commit `dd9fd24`）；main 已继续合入 v0.6.0 第二批、v0.7.0 第三批与 v0.8.0（均未打 tag/Release）　　仓库：https://github.com/dy377794249-png/qingtie
 
 本文件是接手人的唯一入口。读完本文即可开始开发；细节分别落在 `ROADMAP.md`（要做什么）、`CONTRIBUTING.md`（怎么做）、`docs/ARCHITECTURE.md`（代码怎么组织）、`docs/TESTING.md`（怎么验收）。GitHub Issues 与里程碑是任务状态的唯一权威来源，本文与 ROADMAP 只描述规格，不重复维护进度。
 
@@ -26,14 +26,14 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新版本 | v0.5.0 为最新 Release；main 已合入 v0.6.0 第二批（#2–#7）与 v0.8.0（#18/#19/#20，未打 tag/Release） |
-| 发布件 | Release v0.5.0 `qingtie.exe`，2,597,888 字节；当前 `dist/qingtie.exe`（含 #2–#7、#18–#20）2,649,088 字节 |
-| SHA-256 | Release v0.5.0：`046e79221a3f8773706fdbb24d88937c30e4a3401cd89a3009ec2505838a8821`；当前 dist（含 v0.8.0）：`1274488f7577039316b3b0ad64757109c67e347c10d88beea40c24fbcdbb9a8e` |
-| 源码规模 | 9 个模块，约 8,830 行 Rust |
+| 最新版本 | v0.5.0 为最新 Release；main 已合入 v0.6.0 第二批（#2–#7）、v0.7.0 第三批（#8/#9/#11）与 v0.8.0（#18/#19/#20，均未打 tag/Release） |
+| 发布件 | Release v0.5.0 `qingtie.exe`，2,597,888 字节；当前 `dist/qingtie.exe`（含 #2–#7、#8/#9/#11、#18–#20）2,662,912 字节 |
+| SHA-256 | Release v0.5.0：`046e79221a3f8773706fdbb24d88937c30e4a3401cd89a3009ec2505838a8821`；当前 dist（含 v0.7.0 + v0.8.0）：`27e1193ce99286313b34105e3ed339e1cd09a4a7ad01476fb75399c66dfb7440` |
+| 源码规模 | 10 个模块，约 9,850 行 Rust（新增 `menu.rs` 655 行） |
 | 依赖 | windows 0.61.3、serde/serde_json、pinyin 0.11、winreg 0.56、image 0.25（png+jpeg）、regex 1 |
-| 工作区状态 | v0.8.0 改动与文档已提交（见 git log 最新提交） |
-| 自动化验收 | 148 项断言全通过：主回归 14 + 设置窗口 68 + 面板缩放/扩展视图 14 + 预览窗口 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13（2026-12-23，200% 缩放 2880×1800） |
-| 未完成任务 | 第三批 v0.7.0（#8、#9、#11），见 Issues 与 `ROADMAP.md`（#10 无障碍已按产品决策取消）；工程基建 #13、待产品决策 #14–#17 未动 |
+| 工作区状态 | v0.7.0 改动、文档与截图已提交（见 git log 最新 feat 提交） |
+| 自动化验收 | 200 项断言全通过：主回归 14 + 设置窗口 68 + 面板缩放/扩展视图 14 + 预览窗口 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13 + 自绘滚动条 21 + 自绘菜单 31（2026-12-23，200% 缩放 2880×1800）；另 `python tools/contrast_audit.py --check` 37 组 0 失败 |
+| 未完成任务 | 工程基建 #13（可选、未排期）；待产品决策 #14–#17 未动；交接总览 #1 保持开启；v0.7.0 三项（#8/#9/#11）已关闭 |
 
 版本演进：
 
@@ -45,7 +45,8 @@
 | v0.4.0 | `31c5d7c` | 粘贴队列、链接净化、敏感遮罩与阅后即焚、预览编辑、搜索语法与正则、自动规则、清理上限 |
 | v0.5.0 | `dd9fd24` | 行内操作按钮、分类过滤分段、类型图标列、状态胶囊、键盘导航补全、footer 设置入口、F1 语法帮助 |
 | v0.6.0 第二批 | `39aaddc` | 面板拖拽缩放与扩展视图（#6）、预览窗口高度自适应与文案统一（#7）；#10 已取消（`fba5641`） |
-| v0.8.0 | 见 `git log` 最新 feat 提交 | 快捷键三预设 Alt+V/Alt+Q/Win+V（#18）、面板单栏/双栏（#19）、呼出位置居中/鼠标/左/右（#20） |
+| v0.7.0 第三批 | 见 `git log` 最新 feat 提交 | 自绘上下文/托盘菜单（#8）、自绘滚动条（#9）、深浅色对比度审计（#11） |
+| v0.8.0 | `7efec5b` | 快捷键三预设 Alt+V/Alt+Q/Win+V（#18）、面板单栏/双栏（#19）、呼出位置居中/鼠标/左/右（#20） |
 
 ## 三、第一天要跑通的事
 
@@ -68,11 +69,12 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 
 | 文件 | 行数 | 职责 | 改动频率 |
 | --- | --- | --- | --- |
-| `src/main.rs` | 2667 | App 状态、窗口过程、热键（三预设、Win+V `RegisterHotKey` 接管、自定义录制）、托盘、菜单、粘贴链路、队列、计时清理、`clear_all_with_confirm` / `restore_defaults_with_confirm`、面板尺寸计算/缩放命中/扩展视图、双栏网格（`grid_cols`/`capacity`/`toggle_cols_view`/`set_panel_cols`/`move_selection_vertical`/`move_selection_horizontal`）、呼出定位（`reposition`/`work_rect_of_monitor`/`set_panel_pos`） | 高 |
-| `src/ui.rs` | 1512 | 主面板自绘、可变行数与扩展视图、双栏网格（`cell_rect`/`cell_at`/`action_rect_cell`/`content_right`/`cols_btn_rect`/`hit_cols`）、主题令牌（含 `danger_bg`）、字体、几何命中、缩略图、遮罩显示 | 高 |
+| `src/main.rs` | 2784 | App 状态、窗口过程、热键（三预设、Win+V `RegisterHotKey` 接管、自定义录制）、托盘、菜单接入（`context_menu_for_row`/`tray_menu`/`execute_menu_cmd`/`WM_MENU_DONE`）、粘贴链路、队列、计时清理、`clear_all_with_confirm` / `restore_defaults_with_confirm`、面板尺寸计算/缩放命中/扩展视图、自绘滚动条事件（`panel_scroll_hit`/`set_scroll_index`/`scroll_page`）、双栏网格、呼出定位 | 高 |
+| `src/menu.rs` | 655 | 自绘上下文/托盘菜单 `QingTieMenu`（`MenuItem`/`Icon`、`open`/`close`/`activate`/`dismiss`/`menu_proc`、键盘与外部点击关闭、`WM_MENU_DONE` 回调主窗口） | 中 |
+| `src/ui.rs` | 1522 | 主面板自绘、可变行数与扩展视图、双栏网格、自绘滚动条（`SCROLLBAR_RAIL_W=8.0`、`Scrollbar`/`panel_scrollbar`/`scrollbar_geom`/`scrollbar_hit`/`draw_scrollbar`）、主题令牌（含 `danger_bg`、`segment_*`、`scroll_bar` 调整）、字体、几何命中、缩略图、遮罩显示 | 高 |
 | `src/model.rs` | 1069 | 历史存储、配置（含 `panel_w`/`panel_h`/`panel_ext`/`panel_cols`/`panel_pos`）、去重、搜索解析、淘汰策略 | 中 |
-| `src/settings.rs` | 1806 | 设置窗口（#2 滚动/缩放、#3 五组导航、#4 危险操作分区与恢复默认、#5「关闭」语义、v0.8 通用组快捷键方案/面板位置/列表分栏：`layout`/`seg_preset`/`seg_pos`/`seg_cols`/`paint_body`/`paint_content`/`handle_click`/`handle_keydown`/`settings_proc`） | 中 |
-| `src/preview.rs` | 723 | 预览/编辑窗口（#7 `estimate_lines`/`desired_height` 高度自适应、「仅复制」「复制并粘贴」按钮与提示文案） | 中 |
+| `src/settings.rs` | 1840 | 设置窗口（#2 滚动/缩放、#3 五组导航、#4 危险操作分区与恢复默认、#5「关闭」语义、v0.8 通用组快捷键方案/面板位置/列表分栏、v0.7 分段选中态蓝底白字与滚动条悬停加宽） | 中 |
+| `src/preview.rs` | 924 | 预览/编辑窗口（#7 `estimate_lines`/`desired_height` 高度自适应、「仅复制」「复制并粘贴」按钮与提示文案；#9 移除 EDIT `WS_VSCROLL`、自绘滚动条、实际行高/一屏行数计算） | 中 |
 | `src/clipboard.rs` | 352 | 剪贴板读写：文本 / CF_HDROP / DIB / PNG / JPEG | 低 |
 | `src/sensitive.rs` | 319 | 敏感信息识别与打码 | 低 |
 | `src/img.rs` | 294 | 图片解码、缩略图、DIBV5 与 24 位 DIB 生成 | 低 |
@@ -98,8 +100,11 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 | `model::Store::visible_indices` | model.rs | 搜索语法解析与过滤排序 |
 | `settings::paint_window` / `settings::layout` | settings.rs | 设置窗口绘制与布局（`layout(w, h, s, scroll, group)`，按客户区宽高 + 滚动偏移 + 当前分组推导；v0.6.0 #2 起可滚动/可缩放，不再固定 500×712；#3 起五组导航，宽 ≥600 左侧栏、<600 顶部标签；#4 起组 3 含独立危险操作区；#5 起底部按钮为「关闭」） |
 | `App::clear_all_with_confirm` / `App::restore_defaults_with_confirm` | main.rs | 两个危险操作的二次确认与执行（`restore_defaults_with_confirm` 会取消录制、恢复暂停、`Config::default()` + `save`、重注册热键、`store.configure` 按默认上限 prune、刷新面板与托盘，不改开机自启） |
+| `menu::open` / `activate` / `dismiss` / `menu_proc` / `WM_MENU_DONE` | menu.rs / main.rs | v0.7 #8：自绘 `QingTieMenu` 弹窗；`activate` 记录 `menu_pending`、隐藏菜单、恢复主面板焦点后 `PostMessage(WM_MENU_DONE)`；主窗口 `execute_menu_cmd` 派发置顶/仅复制/删除/预览/显示敏感/队列与托盘打开/暂停/清空/设置/关于/退出 |
+| `ui::panel_scrollbar` / `scrollbar_geom` / `scrollbar_hit` / `draw_scrollbar` / `panel_scroll_hit` | ui.rs / main.rs | v0.7 #9：自绘滚动条（常态 6 / 悬停拖拽 8 逻辑像素），面板轨道宽 `SCROLLBAR_RAIL_W=8.0`，`panel_scroll_hit` 排除最外侧 3 逻辑像素保留右边缘缩放；预览按 EDIT 实际行高计算一屏行数 |
+| `tools/contrast_audit.py` / `docs/CONTRAST.md` | tools/ / docs/ | v0.7 #11：解析 `Theme::light()/dark()` 的实际 `rgb()`，审计 37 组（20 文字 / 9 图形 / 8 豁免），`--check` 为 0 失败；CI 构建前执行 |
 
-窗口类名（自动化测试靠它找窗口，改名会打断测试）：`QingTiePanel`、`QingTieSettings`、`QingTiePreview`。
+窗口类名（自动化测试靠它找窗口，改名会打断测试）：`QingTiePanel`、`QingTieMenu`、`QingTieSettings`、`QingTiePreview`。
 
 调试用环境变量：
 
@@ -129,12 +134,12 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 - 面板单栏 / 双栏（#19）：footer 分栏按钮与设置「列表分栏」切换；单栏 560×556（7 行），双栏 920×556（7 行×2 列共 14 条，行优先），双栏最小宽 760，双栏扩展 920×828（11 行×2 列）；键盘 ↑↓←→、PageUp/Down、Enter 与行内按钮按列命中。验收 `test_columns_v08.py` 16 项。
 - 呼出位置四选项（#20）：屏幕居中（默认）/ 鼠标指针右下 / 左侧贴边 / 右侧贴边；重启保持，恢复默认回居中。验收 `test_position_v08.py` 13 项。
 
-### 第三批 · v0.7.0（风格统一与对比度）
+### 已完成第三批 · v0.7.0（风格统一与对比度）
 
-7. 右键菜单与托盘菜单仍是原生 Win32 灰菜单，与自绘面板割裂，无快捷键列、无图标、删除项无危险色。
-8. 滚动条为系统原生样式，与自绘界面不一致。
-9. ~~纯自绘无 MSAA/UIA 暴露，屏幕阅读器读不到任何内容，键盘-only 之外的无障碍路径缺失。~~ —— 已取消（#10）：产品决策不考虑视障用户，不做屏幕阅读器适配。
-10. 深浅色对比度需按 WCAG 复核并留核算记录（当前按源码 hex 核算，未做系统化审计）。
+- 自绘上下文/托盘菜单（#8）：新增 `src/menu.rs` 与 `QingTieMenu` 弹窗，行菜单 5 项 + 1 分隔线（敏感条目 6 项 + 1 分隔线）、托盘菜单 6 项 + 3 分隔线；图标 + 快捷键列 + 危险色 + 主色高亮，浅/深色同主题；支持鼠标悬停/点击、点击外部关闭、`↑/↓/Home/End/Enter/Esc`；原生 `TrackPopupMenu`/`AppendMenuW` 已移除。验收 `test_menu_v07.py` 31 项，截图 `docs/screenshots/v07_menu_01..06*.png`。
+- 自绘滚动条（#9）：面板/预览/设置统一使用 `ui::draw_scrollbar`（常态 6px、悬停/拖拽 8px），面板 `panel_scrollbar` 轨道宽 8、`panel_scroll_hit` 保留最外侧 3 逻辑像素缩放热区；预览移除 EDIT `WS_VSCROLL` 并按 `EM_GETRECT` ÷ 实际行高算一屏行数；滚轮/拖拽/轨道翻页一致，内容不足不显示；`scroll_bar` 令牌加深达标。验收 `test_scrollbar_v07.py` 21 项，截图 `docs/screenshots/v07_scroll_01..08*.png`。
+- 对比度审计（#11）：新增 `tools/contrast_audit.py` 与 `docs/CONTRAST.md`，37 组（20 文字 / 9 图形 / 8 装饰豁免）0 失败；调整 `scroll_bar`、`segment_track`、`segment_selected`（选中段统一蓝底白字，涉及 `ui.rs` 过滤分段与 `settings.rs` `draw_segment`）；CI 构建前 `--check`。
+- ~~无障碍暴露~~ —— 已取消（#10）：产品决策不考虑视障用户，不做屏幕阅读器适配。
 
 ### 已知限制中可转为任务的项
 
@@ -145,7 +150,7 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 
 ### 工程基建
 
-15. ~~CI 工作流已备好但未启用~~ —— 2026-12-23 已启用：当前 `gh` 令牌带 `workflow` 范围，工作流已从 `docs/ci/build.yml` 移回 `.github/workflows/build.yml`，首次 MSVC 构建见 Issue #12；说明见 `docs/ci/README.md`。
+15. ~~CI 工作流已备好但未启用~~ —— 2026-12-23 已启用：当前 `gh` 令牌带 `workflow` 范围，工作流已从 `docs/ci/build.yml` 移回 `.github/workflows/build.yml`，首次 MSVC 构建见 Issue #12；说明见 `docs/ci/README.md`。v0.7.0 起构建前增加 `python tools/contrast_audit.py --check`。工程基建 Issue #13 仍开启（可选、未排期）。
 
 ## 六、必须知道的坑
 
@@ -160,6 +165,9 @@ Win32 类：
 
 - `windows` crate 0.61 的 API 签名与旧版差异大：`ClientToScreen` 在 Gdi 模块、`HOT_KEY_MODIFIERS` 是位标志、`HWND` 判空用 `.0.is_null()`。改代码前先查当前版本文档，别照抄网上旧示例。
 - 右键菜单坐标必须 `ClientToScreen` 转换，直接用客户区坐标会错位。
+- 面板自绘滚动条与 6px 缩放带重叠：`main.rs` 的 `panel_scroll_hit` 排除最外侧 3 逻辑像素，`WM_NCHITTEST`/`WM_SETCURSOR` 与鼠标事件统一用它；不要改回直接 `ui::scrollbar_hit`（否则内容多时面板右边缘拖不动，`test_panel_v06.py` 会挂）。
+- 自绘菜单 `QingTieMenu` 动作走 `menu_pending` + `PostMessage(WM_MENU_DONE)` 回主窗口 `execute_menu_cmd`；打开前设 `in_menu` 防主面板失活隐藏，外部点击靠 `SetCapture`；点击外部或失活后别忘记恢复主面板焦点（行菜单）。不要恢复原生 `TrackPopupMenu` 混用。
+- 预览去掉 `WS_VSCROLL` 后，一屏行数必须用 `EM_GETRECT` 高度 ÷ EDIT 实际行高（`EM_LINEINDEX(1)` 与 `EM_POSFROMCHAR` y 差，200% 下 39px/行、22 行/屏），否则拖到底 `first` 会少算。
 - 跨进程 `SetFocus` 不可靠，还原焦点要 `SetForegroundWindow` + `AttachThreadInput`。
 - 全局热键触发模拟 Ctrl+V 前必须等修饰键物理释放（`wait_hotkey_released`），否则 Ctrl+Alt+V 会贴成别的东西。
 - 管理员窗口受 UIPI 限制无法自动粘贴，这是系统边界，不是 bug，走托盘提示分支。
@@ -186,7 +194,7 @@ UI 必须遵守 apple-design skill 的规则，来源 https://github.com/dickwu/
 - 设计约束（v0.8 起）：单栏默认 560×556（7 行）、最小 460×220、宽上限 1100、扩展 920 宽最多 20 行；双栏默认 920×556（7 行×2 列）、最小宽 760、列间隙 8、双栏扩展 920×828（11 行×2 列）；预览窗宽 740、高 240–560 自适应；按钮名统一「仅复制」「复制并粘贴」「关闭」。
 - 无入场动画；不透明表面 + 1px 描边 + 圆角，不用毛玻璃。
 - 状态一律用文字胶囊，不能只靠颜色区分。
-- 主题令牌集中在 `ui::Theme::light()` / `dark()`，不要在绘制代码里散落硬编码颜色。
+- 主题令牌集中在 `ui::Theme::light()` / `dark()`，不要在绘制代码里散落硬编码颜色；改令牌必须跑 `python tools/contrast_audit.py --check` 并同步 `docs/CONTRAST.md`（37 组 AA 校验）。
 - 设置窗口重构须按 `references/hig/settings.md` 的桌面端分组导航范式，不是简单加几个标题。
 - 窗口须随尺寸流畅适配（`references/hig/windows.md`），固定尺寸不可滚动的做法已被判定为缺陷。
 
@@ -194,14 +202,14 @@ UI 必须遵守 apple-design skill 的规则，来源 https://github.com/dickwu/
 
 改完任何 UI 或交互，必须跑 `tests/automation/` 下的回归脚本并核对截图，方法见 `docs/TESTING.md`。发布流程（构建 → 替换 dist → commit/push → `gh release create`）见 `CONTRIBUTING.md`。
 
-发布前检查：`dist/data` 测试残留已清、版本号已升、README 功能与快捷键表已同步、已知限制已更新、SHA-256 已记录进 Release 说明（当前 dist 含 v0.8.0：2,649,088 字节，sha256 `1274488f7577039316b3b0ad64757109c67e347c10d88beea40c24fbcdbb9a8e`）。
+发布前检查：`dist/data` 测试残留已清、版本号已升、README 功能与快捷键表已同步、已知限制已更新、SHA-256 已记录进 Release 说明（当前 dist 含 v0.7.0 + v0.8.0：2,662,912 字节，sha256 `27e1193ce99286313b34105e3ed339e1cd09a4a7ad01476fb75399c66dfb7440`）。
 
 ## 九、接手人第一天 checklist
 
 - [ ] 克隆仓库，按第三节跑通构建与直贴
 - [ ] 读 `docs/ARCHITECTURE.md`，重点看粘贴链路与消息处理
-- [ ] 跑一遍 `tests/automation/test_panel_v05.py`（主回归 14 项），再跑 `test_settings_v06.py`、`test_panel_v06.py`、`test_preview_v06.py`、`test_hotkey_v08.py`、`test_columns_v08.py`、`test_position_v08.py` 确认 148 项断言全通过
-- [ ] 读 `ROADMAP.md` 与 GitHub 里程碑 v0.7.0，认领第一个 Issue（建议从自绘滚动条 #9 或对比度审计 #11 入手，改动面可控）
+- [ ] 跑一遍 `tests/automation/test_panel_v05.py`（主回归 14 项），再跑 `test_settings_v06.py`、`test_panel_v06.py`、`test_preview_v06.py`、`test_hotkey_v08.py`、`test_columns_v08.py`、`test_position_v08.py`、`test_scrollbar_v07.py`、`test_menu_v07.py` 确认 200 项断言全通过，并运行 `python tools/contrast_audit.py --check` 确认 37 组 0 失败
+- [ ] 读 `ROADMAP.md` 与 GitHub Issues：v0.6.0 / v0.7.0 / v0.8.0 均已完成；剩余可推进项为工程基建 #13 与待产品决策 #14–#17（需先确认产品边界）
 - [ ] 在交接总览 Issue 下留言确认接手，并更新自己的开发环境信息
 
 ## 十、资料索引
@@ -212,6 +220,8 @@ UI 必须遵守 apple-design skill 的规则，来源 https://github.com/dickwu/
 | 开发、构建、提交、发布规范 | `CONTRIBUTING.md` |
 | 架构、数据结构、决策记录、坑清单 | `docs/ARCHITECTURE.md` |
 | 自动化验收方法与踩坑 | `docs/TESTING.md` |
+| 深浅色对比度审计报告（37 组） | `docs/CONTRAST.md` |
+| 对比度审计脚本 | `tools/contrast_audit.py` |
 | 回归脚本 | `tests/automation/` |
 | CI 工作流（已启用） | `.github/workflows/build.yml`、`docs/ci/README.md` |
 | API 备用发布工具 | `tools/publish_via_api.py` |

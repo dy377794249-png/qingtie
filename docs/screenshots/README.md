@@ -1,4 +1,4 @@
-# 参考截图（v0.5.0 实拍 + v0.6.0 / v0.8.0 改版后）
+# 参考截图（v0.5.0 实拍 + v0.6.0 / v0.7.0 / v0.8.0 改版后）
 
 供接手人未构建前了解当前界面状态。拍摄环境 Windows 11 x64、200% 缩放（2880×1800）。
 
@@ -6,13 +6,13 @@
 | --- | --- |
 | `panel-light.png` | 浅色面板整体：搜索框、分类分段、类型图标列、状态胶囊、footer |
 | `panel-light-hover.png` | 悬停第二行，右端出现置顶/预览/仅复制/删除四个按钮 |
-| `panel-dark-hover.png` | 深色面板悬停态，用于对比度核对 |
+| `panel-dark-hover.png` | 深色面板悬停态（已按 v0.7.0 令牌刷新：过滤分段选中项为主色蓝胶囊 + 白字，用于对比度核对） |
 | `settings-current.png` | v0.5.0 设置窗口：单页平铺、无分组标题、固定 500×712（历史对照） |
 | `settings-v06-groups-wide.png` | v0.6.0 #3 后：宽模式 660×540，左侧栏五组导航（当前「存储与清理」），右侧组标题 + 说明 + 卡片，底部「关闭」固定 |
 | `settings-v06-groups-narrow.png` | v0.6.0 #3 后：窗口拖到 560×420（低于 600 断点），导航改为顶部五标签，内容区不变窄；分组 3 内容超出时右侧出现自绘滚动条（此图为 #3 时拍摄，底栏「完成」字样已在 #5 改为「关闭」） |
 | `settings-v06-groups-min.png` | v0.6.0 #3 后：最小尺寸 420×360，五个标签等宽不挤压内容，最右段「1000」仍完整可点；底部状态条显示即时生效提示（同上，拍摄于 #5 之前） |
-| `settings-v06-groups-dark.png` | v0.6.0 #5 后：深色模式宽窗口（左栏 `theme.field` 底、选中项蓝胶囊、底部「关闭」） |
-| `settings-v06-danger-dark.png` | v0.6.0 #4/#5 后：深色模式「存储与清理」组，危险操作红色标题 + `danger_bg` 红底卡片 + 两枚红色危险按钮 |
+| `settings-v06-groups-dark.png` | 深色模式宽窗口（左栏 `theme.field` 底、选中项蓝胶囊、底部「关闭」；已按 v0.7.0 令牌刷新，分段选中态统一蓝底白字） |
+| `settings-v06-danger-dark.png` | 深色模式「存储与清理」组，危险操作红色标题 + `danger_bg` 红底卡片 + 两枚红色危险按钮（已按 v0.7.0 令牌刷新） |
 | `v06_14_settings_danger_zone_changed.png` | v0.6.0 #4/#5 后：浅色宽模式 640 宽，常规卡片（上限 500 / 保留 7 天 / 容量 200M）与独立危险区（清空全部历史 / 恢复默认设置），底栏「关闭」 |
 | `v06_15_settings_after_reset_defaults.png` | v0.6.0 #4 后：确认「恢复默认」后各项回到出厂值，历史保留，底栏提示已恢复默认 |
 | `v06_16_settings_after_clear_confirm.png` | v0.6.0 #4 后：确认清空全部历史后底栏提示「已清空全部历史」，配置仍为默认值 |
@@ -41,5 +41,19 @@
 | `v08_pos_03_left.png` | v0.8.0 #20：左侧模式，贴工作区左边缘 16 逻辑像素、垂直居中 |
 | `v08_pos_04_right.png` | v0.8.0 #20：右侧模式，贴工作区右边缘 16 逻辑像素、垂直居中 |
 | `v08_pos_05_settings_row.png` | v0.8.0 #20：设置 → 通用 → 面板位置四段（居中/鼠标/左侧/右侧）选中「鼠标」 |
+| `v07_menu_01_row_light.png` | v0.7.0 #8：浅色行右键菜单（普通条目）——图标列、名称、快捷键列（Ctrl+P / Ctrl+E / Ctrl+Enter / Ctrl+Q / Ctrl+D）、首项主色蓝高亮、删除项危险红、分隔线分组 |
+| `v07_menu_02_row_sensitive_light.png` | v0.7.0 #8：浅色敏感条目右键菜单多一项「显示敏感内容 Ctrl+R」（6 项 + 1 分隔线，高 225 逻辑像素） |
+| `v07_menu_03_panel_revealed_light.png` | v0.7.0 #8：键盘触发「显示敏感内容」后面板与条目保留 |
+| `v07_menu_04_tray_light.png` | v0.7.0 #8：浅色托盘菜单 6 项 + 3 分隔线——打开轻贴（动态显示当前呼出快捷键 Alt+V）、暂停监听、清空历史…（危险红）、设置…、关于轻贴、退出 |
+| `v07_menu_05_row_dark.png` | v0.7.0 #8：深色行右键菜单（`bg` 深底、蓝色高亮、危险项 `danger_text`），与深色面板风格一致 |
+| `v07_menu_06_tray_dark.png` | v0.7.0 #8：深色托盘菜单 |
+| `v07_scroll_01_panel_no_bar.png` | v0.7.0 #9：仅 2 条历史、内容不足一屏时面板不显示滚动条 |
+| `v07_scroll_02_panel_normal.png` | v0.7.0 #9：浅色面板 20 条历史，右侧自绘细滚动条常态（6 逻辑像素宽） |
+| `v07_scroll_03_panel_hover.png` | v0.7.0 #9：鼠标悬停滚动条时滑块加宽到 8 逻辑像素 |
+| `v07_scroll_04_preview_short_no_bar.png` | v0.7.0 #9：短文本预览内容不足一屏，移除系统 `WS_VSCROLL` 后不显示滚动条 |
+| `v07_scroll_05_preview_long_top.png` | v0.7.0 #9：82 行长文本预览顶部，右侧自绘滚动条滑块可见（一屏实测 22 行） |
+| `v07_scroll_06_preview_long_dragged.png` | v0.7.0 #9：长文本预览拖拽滚动条到底后的内容视图 |
+| `v07_scroll_07_panel_dark_hover.png` | v0.7.0 #9：深色面板悬停滚动条，滑块 `rgb(135,135,140)` 对深底 4.76:1 |
+| `v07_scroll_08_preview_dark_long.png` | v0.7.0 #9：深色长文本预览自绘滚动条 |
 
-截图整体偏暖是拍摄机器的系统色彩设置所致，对比度判定以 `src/ui.rs` 的 `Theme` 令牌 hex 为准。
+截图整体偏暖是拍摄机器的系统色彩设置所致，对比度判定以 `src/ui.rs` 的 `Theme` 令牌 hex 为准；完整 37 组审计见 [`docs/CONTRAST.md`](../CONTRAST.md)。

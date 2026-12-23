@@ -87,15 +87,18 @@ python tests/automation/test_preview_v06.py   # 预览窗口高度自适应与�
 python tests/automation/test_hotkey_v08.py    # 快捷键预设与 Win+V 接管，14 项断言
 python tests/automation/test_columns_v08.py   # 面板单栏/双栏，16 项断言
 python tests/automation/test_position_v08.py  # 面板呼出位置，13 项断言
+python tests/automation/test_scrollbar_v07.py # 自绘滚动条，21 项断言
+python tests/automation/test_menu_v07.py      # 自绘上下文/托盘菜单，31 项断言
 python tests/automation/test_dark_theme.py    # 深色主题截图
+python tools/contrast_audit.py --check        # 37 组对比度，0 失败
 ```
 
-合计 148 项断言。脚本之间先结束 `qingtie.exe` 并等待 ≥1 秒再跑下一个，减少焦点/剪贴板竞态（见 `docs/TESTING.md` 4.7）。
+合计 200 项断言 + 37 组对比度审计。脚本之间先结束 `qingtie.exe` 并等待 ≥1 秒再跑下一个，减少焦点/剪贴板竞态（见 `docs/TESTING.md` 4.7）。
 
 规则：
 
-- 改 UI 几何、命中判定、快捷键、粘贴链路，必须跑主回归并核对截图；改双栏布局必跑 `test_columns_v08.py`，改快捷键预设必跑 `test_hotkey_v08.py`，改呼出位置必跑 `test_position_v08.py`。
-- 改主题令牌，必须跑深色脚本，浅色深色都要看。
+- 改 UI 几何、命中判定、快捷键、粘贴链路，必须跑主回归并核对截图；改双栏布局必跑 `test_columns_v08.py`，改快捷键预设必跑 `test_hotkey_v08.py`，改呼出位置必跑 `test_position_v08.py`，改滚动条或面板缩放必跑 `test_scrollbar_v07.py` 与 `test_panel_v06.py`，改右键/托盘菜单必跑 `test_menu_v07.py`。
+- 改主题令牌，必须跑 `python tools/contrast_audit.py --check` 并同步 `docs/CONTRAST.md`，再跑深色脚本，浅色深色都要看。
 - 新增交互必须补断言，不能只靠肉眼。
 - 脚本会真实操作剪贴板与前台窗口，运行期间不要动鼠标键盘。
 
@@ -127,11 +130,17 @@ cargo build --release
 taskkill //IM qingtie.exe //F            # 占用时无法覆盖
 cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 
-# 3. 跑回归（全部脚本）
+# 3. 跑回归（全部脚本）与对比度检查
+python tools/contrast_audit.py --check
 python tests/automation/test_panel_v05.py
 python tests/automation/test_settings_v06.py
 python tests/automation/test_panel_v06.py
 python tests/automation/test_preview_v06.py
+python tests/automation/test_hotkey_v08.py
+python tests/automation/test_columns_v08.py
+python tests/automation/test_position_v08.py
+python tests/automation/test_scrollbar_v07.py
+python tests/automation/test_menu_v07.py
 
 # 4. 清测试残留、记录校验和
 rm -rf dist/data

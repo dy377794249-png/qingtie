@@ -14,6 +14,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Contrast audit (WCAG AA)
+        run: python tools/contrast_audit.py --check
+
       - name: Install Rust stable (MSVC)
         uses: dtolnay/rust-toolchain@stable
         with:

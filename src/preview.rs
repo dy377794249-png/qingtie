@@ -17,15 +17,15 @@ use windows::Win32::Graphics::Gdi::{
     PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
     GetForegroundWindow, GetWindowLongPtrW, IsWindow, LoadCursorW, PostMessageW, RegisterClassW,
     SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
     CS_DROPSHADOW, GWLP_USERDATA, GWLP_WNDPROC, HICON, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR,
-    WM_CLOSE, WM_CTLCOLOREDIT, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT,
-    WM_SETFONT, WNDCLASSW, WNDPROC,
+    WM_CLOSE, WM_CTLCOLOREDIT, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSW, WNDPROC,
 };
 use windows::Win32::Foundation::POINT;
 
@@ -54,6 +54,18 @@ const PREVIEW_CLOSE: u32 = WM_APP + 11;
 const EM_SETLIMITTEXT: u32 = 0x00C5;
 const WM_GETTEXTLENGTH: u32 = 0x000E;
 const WM_GETTEXT: u32 = 0x000D;
+const EM_GETLINECOUNT: u32 = 0x00BA;
+const EM_LINESCROLL: u32 = 0x00B6;
+const EM_GETFIRSTVISIBLELINE: u32 = 0x00CE;
+const EM_GETRECT: u32 = 0x00B2;
+const EM_LINEINDEX: u32 = 0x00BB;
+const EM_POSFROMCHAR: u32 = 0x00D6;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_CAPTURECHANGED: u32 = 0x0215;
+/// 编辑区右侧留给自绘滚动条的宽度（逻辑像素）
+pub const SCROLL_GUTTER: f32 = 14.0;
+/// 滚轮一格滚动的行数
+const WHEEL_LINES: i32 = 3;
 
 #[derive(Clone)]
 pub struct Frame {
@@ -71,6 +83,8 @@ pub struct Layout {
     pub title: RECT,
     pub sub: RECT,
     pub hint: RECT,
+    /// 自绘滚动条轨道（位于编辑区右侧留白内）
+    pub scroll_track: RECT,
 }
 
 pub fn layout(w: i32, h: i32, s: f32) -> Layout {
@@ -129,6 +143,22 @@ pub fn layout(w: i32, h: i32, s: f32) -> Layout {
             right: paste.left - gap,
             bottom,
         },
+        scroll_track: RECT {
+            left: content.right - ui::px(SCROLL_GUTTER, s),
+            top: content.top + ui::px(4.0, s),
+            right: content.right - ui::px(2.0, s),
+            bottom: content.bottom - ui::px(4.0, s),
+        },
+    }
+}
+
+/// 编辑控件实际矩形：右侧让出自绘滚动条留白
+fn edit_rect(l: &Layout, s: f32) -> RECT {
+    RECT {
+        left: l.content.left + ui::px(2.0, s),
+        top: l.content.top + ui::px(2.0, s),
+        right: l.content.right - ui::px(SCROLL_GUTTER, s) - ui::px(2.0, s),
+        bottom: l.content.bottom - ui::px(2.0, s),
     }
 }
 
@@ -255,6 +285,89 @@ unsafe fn draw_button(
     ui::draw_text(hdc, text, r, &app.fonts.badge, fg, DT_CENTER | DT_VCENTER);
 }
 
+unsafe fn preview_size(app: &App) -> (i32, i32) {
+    let mut rc = RECT::default();
+    let _ = GetClientRect(app.preview_hwnd, &mut rc);
+    ((rc.right - rc.left).max(1), (rc.bottom - rc.top).max(1))
+}
+
+/// 编辑区滚动度量：滚动条几何 + 当前首行、总行数、一屏行数；内容不足一屏或非文本/文件时返回 None
+unsafe fn edit_scrollbar(
+    app: &App,
+    w: i32,
+    h: i32,
+) -> Option<(ui::Scrollbar, usize, usize, usize)> {
+    if app.preview_kind == "image" || app.preview_edit.0.is_null() {
+        return None;
+    }
+    let s = app.scale;
+    let l = layout(w, h, s);
+    let total = SendMessageW(app.preview_edit, EM_GETLINECOUNT, None, None)
+        .0
+        .max(0) as usize;
+    let first = SendMessageW(app.preview_edit, EM_GETFIRSTVISIBLELINE, None, None)
+        .0
+        .max(0) as usize;
+    let mut er = RECT::default();
+    let _ = SendMessageW(
+        app.preview_edit,
+        EM_GETRECT,
+        Some(WPARAM(0)),
+        Some(LPARAM(&mut er as *mut RECT as isize)),
+    );
+    // 用编辑框自己的排版行高（EM_POSFROMCHAR 第 0 行与第 1 行 y 差）计算一屏行数。
+    // 固定 LINE_H 只是估算，会和 EDIT 实际行距偏差 2–3 行，导致滑块拖到底仍差几行。
+    let mut line_h = ui::px(LINE_H, s).max(1);
+    let li1 = SendMessageW(app.preview_edit, EM_LINEINDEX, Some(WPARAM(1)), None).0;
+    if li1 > 0 {
+        let p0 = SendMessageW(app.preview_edit, EM_POSFROMCHAR, Some(WPARAM(0)), None).0;
+        let p1 = SendMessageW(app.preview_edit, EM_POSFROMCHAR, Some(WPARAM(li1 as usize)), None).0;
+        let y0 = ((p0 >> 16) & 0xFFFF) as i32;
+        let y1 = ((p1 >> 16) & 0xFFFF) as i32;
+        if y1 > y0 {
+            line_h = y1 - y0;
+        }
+    }
+    let page = (((er.bottom - er.top).max(1) / line_h.max(1)).max(1)) as usize;
+    let sb = ui::scrollbar_geom(l.scroll_track, total as i32, page as i32, first as i32, s)?;
+    Some((sb, first, total, page))
+}
+
+/// 将编辑区首行滚动到绝对目标行；返回是否发生滚动
+unsafe fn scroll_edit_to(app: &App, target: i32) -> bool {
+    if app.preview_edit.0.is_null() {
+        return false;
+    }
+    let (w, h) = preview_size(app);
+    if let Some((_, first, total, page)) = edit_scrollbar(app, w, h) {
+        let max_first = total.saturating_sub(page) as i32;
+        let target = target.clamp(0, max_first.max(0));
+        let delta = target - first as i32;
+        if delta != 0 {
+            let _ = SendMessageW(
+                app.preview_edit,
+                EM_LINESCROLL,
+                Some(WPARAM(0)),
+                Some(LPARAM(delta as isize)),
+            );
+            let _ = InvalidateRect(Some(app.preview_hwnd), None, false);
+            return true;
+        }
+    }
+    false
+}
+
+unsafe fn scroll_edit_by(app: &App, delta_lines: i32) -> bool {
+    if app.preview_edit.0.is_null() {
+        return false;
+    }
+    let (w, h) = preview_size(app);
+    if let Some((_, first, _, _)) = edit_scrollbar(app, w, h) {
+        return scroll_edit_to(app, first as i32 + delta_lines);
+    }
+    false
+}
+
 unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
     let th = &app.theme;
     let s = app.scale;
@@ -340,7 +453,19 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
     }
 
     if app.preview_kind != "image" {
+        // 编辑区底色先铺满整个内容框，右侧滚动条留白与 EDIT 控件同色
+        ui::fill_round(hdc, l.content, ui::px(10.0, s), th.field);
         ui::stroke_round(hdc, l.content, ui::px(10.0, s), th.separator, 1);
+        // 自绘滚动条：内容不足一屏不显示；悬停/拖动时加宽
+        if let Some((sb, _, _, _)) = edit_scrollbar(app, w, h) {
+            ui::draw_scrollbar(
+                hdc,
+                &sb,
+                s,
+                th.scroll_bar,
+                app.preview_drag.is_some() || app.preview_scroll_hover,
+            );
+        }
     }
 
     // 底部提示（按钮名与提示文案逐字一致：「仅复制」「复制并粘贴」）
@@ -427,6 +552,8 @@ pub unsafe fn open(app: &mut App, entry: &Entry) {
     app.preview_entry_id = entry.id;
     app.preview_kind = entry.kind.clone();
     app.preview_frame = None;
+    app.preview_drag = None;
+    app.preview_scroll_hover = false;
 
     let base_w = ui::px(WIN_W, app.scale);
     let monitor = if !app.target_hwnd.0.is_null() && IsWindow(Some(app.target_hwnd)).as_bool() {
@@ -497,18 +624,12 @@ pub unsafe fn open(app: &mut App, entry: &Entry) {
     if entry.is_text() || entry.is_file() {
         let style = 0x4000_0000u32
             | 0x1000_0000
-            | 0x0020_0000
             | 0x0004
             | 0x0040
             | 0x1000
             | 0x0100
             | if entry.is_file() { 0x0800 } else { 0x0000 };
-        let er = RECT {
-            left: l.content.left + ui::px(2.0, app.scale),
-            top: l.content.top + ui::px(2.0, app.scale),
-            right: l.content.right - ui::px(2.0, app.scale),
-            bottom: l.content.bottom - ui::px(2.0, app.scale),
-        };
+        let er = edit_rect(&l, app.scale);
         let edit = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             w!("EDIT"),
@@ -558,14 +679,14 @@ pub unsafe fn open(app: &mut App, entry: &Entry) {
         let _ = SetFocus(Some(app.preview_hwnd));
     }
     if !app.preview_edit.0.is_null() {
-        let er = l.content;
+        let er = edit_rect(&l, app.scale);
         let _ = SetWindowPos(
             app.preview_edit,
             None,
-            er.left + ui::px(2.0, app.scale),
-            er.top + ui::px(2.0, app.scale),
-            (er.right - er.left) - ui::px(4.0, app.scale),
-            (er.bottom - er.top) - ui::px(4.0, app.scale),
+            er.left,
+            er.top,
+            (er.right - er.left).max(1),
+            (er.bottom - er.top).max(1),
             SWP_NOZORDER | SWP_NOACTIVATE,
         );
     }
@@ -600,6 +721,9 @@ pub unsafe fn close(app: &mut App, action: u8) {
     app.preview_kind.clear();
     app.preview_frame = None;
     app.preview_sub.clear();
+    app.preview_drag = None;
+    app.preview_scroll_hover = false;
+    let _ = ReleaseCapture();
 
     let target = app.target_hwnd;
     let focus = app.target_focus;
@@ -632,8 +756,21 @@ unsafe extern "system" fn preview_edit_proc(
         if msg == WM_CHAR && wparam.0 == 0x1B {
             return LRESULT(0);
         }
+        if msg == WM_MOUSEWHEEL {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            if delta != 0 {
+                let lines = if delta > 0 { -WHEEL_LINES } else { WHEEL_LINES };
+                scroll_edit_by(app, lines);
+            }
+            return LRESULT(0);
+        }
         let old: WNDPROC = std::mem::transmute::<isize, WNDPROC>(app.preview_edit_old_proc);
-        return CallWindowProcW(old, hwnd, msg, wparam, lparam);
+        let res = CallWindowProcW(old, hwnd, msg, wparam, lparam);
+        // 键入/点击/方向键可能改变首行，重绘自绘滚动条
+        if matches!(msg, WM_KEYDOWN | WM_CHAR | WM_LBUTTONDOWN | WM_LBUTTONUP) {
+            let _ = InvalidateRect(Some(app.preview_hwnd), None, false);
+        }
+        return res;
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
@@ -660,6 +797,22 @@ pub unsafe extern "system" fn preview_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let (w, h) = preview_size(app);
+            // 自绘滚动条：滑块拖拽 / 点击轨道翻页，优先于按钮命中
+            if let Some((sb, _, _, page)) = edit_scrollbar(app, w, h) {
+                if ui::scrollbar_hit(&sb, x, y) {
+                    if y >= sb.thumb.top && y < sb.thumb.bottom {
+                        app.preview_drag = Some(y - sb.thumb.top);
+                        SetCapture(hwnd);
+                    } else if y < sb.thumb.top {
+                        scroll_edit_by(app, -(page as i32));
+                    } else {
+                        scroll_edit_by(app, page as i32);
+                    }
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    return LRESULT(0);
+                }
+            }
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
             let l = layout(rc.right - rc.left, rc.bottom - rc.top, app.scale);
@@ -669,6 +822,59 @@ pub unsafe extern "system" fn preview_proc(
                 close(app, 1);
             } else if contains(l.paste, x, y) {
                 close(app, 2);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            if app.preview_drag.take().is_some() {
+                let _ = ReleaseCapture();
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            app.preview_drag = None;
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let (w, h) = preview_size(app);
+            if let Some(grab) = app.preview_drag {
+                if let Some((sb, _, total, page)) = edit_scrollbar(app, w, h) {
+                    let target = ui::scroll_from_thumb_top(
+                        sb.track,
+                        total as i32,
+                        page as i32,
+                        y - grab,
+                        app.scale,
+                    );
+                    scroll_edit_to(app, target);
+                }
+                return LRESULT(0);
+            }
+            let hover = edit_scrollbar(app, w, h)
+                .map(|(sb, _, _, _)| ui::scrollbar_hit(&sb, x, y))
+                .unwrap_or(false);
+            if hover != app.preview_scroll_hover {
+                app.preview_scroll_hover = hover;
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            let mut tme = windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT {
+                cbSize: size_of::<windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT>()
+                    as u32,
+                dwFlags: windows::Win32::UI::Input::KeyboardAndMouse::TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut tme);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if app.preview_scroll_hover {
+                app.preview_scroll_hover = false;
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
             LRESULT(0)
         }

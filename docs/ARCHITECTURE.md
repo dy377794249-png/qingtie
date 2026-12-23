@@ -1,6 +1,6 @@
 # 架构与实现说明
 
-对应版本 v0.5.0（commit `dd9fd24`）基线，已含 v0.6.0 第二批改动（#2–#7）。行号会随改动漂移，定位代码请按函数名检索。
+对应版本 v0.5.0（commit `dd9fd24`）基线，已含 v0.6.0 第二批（#2–#7）、v0.7.0 第三批（#8/#9/#11）与 v0.8.0（#18–#20）改动。行号会随改动漂移，定位代码请按函数名检索。
 
 ## 一、技术选型与决策记录
 
@@ -25,6 +25,7 @@ release profile 体积优先（`opt-level="z"`、`lto`、`codegen-units=1`、`pa
 | 窗口类名 | 用途 | 创建位置 |
 | --- | --- | --- |
 | `QingTiePanel` | 主面板，兼作隐藏消息窗口（托盘、热键、剪贴板监听都挂它） | `main.rs` |
+| `QingTieMenu` | 自绘上下文 / 托盘菜单弹窗（v0.7.0 #8） | `menu.rs` |
 | `QingTieSettings` | 设置窗口 | `settings.rs` |
 | `QingTiePreview` | 预览/编辑窗口 | `preview.rs` |
 
@@ -87,6 +88,15 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 ### 3.4 队列
 
 `App::queue: VecDeque<Entry>` 存的是加入时的内容副本，与历史解耦：删除历史不影响队列，退出进程即清空。`Ctrl+Alt+V` 在任意窗口贴出队首并弹出。
+
+### 3.5 自绘菜单（v0.7.0 #8，`menu.rs`）
+
+`QingTieMenu` 是独立 `WS_POPUP` 弹窗（`WS_EX_TOOLWINDOW | WS_EX_TOPMOST`、`CS_DROPSHADOW`、DWM 圆角 `DWMWCP_ROUND`），复用 `ui::Theme`、`Fonts` 与 `draw_action_icon`，不再调用原生 `TrackPopupMenu` / `AppendMenuW`。
+
+- 数据：`MenuItem { cmd, label, shortcut, icon, danger, separator_before }`；`Icon` 枚举覆盖 Pin/Preview/Copy/Trash/Lock/Queue(bool)/Window/Pause/Play/Gear/Info/Quit。`menu::open(app, items, entry, x, y)` 记录 `menu_items`、`menu_entry`（行菜单带 `Entry`，托盘菜单为 `None`）、隐藏主面板并清 `menu_pending`，按文本测量宽度、高度为 `2*PAD_Y + n*ITEM_H + sep*SEP_H`，位置钳制在显示器工作区，然后显示并 `SetForegroundWindow`。
+- 输入：鼠标悬停更新 `menu_selected` 并重绘；点击项调用 `activate(app, cmd)`；`SetCapture` 捕获鼠标，落在窗口外的点击触发 `dismiss`；`WM_ACTIVATE` 失活关闭；键盘 `↑/↓` 循环、`Home/End`、`Enter` 激活、`Esc` 关闭，`WM_CHAR` 吞掉避免叮声。`WM_KEYDOWN` 与 `dismiss` 是 `test_menu_v07.py` 静态核对点。
+- 交互：`activate(app, cmd)` 记录 `menu_pending = Some(cmd)`、隐藏菜单、若为行菜单且主面板可见则恢复主面板焦点，再 `PostMessageW(main_hwnd, WM_MENU_DONE)`；主窗口 `WM_MENU_DONE` 分支取走 `menu_pending` 并调用 `App::execute_menu_cmd(cmd)`。命令 ID：行菜单 `1` 置顶、`2` 仅复制、`3` 删除、`4` 预览、`5` 显示敏感内容、`6` 队列；托盘 `10` 打开轻贴、`11` 退出、`12` 暂停/恢复监听、`13` 清空历史、`14` 设置、`15` 关于。`WM_DESTROY` 时调用 `menu::close(app)`。
+- 构建函数：`App::context_menu_for_row(filtered_pos, x, y)` 普通条目 5 项 + 1 分隔线（191 逻辑高），敏感条目多一项「显示/隐藏敏感内容」为 6 项 + 1 分隔线（225 逻辑高）；`App::tray_menu()` 6 项 + 3 分隔线（243 逻辑高），首项快捷键列由 `hotkey_text()` 动态取当前呼出键。危险项（删除 / 清空历史… / 退出）用 `theme.danger_text`，选中项主色蓝底 + `selected_text` 白字。
 
 ## 四、数据结构
 
@@ -210,7 +220,7 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 - 初始尺寸：`initial_size(work_w, work_h, saved_w, saved_h)` 把记忆尺寸钳进工作区（各留 16 逻辑像素），小屏不会把「关闭」按钮顶到屏幕外。自动收敛后的尺寸不写入 `config.json`。
 - 拖拽缩放：`WM_NCHITTEST` 先把 lparam 经 `ScreenToClient` 转客户区坐标，再判 6px 边缘带返回 `HTLEFT/HTRIGHT/HTTOP/HTBOTTOM/HT*角`；仅标题带返回 `HTCAPTION`（宽模式 `y < viewport.top 且 x ≥ 侧栏右缘`，窄模式 `y < 顶部标签条上缘`，均排除关闭按钮）——**不能把内容区整体当标题区，否则所有控件收不到 `WM_LBUTTONDOWN`**（#3 调测踩过）。`WM_SETCURSOR` 按命中码切换 `IDC_SIZE*` 光标；`WM_EXITSIZEMOVE` 把当前客户区尺寸（逻辑像素）写入 `settings_w/settings_h`。
 - 滚动：`WM_MOUSEWHEEL`、`PageUp/PageDown/Home/End/↑/↓`、自绘滚动条（拖滑块 `ui::scroll_from_thumb_top`，点轨道翻页 `ui::scrollbar_geom`，绘制 `ui::draw_scrollbar`）。滚动条轨道 `x = w-18..w-4`，`y = 头部高+4 .. h-FOOTER_H-4`。状态在 `App::settings_scroll`（物理像素）与 `App::settings_drag`（抓取点偏移）。
-- `ui.rs` 的滚动条组件是通用实现，v0.7.0 的全局自绘滚动条（ROADMAP 第 8 项）直接复用。
+- 全局自绘滚动条（v0.7.0 #9）：`ui::Scrollbar { track, thumb, content_h, view_h, ... }` 由 `ui::scrollbar_geom(track, content, view, scroll, scale)` 计算；`ui::draw_scrollbar(hdc, &sb, scale, color, active)` 画轨道内圆角滑块，常态宽 6 逻辑像素，`active=true`（悬停或拖拽）宽 8 逻辑像素；`ui::scrollbar_hit(&sb, x, y)` 判热区。面板用 `ui::panel_scrollbar(app, w)`：容量为 `rows_visible * grid_cols()`，轨道宽 `SCROLLBAR_RAIL_W=8.0`（`left=w-8sc..right=w`、`top=LIST_TOP+4sc`、`bottom=LIST_TOP+rows*ROW_H-4sc`），内容不足一屏返回 `None`，`ui::paint_window` 只在 `Some` 时绘制。`main.rs` 的 `panel_scroll_hit(app, &sb, cw, x, y)` 比 `scrollbar_hit` 再排除最外侧 3 逻辑像素（保留窗口右边缘缩放热区）；`WM_MOUSEMOVE` hover、`WM_LBUTTONDOWN` 滑块拖拽/轨道翻页、`WM_LBUTTONUP`/`WM_CAPTURECHANGED` 结束拖拽、`set_scroll_index`/`scroll_page` 更新 `scroll` 并 `invalidate`。预览窗口移除 EDIT 的 `WS_VSCROLL` 后由 `preview.rs` 用同一组件绘制与命中；一屏行数按 `EM_GETRECT` 高度 ÷ EDIT 实际行高计算（`EM_LINEINDEX(1)` 与 `EM_POSFROMCHAR` y 差，200% 下 39px/行、22 行/屏），不用估算常量。设置窗口复用 `draw_scrollbar` 并补悬停加宽与 `WM_MOUSELEAVE`。
 - 危险操作：`handle_click` 命中 `clear` 调 `App::clear_all_with_confirm(owner)`（MessageBoxW 标题「清空全部历史」MB_YESNO|MB_ICONWARNING，仅清空 `store` 与 `data/images`，不动配置）；命中 `reset` 调 `App::restore_defaults_with_confirm(owner)`（标题「恢复默认设置」）：确认后取消热键录制、若处于暂停监听则恢复监听并重置 `last_clipboard_seq`、`self.config = Config::default()` 并 `save(data_dir)`、`suspend_hotkey()` + `resume_hotkey()`（全局热键立即换回默认 Alt+V）、`store.configure(&config)`（按默认上限 prune 并落盘，不清空历史，超出默认上限的旧条目按规则清理）、`cleanup_after_prune` + `refresh_list` + `update_tray_tip` + 重绘设置窗，提示「已恢复默认设置，全部改动即时生效」；不触碰开机自启（自启是系统态，不在 `Config` 里）。两个确认框取消均直接返回，无任何副作用。
 
 ## 六、主题
@@ -218,6 +228,8 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 `ui::Theme::light()` / `dark()` 集中定义全部令牌：`bg`、`field`、`hover`、`selected`、`selected_text`、`text`、`secondary`、`separator`、`accent`、`pill_bg`/`pill_text`、`badge_bg`/`badge_text`、`thumb_bg`、`scroll_bar`、`danger_fill`/`danger_text`、`danger_bg`（危险操作卡片底：浅色 `rgb(254,242,241)`，深色 `rgb(58,32,31)`）、`switch_off`/`switch_border`、`segment_track`/`segment_selected`。
 
 主题跟随系统注册表 `AppsUseLightTheme`，`WM_SETTINGCHANGE` 时重取。`QINGTIE_FORCE_DARK` / `QINGTIE_FORCE_LIGHT` 可强制覆盖，用于验收。
+
+对比度审计（v0.7.0 #11）：`tools/contrast_audit.py` 源码解析上述两个函数中的 `rgb(r,g,b)` 令牌，核算 `PAIRS` 中 37 组前景/背景（20 文字 ≥4.5:1、9 图形 ≥3.0:1、8 装饰豁免并写明理由），`--check` 输出 `pairs=37 text=20 graphic=9 exempt=8 failures=0`；CI 构建前执行同一检查。当前为达标调整了 `scroll_bar`（浅 `rgb(130,130,134)` / 深 `rgb(135,135,140)`）、`segment_track`（浅 `rgb(236,236,238)` / 深 `rgb(44,44,46)`）、`segment_selected`（与 `selected` 同色主色蓝），过滤分段条与设置 `draw_segment` 的选中项统一用 `selected` 底 + `selected_text` 白字。完整记录见 `docs/CONTRAST.md`，新增前景/背景组合时必须同步登记到脚本 `PAIRS` 并重新生成表格块。
 
 ## 七、搜索
 
@@ -244,6 +256,9 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 10. `WM_MOUSELEAVE` 需要 `TrackMouseEvent` 才会收到。
 11. 注册表 Run 键写入的路径要正确转义引号与反斜杠。
 12. `WM_NCHITTEST` 的 lparam 是**屏幕坐标**，必须先 `ScreenToClient` 再判边缘/标题区；当成客户区坐标会把客户区的普通点击误判成窗口边缘（HTBOTTOMRIGHT 等），点击被系统当成拖拽缩放吞掉。`WM_NCLBUTTONDOWN` 的 lparam 同样是屏幕坐标。
+12a. 面板右侧滚动条与 6px 缩放带重叠：`panel_scroll_hit` 排除最外侧 3 逻辑像素，`WM_NCHITTEST`/`WM_SETCURSOR` 必须与鼠标事件用同一判定；直接把 `scrollbar_hit` 用在 NCHITTEST 会让面板右边缘永久拖不动（`test_panel_v06.py` 回归会挂）。
+12b. 自绘菜单 `QingTieMenu` 是独立 popup：打开前设 `in_menu` 防止主面板因失活而隐藏；动作不能直接同步执行，需 `activate` 隐藏菜单、恢复主面板焦点后 `PostMessage(WM_MENU_DONE)` 回主窗口派发；外部点击靠 `SetCapture` 捕获坐标判断。
+12c. 预览 EDIT 去掉 `WS_VSCROLL` 后，一屏行数必须实测（`EM_GETRECT` ÷ 实际行高），否则拖拽到底 `first` 会少算几行；滚动值用 `EM_LINESCROLL` / `EM_GETFIRSTVISIBLELINE` 与自绘滑块保持一致。
 
 ### 行为边界
 

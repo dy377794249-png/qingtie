@@ -76,14 +76,17 @@ impl Theme {
             badge_bg: rgb(236, 236, 240),
             badge_text: rgb(95, 95, 100),
             thumb_bg: rgb(242, 242, 247),
-            scroll_bar: rgb(198, 198, 203),
+            // v0.7.0 #11：滚动条与 bg(255)/field(239) 对比度均 ≥ 3:1（WCAG 1.4.11）
+            scroll_bar: rgb(130, 130, 134),
             danger_fill: rgb(222, 51, 42),
             danger_text: rgb(193, 38, 30),
             danger_bg: rgb(254, 242, 241),
             switch_off: rgb(233, 233, 235),
             switch_border: rgb(120, 120, 126),
-            segment_track: rgb(224, 224, 226),
-            segment_selected: rgb(255, 255, 255),
+            // v0.7.0 #11：未选中标签 secondary(106) 在轨道上 ≥ 4.5:1
+            segment_track: rgb(236, 236, 238),
+            // 选中段使用主色填充 + selected_text 白字，选中态与轨道 ≥ 3:1
+            segment_selected: rgb(0, 113, 236),
         }
     }
 
@@ -104,14 +107,16 @@ impl Theme {
             badge_bg: rgb(58, 58, 60),
             badge_text: rgb(199, 199, 204),
             thumb_bg: rgb(44, 44, 46),
-            scroll_bar: rgb(72, 72, 74),
+            // v0.7.0 #11：滚动条与 bg(28)/field(44) 对比度均 ≥ 3:1
+            scroll_bar: rgb(135, 135, 140),
             danger_fill: rgb(216, 59, 49),
             danger_text: rgb(255, 105, 97),
             danger_bg: rgb(58, 32, 31),
             switch_off: rgb(58, 58, 60),
             switch_border: rgb(142, 142, 147),
-            segment_track: rgb(58, 58, 60),
-            segment_selected: rgb(99, 99, 102),
+            // v0.7.0 #11：未选中标签 secondary(152) 在轨道上 ≥ 4.5:1；选中段主色填充对轨道 ≥ 3:1
+            segment_track: rgb(44, 44, 46),
+            segment_selected: rgb(9, 116, 223),
         }
     }
 }
@@ -484,7 +489,7 @@ pub fn hit_cols(app: &App, x: i32, y: i32, client_h: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-// ---------- 滚动条（设置窗口先用，v0.7.0 面板/预览复用） ----------
+// ---------- 滚动条（设置 / 面板 / 预览共用，v0.7.0 统一自绘） ----------
 
 #[derive(Clone, Copy)]
 pub struct Scrollbar {
@@ -538,7 +543,32 @@ pub fn scroll_from_thumb_top(
     (rel * max_scroll as f32).round() as i32
 }
 
-/// 自绘细滑块：常态 6px，拖动/悬停时加宽到 8px
+/// 滚动条右侧热区宽度（逻辑像素），视觉滑块居中于其中；与卡片右边距 8 对齐，避免压住卡片
+pub const SCROLLBAR_RAIL_W: f32 = 8.0;
+
+/// 面板列表滚动条几何：以条目数为内容单位，视口为当前一屏容量；内容不足一屏返回 None
+pub fn panel_scrollbar(app: &App, w: i32) -> Option<Scrollbar> {
+    let s = app.scale;
+    let total = app.filtered.len();
+    let cap = app.rows_visible * app.grid_cols();
+    if total <= cap || cap == 0 {
+        return None;
+    }
+    let track = RECT {
+        left: w - px(SCROLLBAR_RAIL_W, s),
+        top: px(LIST_TOP + 4.0, s),
+        right: w,
+        bottom: px(LIST_TOP, s) + app.rows_visible as i32 * px(ROW_H, s) - px(4.0, s),
+    };
+    scrollbar_geom(track, total as i32, cap as i32, app.scroll as i32, s)
+}
+
+/// 判断点是否落在滚动条右侧热区内（含轨道与滑块）
+pub fn scrollbar_hit(sb: &Scrollbar, x: i32, y: i32) -> bool {
+    x >= sb.track.left && x < sb.track.right && y >= sb.track.top && y < sb.track.bottom
+}
+
+/// 自绘细滑块：常态 6px，悬停或拖动时加宽到 8px
 pub unsafe fn draw_scrollbar(
     hdc: windows::Win32::Graphics::Gdi::HDC,
     sb: &Scrollbar,
@@ -953,7 +983,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             if active {
                 fill_round(hdc, seg, px(6.0, sc), theme.segment_selected);
             }
-            let color = if active { theme.text } else { theme.secondary };
+            let color = if active { theme.selected_text } else { theme.secondary };
             draw_text(
                 hdc,
                 label,
@@ -1227,32 +1257,15 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             }
         }
 
-        // 滚动条
-        let total = app.filtered.len();
-        let capacity = rows * cols;
-        if total > capacity {
-            let track = RECT {
-                left: w - px(5.0, sc),
-                top: px(LIST_TOP + 4.0, sc),
-                right: w - px(3.0, sc),
-                bottom: px(LIST_TOP, sc) + app.rows_visible as i32 * px(ROW_H, sc) - px(4.0, sc),
-            };
-            let track_h = (track.bottom - track.top).max(1);
-            let thumb_h = (track_h as f32 * capacity as f32 / total as f32).max(px(20.0, sc) as f32) as i32;
-            let max_scroll = total.saturating_sub(capacity) as f32;
-            let progress = if max_scroll > 0.0 {
-                app.scroll as f32 / max_scroll
-            } else {
-                0.0
-            };
-            let thumb_top = track.top + ((track_h - thumb_h) as f32 * progress) as i32;
-            let thumb = RECT {
-                left: track.left,
-                top: thumb_top,
-                right: track.right,
-                bottom: thumb_top + thumb_h,
-            };
-            fill_round(hdc, thumb, px(1.0, sc).max(1), theme.scroll_bar);
+        // 滚动条：与设置 / 预览共用同一套自绘组件，内容不足一屏不显示
+        if let Some(sb) = panel_scrollbar(app, w) {
+            draw_scrollbar(
+                hdc,
+                &sb,
+                sc,
+                theme.scroll_bar,
+                app.panel_scroll_drag.is_some() || app.panel_scroll_hover,
+            );
         }
     }
 

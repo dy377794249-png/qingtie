@@ -13,7 +13,10 @@
 | `tests/automation/test_hotkey_v08.py` | 快捷键预设与 Win+V 接管验收（Issue #18）：三预设点击写盘、旧热键失效/新热键呼出、Win+V 注入接管且面板保持前台、自定义录制 Alt+K、恢复默认 | 14 项，退出码非 0 即失败 |
 | `tests/automation/test_columns_v08.py` | 面板单栏/双栏验收（Issue #19）：切双栏 920×556 与 14 条可见、右列点击与悬停操作命中、↓/→/PageDown/滚轮、切回单栏、最小宽 760、双栏扩展 920×828、设置页切换、恢复默认 | 16 项，退出码非 0 即失败 |
 | `tests/automation/test_position_v08.py` | 面板呼出位置验收（Issue #20）：居中/鼠标（含右边缘钳制）/左侧/右侧坐标断言、设置页写入、Esc 生效、重启持久化、恢复默认居中 | 13 项，退出码非 0 即失败 |
+| `tests/automation/test_scrollbar_v07.py` | 自绘滚动条验收（Issue #9）：面板/短预览内容不足不显示、预览移除 `WS_VSCROLL`、面板滑块常态 6px/悬停 8px、拖拽到底/到顶、轨道上下翻页、滚轮同步、`End` 同步滚动；长文本预览 82 行（22 行/屏）拖拽、轨道翻页、滚轮 ±3 行；深色面板与长文预览截图 | 21 项，退出码非 0 即失败 |
+| `tests/automation/test_menu_v07.py` | 自绘上下文/托盘菜单验收（Issue #8）：行菜单弹出与高度（191/225 逻辑像素）、浅/深色背景与首项高亮、Esc/Enter/↑↓/End 键盘操作（置顶/仅复制/显示敏感/删除）、鼠标点预览、点击外部关闭不穿透、托盘菜单高度（243 逻辑像素）/Esc/Enter 打开轻贴、文案快捷键静态核对、原生菜单 API 已移除 | 31 项，退出码非 0 即失败 |
 | `tests/automation/test_dark_theme.py` | 深色主题截图（`QINGTIE_FORCE_DARK`，不改系统设置） | 无断言，人工核对 5 张截图（含设置危险操作区） |
+| `tools/contrast_audit.py` | 深浅色对比度审计（Issue #11）：解析 `Theme::light()/dark()` 实际 `rgb()`，核算 37 组（20 文字 / 9 图形 / 8 装饰豁免）WCAG AA，`--check` 有失败退出码 1 | 37 组，0 失败 |
 
 依赖：Python 3.12+（3.12.10 与 3.13 均实测）、Pillow（`pip install pillow`）。
 
@@ -28,10 +31,13 @@ python tests/automation/test_preview_v06.py
 python tests/automation/test_hotkey_v08.py
 python tests/automation/test_columns_v08.py
 python tests/automation/test_position_v08.py
+python tests/automation/test_scrollbar_v07.py
+python tests/automation/test_menu_v07.py
 python tests/automation/test_dark_theme.py
+python tools/contrast_audit.py --check
 ```
 
-当前全量断言 148 项：主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13（2026-12-23，本机 2880×1800@200%，7 个脚本均通过）。建议每个脚本之间先 `taskkill /IM qingtie.exe /F` 并等待 ≥1 秒再启动下一轮，避免上一进程刚退出时的焦点/剪贴板竞态造成偶发失败。
+当前全量断言 200 项：主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13 + 自绘滚动条 21 + 自绘菜单 31（2026-12-23，本机 2880×1800@200%，9 个脚本均通过）；另 `tools/contrast_audit.py --check` 37 组 0 失败。建议每个脚本之间先 `taskkill /IM qingtie.exe /F` 并等待 ≥1 秒再启动下一轮，避免上一进程刚退出时的焦点/剪贴板竞态造成偶发失败。
 
 `test_panel_v06.py` 会在真实屏幕内：启动 25 条样本，拖面板右边缘缩窄到 480、拖下边缘缩到 3 行高，校验 `data/config.json` 写入 `panel_w/panel_h`，重启验证记忆；3 行高下滚轮 2 格后首行与选中项一致；480 宽下悬停第 2 行点「删除」命中正确；点「扩展」进入 920 宽视图并核对可见行数（本机 1440×852 逻辑工作区下为 11 行）、再点回标准；拖到最小约束 460×220、`QINGTIE_FORCE_WORK_AREA=800x600` 下最大约束 784×576；「恢复默认设置」清空面板记忆回到 560×556；`QINGTIE_FORCE_WORK_AREA=1600x1700` 下扩展达到 920×1336（20 行）并用 Home+PageDown+Enter 贴出第 21 条。`test_preview_v06.py` 用 `QINGTIE_EXE` 指向副本运行，清空 `data/` 后依次造短文本、80 行长文本、400×500 图片、2 个文件共 4 条，逐条打开预览量窗口逻辑尺寸，再分别验证「仅复制」写回不粘贴、「复制并粘贴」三处一致、Esc 不写回，并静态核对 `src/preview.rs` 文案。
 
@@ -235,6 +241,79 @@ F. 危险操作分区与恢复默认（Issue #4）+ 语义统一（Issue #5）
 
 人工核对截图：`docs/screenshots/v08_pos_00_center.png`、`01_mouse.png`、`02_mouse_clamped.png`、`03_left.png`、`04_right.png`、`05_settings_row.png`——四模式窗口均完整在工作区内、边缘留白一致；设置页「面板位置」四段居中/鼠标/左侧/右侧选中态正确。
 
+## 二之八、自绘滚动条验收的 21 项（test_scrollbar_v07.py）
+
+1. 面板打开（仅 2 条历史）
+2. 条目不足一屏时面板不显示滚动条（条带与背景像素差 0）
+3. 短文本预览打开
+4. 预览编辑框已移除系统 `WS_VSCROLL`（style 无 `0x200000`）
+5. 短文本预览内容不足一屏时不显示滚动条
+6. 面板滚动条出现（20 条，常态约 6 逻辑像素宽，滑块高 288px@200%）
+7. 鼠标悬停滚动条时滑块加宽（11px→16px，即 6→8 逻辑像素）
+8. 拖拽滑块到底后首行滚到最大偏移（行优先第 14 条）
+9. 点击滚动条轨道下方翻页（一屏 7 条）
+10. 点击滚动条轨道上方翻回上一页（回到首条）
+11. 滚轮向下一格滚动 2 条（滚动条同步）
+12. `End` 键选中最后一条并同步滚动（`ensure_visible` 未被破坏）
+13. 长文本预览打开
+14. 长文本预览显示自绘滚动条（82 行、实测 22 行/屏，滑块可见）
+15. 预览拖拽滑块到底（首行 60 = 最大偏移，不再卡在 60 前）
+16. 预览点击滚动条轨道上方翻回一页（60→38）
+17. 预览滚轮向下一格拉 3 行（38→41）
+18. 预览滚轮向上一格拉 3 行（41→38）
+19. 深色模式面板打开
+20. 深色模式面板滚动条可见（滑块 `rgb(135,135,140)`，对深色底达标）
+21. 深色模式长文本预览滚动条截图完成
+
+人工核对截图：`docs/screenshots/v07_scroll_01_panel_no_bar.png`（2 条无滚动条）、`02_panel_normal.png`（浅色面板常态细滑块）、`03_panel_hover.png`（悬停加宽）、`04_preview_short_no_bar.png`（短文本预览无原生滚动条）、`05_preview_long_top.png`、`06_preview_long_dragged.png`（长文预览拖拽前后）、`07_panel_dark_hover.png`、`08_preview_dark_long.png`。面板滚动条轨道宽 8 逻辑像素、贴右侧卡片边距外；最外侧 3 逻辑像素仍命中窗口右边缘缩放（`test_panel_v06.py` 的 6px 边缘拖拽回归通过）。
+
+## 二之九、自绘菜单验收的 31 项（test_menu_v07.py）
+
+1. 准备 3 条历史（含 1 条敏感手机号 `13800138000`）
+2. 面板打开
+3. 行右键打开自绘 `QingTieMenu`
+4. 行菜单尺寸符合 5 项 + 1 分隔线（191 逻辑像素，200% 下 450×382）
+5. 浅色菜单背景与面板主题一致（`(255,255,255)`）
+6. 首项默认高亮为主色蓝（`(0,113,236)`）
+7. `Esc` 关闭菜单且面板保留
+8. `Enter` 触发首项「置顶」（history.json `pinned=true`）
+9. `↓↓ + Enter` 触发「仅复制」写剪贴板且不粘贴
+10. 仅复制后自动收起面板并恢复目标窗口
+11. 仅复制后可再次呼出面板
+12. 预览测试前行右键菜单打开
+13. 鼠标点击「预览 / 编辑…」打开预览并关闭菜单
+14. 外部点击测试前行右键菜单打开
+15. 点击菜单外部关闭菜单且不穿透到面板
+16. 敏感条目右键打开菜单
+17. 敏感条目菜单多 1 项（225 逻辑像素：显示敏感内容）
+18. 键盘触发「显示敏感内容」后菜单关闭且条目保留
+19. `End + Enter` 触发危险项「删除」（3→2 条且手机号移除）
+20. 托盘右键（`WM_TRAY`）打开自绘 `QingTieMenu`
+21. 托盘菜单尺寸符合 6 项 + 3 分隔线（243 逻辑像素，200% 下 392×486）
+22. `Esc` 关闭托盘菜单
+23. 托盘 `Enter` 触发「打开轻贴」呼出面板
+24. 深色模式面板打开
+25. 深色模式行右键菜单打开
+26. 深色菜单背景为深色主题（`(28,28,30)`，亮度 < 60）
+27. 深色菜单首项高亮为主色蓝（`(9,116,223)`）
+28. 深色模式托盘菜单打开
+29. 行菜单/托盘文案与快捷键列在源码中逐项对应（置顶 Ctrl+P、预览 Ctrl+E、仅复制 Ctrl+Enter、显示敏感 Ctrl+R、队列 Ctrl+Q、删除 Ctrl+D、打开轻贴/暂停/清空/设置/关于/退出）
+30. 原生 Win32 菜单 API（`TrackPopupMenu`/`CreatePopupMenu`/`AppendMenuW`/`MF_STRING`）已从 `main.rs` 移除
+31. `menu.rs` 实现键盘（`WM_KEYDOWN`）与点击外部关闭（`dismiss`）
+
+人工核对截图：`docs/screenshots/v07_menu_01_row_light.png`、`02_row_sensitive_light.png`（敏感条目多一项）、`03_panel_revealed_light.png`、`04_tray_light.png`、`05_row_dark.png`、`06_tray_dark.png`——浅色白底/深色 `bg` 底、蓝色高亮 + 白字、图标列与快捷键列对齐、危险项红色、分隔线分组清晰；两套主题风格与面板一致。菜单逻辑尺寸常量：`ITEM_H=34`、`PAD_Y=6`、`PAD_X=6`、`SEP_H=9`；普通行菜单 5×34+12+9=191，敏感 6×34+12+9=225，托盘 6×34+12+3×9=243；行菜单项命令 ID：1 置顶 / 2 仅复制 / 3 删除 / 4 预览 / 5 显示敏感 / 6 队列；托盘：10 打开 / 11 退出 / 12 暂停 / 13 清空 / 14 设置 / 15 关于。
+
+## 二之十、对比度与主题审计（Issue #11）
+
+`tools/contrast_audit.py` 从 `src/ui.rs` 的 `Theme::light()` / `Theme::dark()` 源码解析实际 `rgb(r,g,b)`，核算 37 组前景/背景配对（文字 20 组 ≥4.5:1、图形/控件 9 组 ≥3.0:1、装饰豁免 8 组并逐项写明理由）。运行：
+
+```bash
+python tools/contrast_audit.py --check
+# pairs=37 text=20 graphic=9 exempt=8 failures=0
+```
+
+完整 37 组明细、令牌调整前后对比与豁免理由见 [`docs/CONTRAST.md`](CONTRAST.md)。CI 在构建前执行同一 `--check` 命令；改动 `Theme` 令牌或绘制使用的新前景/背景组合时，需同步在脚本 `PAIRS` 中登记并重新生成 `docs/CONTRAST.md` 的表格。本轮为达标调整了 `scroll_bar`、`segment_track`、`segment_selected` 三项令牌，并让过滤分段条与设置分段控件的选中态统一为主色蓝底白字。
+
 ## 三、造数据的方式
 
 脚本直接写系统剪贴板，轻贴通过 `WM_CLIPBOARDUPDATE` 自然捕获，不走任何内部接口：
@@ -263,6 +342,8 @@ x64 下 `INPUT` 必须 40 字节，union pad 用 32 字节。写成 24 字节时
 
 脚本顶部常量区必须与 `src/ui.rs`、`src/settings.rs`、`src/preview.rs` 一致：`PANEL_W=560`、`LIST_TOP=96`、`ROW_H=60`、`CARD_H=56`、`FILTER_TOP=60`、`FILTER_H=28`、`FOOTER_H=40`、`EMPTY_H=126`、`ACTION_BTN=24`、`ACTION_GAP=2`、`ACTION_COUNT=4`；面板缩放（#6）还需同步 `PANEL_MIN_W=460`、`PANEL_MAX_W=1100`、`PANEL_MIN_H=220`、`DEFAULT_ROWS=7`、`MAX_ROWS=30`、`EXT_W=920`、`EXT_ROWS=20`，footer 按钮中心 `(w-114*sc, h-20*sc)`（扩展）、`(w-44*sc, h-20*sc)`（设置），拖拽边缘带 6 逻辑像素；v0.8.0 新增 `PANEL_MIN_W_COL2=760`、`COL_GAP=8`，双栏列宽 `(w-16*sc-8*sc)/2`、左列内边距 8 逻辑像素，分栏按钮在扩展按钮左侧（宽 64、间隙 6，中心 `(w-184*sc, h-20*sc)`，显示文字随当前栏数切换「单栏 / 双栏」），双栏行优先 `fi = scroll + j*2 + col`、行内操作区相对本列右边计算；预览窗口（#7）需同步 `WIN_W=740`、`WIN_H=560`、`MIN_H=240`、`CHROME_H=118`、`LINE_H=22`、`TEXT_PAD_H=16`、`UNITS_PER_LINE=92`、`BTN_W_PASTE=96`、`BTN_W_COPY=66`、`BTN_W_CLOSE=66`，底栏按钮统一 `bottom = h-14*sc`、高 `32*sc`、间距 `10*sc`，从右向左「关闭」→「仅复制」→「复制并粘贴」；设置窗口验收还要同步 `WIN_W=660`、`WIN_H=540`、`MIN_W=420`、`MIN_H=360`、`SIDEBAR_W=168`、`BREAKPOINT=600`、`HEADER_WIDE=78`、`HEADER_NARROW=144`、`FOOTER_H=62`、`ROW_H=44`、`RH52=52`、`GAP=10` 以及 `GROUP_H=[280,136,136,352,148]`（v0.8.0 通用组新增 3 行后 6×44+16=280）；通用组新控件坐标（逻辑）：快捷键框中心 `(552,100)`、快捷键方案行 `y=232` x `472/532/592`（每段宽 60）、面板位置行 `y=276` x `440/492/544/596`（每段宽 52）、列表分栏行 `y=320` x `526/590`（每段宽 64）；`CARD3_TOP=232`（危险操作卡片相对内容起点顶部），组 3 几何：卡片 1 `0..132`、卡片 2（存储位置）`142..194`、危险标题 `210..228`、危险卡片 `232..336`（清空行中心 `232+26`，恢复默认行中心 `232+52+26`），按钮中心 x：清空 `card_r-48`、恢复默认 `card_r-52`、打开文件夹 `card_r-62`（宽 96 高 30），热键行中心 `card_r-14-70`。导航/控件坐标由 `nav_center(w,i)`、`seg_x(w,i)`、`toggle_xy`、`hotkey_xy`、`row_cy(w,scroll,i)`、`clear_cy(w,scroll)`、`reset_cy(w,scroll)`、`reset_x(w)` 按宽高推导，不要写死某一尺寸的像素。改布局后不同步，点击会落在错误位置，失败信息会误导成"功能坏了"。
 
+v0.7.0 新增常量：面板滚动条轨道宽 `SCROLLBAR_RAIL_W=8` 逻辑像素（轨道 `x=w-8sc..w`、`y=LIST_TOP+4sc..LIST_TOP+rows*ROW_H-4sc`），滑块绘制常态 6 / 悬停与拖拽 8 逻辑像素，最外侧 3 逻辑像素（`px(3.0,sc).max(2)` 物理像素）优先命中窗口右边缘缩放；菜单项高 `ITEM_H=34`、上下内边距 `PAD_Y=6`、左右内边距 `PAD_X=6`、分隔线 `SEP_H=9`，普通行菜单 191、敏感行菜单 225、托盘菜单 243 逻辑像素（详见二之九）。预览滚动条一屏行数由 `EM_GETRECT` 高度 ÷ EDIT 实际行高（`EM_LINEINDEX(1)` 与 `EM_POSFROMCHAR` 的 y 差）推导，不能再用 `CHROME_H`/`LINE_H` 估算。
+
 行数推导（#6 起可变）：`test_panel_v06.py` 的 `rows_from_h` 按物理像素 `floor((avail_h + 2) / row_h)` 计算、与 Rust `ui::rows_for_height`（`(avail + 2) / px(ROW_H)`）一致，不再用逻辑像素 `round` 反推；`test_panel_v05.py` 清空 `data/config.json` 以保证默认尺寸下固定行数断言从 560×7 行开始。
 
 ### 4.4.1 ctypes 句柄 restype
@@ -284,6 +365,21 @@ x64 下 `INPUT` 必须 40 字节，union pad 用 32 字节。写成 24 字节时
 ### 4.8 系统输入法浮条遮挡
 
 本机桌面右下角存在系统输入法悬浮工具条（置顶窗口）。当面板位于鼠标位置靠近屏幕右下角、或呼出位置/宽度使其 footer 落在右下角时，浮条可能盖住「单栏 / 扩展 / 设置」按钮并拦截点击——这是外部窗口遮挡，不是轻贴按钮失效。自动化里需要从该面板打开设置时，先把指针移到屏幕中部（例如 `500,300` 逻辑像素）再呼出面板，或直接用 `Ctrl+,` 打开设置；测试选择位置时也避免让面板 footer 与右下角浮条重叠。
+
+### 4.9 自绘滚动条与面板缩放热区重叠
+
+面板右侧 6 逻辑像素边缘是窗口缩放热区，滚动条轨道也贴在右侧 8 逻辑像素内。`main.rs` 的 `panel_scroll_hit` 把最外侧 3 逻辑像素排除出滚动条命中，`WM_NCHITTEST` 在这 3 像素上交给 `panel_resize_hit` 返回缩放码；`WM_SETCURSOR` 同样用 `panel_scroll_hit` 判断是否保持箭头。不要改回直接 `ui::scrollbar_hit`，否则会出现「内容一多面板右边缘就拖不动」的回归（`test_panel_v06.py` 拖拽右边缘 4 项会失败）。拖滚动条时 `SetCapture` 与 `panel_scroll_drag` 只在 `panel_scroll_hit` 为真时触发。
+
+### 4.10 自绘菜单测试要点
+
+- 菜单是独立弹窗类 `QingTieMenu`，`b.find_cls("QingTieMenu")` 查找；关闭后窗口对象仍在但 `IsWindowVisible=0`，判断是否打开需同时看可见性。
+- 托盘菜单没有真实托盘点击时，用 `PostMessageW(main_hwnd, WM_APP+1, 0, WM_RBUTTONUP)` 触发 `WM_TRAY`；测试里在菜单出现后 `SetForegroundWindow(menu)` 再发送键盘，确保注入按键进入菜单。
+- 菜单「仅复制」动作会主动收起面板并恢复目标窗口，之后继续测右键需重新 `Alt+V` 呼出面板；菜单点击外部测试要在面板左侧空白点击，确保落在菜单矩形之外。
+- 菜单高度断言按逻辑像素 × DPI 缩放（200% 下 191→382、225→450、243→486），不要写死物理尺寸。
+
+### 4.11 对比度审计脚本
+
+`python tools/contrast_audit.py --check` 必须 0 失败；`docs/CONTRAST.md` 的明细表由脚本生成（`<!-- BEGIN CONTRAST TABLE -->` 标记块），改令牌后要重新生成并替换该块。不要用截图取色代替源码令牌审计（系统色彩滤镜会让截图偏暖）。
 
 ## 五、未覆盖的场景
 

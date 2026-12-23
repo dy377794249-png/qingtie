@@ -2,6 +2,7 @@
 
 mod clipboard;
 mod img;
+mod menu;
 mod model;
 mod preview;
 mod rules;
@@ -40,8 +41,8 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, RegisterHotKey, SendInput, SetFocus, TrackMouseEvent,
-    UnregisterHotKey,
+    GetAsyncKeyState, GetKeyState, RegisterHotKey, ReleaseCapture, SendInput, SetCapture, SetFocus,
+    TrackMouseEvent, UnregisterHotKey,
     HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
     KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY, VK_CONTROL, VK_DOWN,
     VK_ESCAPE, VK_RETURN, VK_UP,
@@ -51,18 +52,19 @@ use windows::Win32::UI::Shell::{
     NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CallWindowProcW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
-    DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GetAncestor, GetClassNameW,
+    CallWindowProcW, CreateIconFromResourceEx, CreateWindowExW,
+    DefWindowProcW, DestroyWindow, DispatchMessageW, GetAncestor, GetClassNameW,
     GetClientRect, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
     GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
     IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MessageBoxW, PostMessageW, PostQuitMessage,
     RegisterClassW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, TrackPopupMenu, TranslateMessage, CS_DROPSHADOW, EN_CHANGE, GA_ROOT, GWLP_USERDATA,
+    ShowWindow, TranslateMessage, CS_DROPSHADOW, EN_CHANGE, GA_ROOT, GWLP_USERDATA,
     GWLP_WNDPROC, HICON, HWND_TOPMOST, IDC_ARROW, IDC_SIZENS, IDC_SIZENESW, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, IDYES, LR_DEFAULTCOLOR,
-    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG,
+    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MINMAXINFO, MSG,
     GUITHREADINFO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR,
     WM_CLIPBOARDUPDATE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
+    WM_CAPTURECHANGED,
     WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SETFONT, WM_SIZE, WM_TIMER,
     WNDCLASSW, WNDPROC,
@@ -81,6 +83,7 @@ const HOTKEY_QUEUE_PASTE: i32 = 3;
 const EDIT_ID: i32 = 100;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_ACTIVATE_SECOND: u32 = WM_APP + 5;
+pub const WM_MENU_DONE: u32 = WM_APP + 6;
 const EM_SETLIMITTEXT: u32 = 0x00C5;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_STATUS: usize = 1;
@@ -114,6 +117,12 @@ fn panel_resize_hit(app: &App, x: i32, y: i32) -> i32 {
         (_, _, _, true) => 11,
         _ => 0,
     }
+}
+
+/// 面板滚动条命中：去掉最外侧 3 逻辑像素，保留窗口右边缘缩放热区
+fn panel_scroll_hit(app: &App, sb: &ui::Scrollbar, cw: i32, x: i32, y: i32) -> bool {
+    let reserve = ui::px(3.0, app.scale).max(2);
+    ui::scrollbar_hit(sb, x, y) && x < cw - reserve
 }
 
 // ---------- Win+V 预设 ----------
@@ -184,6 +193,8 @@ pub struct App {
     pub settings_scroll: i32,
     /// 拖拽滚动条滑块时，抓取点距滑块顶部的偏移；None 表示未拖拽
     pub settings_drag: Option<i32>,
+    /// 鼠标悬停在设置滚动条轨道/滑块上（悬停加宽）
+    pub settings_scroll_hover: bool,
     pub thumbs: RefCell<HashMap<u64, ui::Thumb>>,
     pub queue: VecDeque<Entry>,
     pub revealed: HashSet<u64>,
@@ -195,6 +206,9 @@ pub struct App {
     pub preview_kind: String,
     pub preview_sub: String,
     pub preview_frame: Option<preview::Frame>,
+    /// 预览编辑区自绘滚动条：拖拽抓取偏移与悬停态
+    pub preview_drag: Option<i32>,
+    pub preview_scroll_hover: bool,
     /// 过滤分段：0 全部 / 1 文本 / 2 图片 / 3 文件 / 4 置顶 / 5 队列
     pub filter: usize,
     /// 悬停的行内操作按钮 (过滤后位置, 按钮序号)
@@ -204,6 +218,15 @@ pub struct App {
     pub client_h: i32,
     /// 面板拖拽缩放开始时的客户区尺寸，用于判断松手后是否真的改变了大小
     pub panel_resize_start: Option<(i32, i32)>,
+    /// 面板列表自绘滚动条：拖拽抓取偏移与悬停态
+    pub panel_scroll_drag: Option<i32>,
+    pub panel_scroll_hover: bool,
+    /// 自绘菜单窗口与状态（v0.7.0 #8）
+    pub menu_hwnd: HWND,
+    pub menu_items: Vec<menu::MenuItem>,
+    pub menu_selected: usize,
+    pub menu_entry: Option<Entry>,
+    pub menu_pending: Option<u32>,
 }
 
 /// 验收用工作区覆盖：QINGTIE_FORCE_WORK_AREA=宽x高（逻辑像素），模拟小屏/高缩放或大屏
@@ -633,20 +656,40 @@ impl App {
         self.set_status("语法：@来源  type:image/text/file  #标签  /正则/  sort:time");
     }
 
-    fn scroll_by(&mut self, delta: i32) {
+    /// 将列表滚动到指定首条下标（自动钳制并清理悬停态）
+    fn set_scroll_index(&mut self, next: usize) {
         let cap = self.capacity();
         if cap == 0 || self.filtered.len() <= cap {
             return;
         }
         let max_scroll = self.filtered.len() - cap;
-        let step = delta * self.grid_cols() as i32;
-        let next = (self.scroll as i32 + step).clamp(0, max_scroll as i32) as usize;
+        let next = next.min(max_scroll);
         if next != self.scroll {
             self.scroll = next;
             self.hover = None;
             self.hover_action = None;
             self.invalidate();
         }
+    }
+
+    fn scroll_by(&mut self, delta: i32) {
+        let cap = self.capacity();
+        if cap == 0 || self.filtered.len() <= cap {
+            return;
+        }
+        let step = delta * self.grid_cols() as i32;
+        let cur = self.scroll as i32;
+        self.set_scroll_index((cur + step).max(0) as usize);
+    }
+
+    /// 点击面板滚动条轨道：按一屏容量翻页
+    fn scroll_page(&mut self, dir: i32) {
+        let cap = self.capacity();
+        if cap == 0 || self.filtered.len() <= cap {
+            return;
+        }
+        let cur = self.scroll as i32;
+        self.set_scroll_index((cur + dir * cap as i32).max(0) as usize);
     }
 
     fn apply_theme(&mut self, dark: bool) {
@@ -1099,117 +1142,114 @@ impl App {
         let entry = self.store.entries[self.filtered[filtered_pos]].clone();
         let in_queue = self.queue.iter().any(|q| q.id == entry.id);
         let revealed = self.revealed.contains(&entry.id);
-        unsafe {
-            let Ok(menu) = CreatePopupMenu() else {
-                return;
-            };
-            let pin_label = if entry.pinned { w!("取消置顶") } else { w!("置顶") };
-            let _ = AppendMenuW(menu, MF_STRING, 1, pin_label);
-            let _ = AppendMenuW(menu, MF_STRING, 2, w!("仅复制"));
-            let _ = AppendMenuW(menu, MF_STRING, 4, w!("预览 / 编辑…"));
-            if !entry.sensitive.is_empty() {
-                let _ = AppendMenuW(
-                    menu,
-                    MF_STRING,
-                    5,
-                    if revealed { w!("隐藏敏感内容") } else { w!("显示敏感内容") },
-                );
-            }
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                6,
-                if in_queue { w!("移出粘贴队列") } else { w!("加入粘贴队列") },
-            );
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, w!(""));
-            let _ = AppendMenuW(menu, MF_STRING, 3, w!("删除"));
-            self.in_menu = true;
-            let _ = SetForegroundWindow(self.hwnd);
-            let cmd = TrackPopupMenu(
-                menu,
-                TPM_RIGHTBUTTON | TPM_RETURNCMD,
-                x,
-                y,
-                None,
-                self.hwnd,
-                None,
-            );
-            let _ = PostMessageW(Some(self.hwnd), 0, WPARAM(0), LPARAM(0));
-            self.in_menu = false;
-            let _ = DestroyMenu(menu);
-            match cmd.0 {
-                1 => self.toggle_pin_id(entry.id),
-                2 => self.copy_only_entry(&entry),
-                3 => self.delete_id(entry.id),
-                4 => {
-                    self.hide_panel();
-                    preview::open(self, &entry);
-                }
-                5 => self.toggle_reveal_id(entry.id),
-                6 => self.toggle_queue_entry(&entry),
-                _ => {}
-            }
+        let mut items = vec![
+            menu::MenuItem::new(
+                1,
+                if entry.pinned { "取消置顶" } else { "置顶" },
+                "Ctrl+P",
+                menu::Icon::Pin,
+            ),
+            menu::MenuItem::new(4, "预览 / 编辑…", "Ctrl+E", menu::Icon::Preview),
+            menu::MenuItem::new(2, "仅复制", "Ctrl+Enter", menu::Icon::Copy),
+        ];
+        if !entry.sensitive.is_empty() {
+            items.push(menu::MenuItem::new(
+                5,
+                if revealed { "隐藏敏感内容" } else { "显示敏感内容" },
+                "Ctrl+R",
+                menu::Icon::Lock,
+            ));
         }
+        items.push(menu::MenuItem::new(
+            6,
+            if in_queue { "移出粘贴队列" } else { "加入粘贴队列" },
+            "Ctrl+Q",
+            menu::Icon::Queue(in_queue),
+        ));
+        items.push(
+            menu::MenuItem::new(3, "删除", "Ctrl+D", menu::Icon::Trash)
+                .danger()
+                .separated(),
+        );
+        menu::open(self, items, Some(entry), x, y);
     }
 
     fn tray_menu(&mut self) {
+        let hotkey = self.hotkey_text();
+        let pause_label = if self.paused { "恢复监听" } else { "暂停监听" };
+        let pause_icon = if self.paused { menu::Icon::Play } else { menu::Icon::Pause };
+        let items = vec![
+            menu::MenuItem::new(10, "打开轻贴", &hotkey, menu::Icon::Window),
+            menu::MenuItem::new(12, pause_label, "", pause_icon).separated(),
+            menu::MenuItem::new(13, "清空历史…", "", menu::Icon::Trash).danger(),
+            menu::MenuItem::new(14, "设置…", "", menu::Icon::Gear).separated(),
+            menu::MenuItem::new(15, "关于轻贴", "", menu::Icon::Info),
+            menu::MenuItem::new(11, "退出", "", menu::Icon::Quit).separated(),
+        ];
+        let mut pt = POINT::default();
         unsafe {
-            let Ok(menu) = CreatePopupMenu() else {
-                return;
-            };
-            let _ = AppendMenuW(menu, MF_STRING, 10, w!("打开轻贴"));
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, w!(""));
-            let pause_label = if self.paused {
-                w!("恢复监听")
-            } else {
-                w!("暂停监听")
-            };
-            let _ = AppendMenuW(menu, MF_STRING, 12, pause_label);
-            let _ = AppendMenuW(menu, MF_STRING, 13, w!("清空历史…"));
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, w!(""));
-            let _ = AppendMenuW(menu, MF_STRING, 14, w!("设置…"));
-            let _ = AppendMenuW(menu, MF_STRING, 15, w!("关于轻贴"));
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, w!(""));
-            let _ = AppendMenuW(menu, MF_STRING, 11, w!("退出"));
-            let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            self.in_menu = true;
-            let _ = SetForegroundWindow(self.hwnd);
-            let cmd = TrackPopupMenu(
-                menu,
-                TPM_RIGHTBUTTON | TPM_RETURNCMD,
-                pt.x,
-                pt.y,
-                None,
-                self.hwnd,
-                None,
-            );
-            let _ = PostMessageW(Some(self.hwnd), 0, WPARAM(0), LPARAM(0));
-            self.in_menu = false;
-            let _ = DestroyMenu(menu);
-            match cmd.0 {
-                10 => self.show_panel(),
-                12 => {
-                    self.toggle_paused();
-                    if IsWindowVisible(self.hwnd).as_bool() {
-                        let msg = if self.paused {
-                            "剪贴板监听已暂停"
-                        } else {
-                            "剪贴板监听已恢复"
-                        };
-                        self.set_status(msg);
+        }
+        menu::open(self, items, None, pt.x, pt.y);
+    }
+
+    fn execute_menu_cmd(&mut self, cmd: u32) {
+        let entry = self.menu_entry.take();
+        match cmd {
+            1 => {
+                if let Some(e) = entry {
+                    self.toggle_pin_id(e.id);
+                }
+            }
+            2 => {
+                if let Some(e) = entry {
+                    self.copy_only_entry(&e);
+                }
+            }
+            3 => {
+                if let Some(e) = entry {
+                    self.delete_id(e.id);
+                }
+            }
+            4 => {
+                if let Some(e) = entry {
+                    self.hide_panel();
+                    unsafe {
+                        preview::open(self, &e);
                     }
                 }
-                13 => {
-                    let _ = self.clear_all_with_confirm(self.hwnd);
-                }
-                14 => self.open_settings(),
-                15 => self.show_about(),
-                11 => {
-                    let _ = DestroyWindow(self.hwnd);
-                }
-                _ => {}
             }
+            5 => {
+                if let Some(e) = entry {
+                    self.toggle_reveal_id(e.id);
+                }
+            }
+            6 => {
+                if let Some(e) = entry {
+                    self.toggle_queue_entry(&e);
+                }
+            }
+            10 => self.show_panel(),
+            12 => {
+                self.toggle_paused();
+                if unsafe { IsWindowVisible(self.hwnd).as_bool() } {
+                    let msg = if self.paused {
+                        "剪贴板监听已暂停"
+                    } else {
+                        "剪贴板监听已恢复"
+                    };
+                    self.set_status(msg);
+                }
+            }
+            13 => {
+                let _ = self.clear_all_with_confirm(self.hwnd);
+            }
+            14 => self.open_settings(),
+            15 => self.show_about(),
+            11 => unsafe {
+                let _ = DestroyWindow(self.hwnd);
+            },
+            _ => {}
         }
     }
 
@@ -2289,8 +2329,32 @@ unsafe extern "system" fn wnd_proc(
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut cr = windows::Win32::Foundation::RECT::default();
             let _ = GetClientRect(hwnd, &mut cr);
-            let h = ui::row_index_at(app, x, y);
-            let ha = if let Some(hit) = ui::row_action_at(app, x, y) {
+            let cw = (cr.right - cr.left).max(1);
+            // 拖拽滚动条滑块：按抓取偏移反推首条下标
+            if let Some(grab) = app.panel_scroll_drag {
+                if let Some(sb) = ui::panel_scrollbar(app, cw) {
+                    let target = ui::scroll_from_thumb_top(
+                        sb.track,
+                        sb.content_h,
+                        sb.view_h,
+                        y - grab,
+                        app.scale,
+                    );
+                    app.set_scroll_index(target.max(0) as usize);
+                }
+                return LRESULT(0);
+            }
+            let sb_hover = ui::panel_scrollbar(app, cw)
+                .map(|sb| panel_scroll_hit(app, &sb, cw, x, y))
+                .unwrap_or(false);
+            if sb_hover != app.panel_scroll_hover {
+                app.panel_scroll_hover = sb_hover;
+                app.invalidate();
+            }
+            let h = if sb_hover { None } else { ui::row_index_at(app, x, y) };
+            let ha = if sb_hover {
+                None
+            } else if let Some(hit) = ui::row_action_at(app, x, y) {
                 Some(hit)
             } else if ui::hit_settings(app, x, y, cr.bottom - cr.top) {
                 Some((usize::MAX, 0))
@@ -2317,9 +2381,13 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
-            if app.hover.is_some() || app.hover_action.is_some() {
-                app.hover = None;
-                app.hover_action = None;
+            let had = app.hover.is_some()
+                || app.hover_action.is_some()
+                || app.panel_scroll_hover;
+            app.hover = None;
+            app.hover_action = None;
+            app.panel_scroll_hover = false;
+            if had {
                 app.invalidate();
             }
             LRESULT(0)
@@ -2329,7 +2397,23 @@ unsafe extern "system" fn wnd_proc(
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut cr = windows::Win32::Foundation::RECT::default();
             let _ = GetClientRect(hwnd, &mut cr);
+            let cw = (cr.right - cr.left).max(1);
             let ch = cr.bottom - cr.top;
+            // 自绘滚动条：优先于行命中，滑块拖拽 / 轨道翻页
+            if let Some(sb) = ui::panel_scrollbar(app, cw) {
+                if panel_scroll_hit(app, &sb, cw, x, y) {
+                    if y >= sb.thumb.top && y < sb.thumb.bottom {
+                        app.panel_scroll_drag = Some(y - sb.thumb.top);
+                        SetCapture(hwnd);
+                    } else if y < sb.thumb.top {
+                        app.scroll_page(-1);
+                    } else {
+                        app.scroll_page(1);
+                    }
+                    app.invalidate();
+                    return LRESULT(0);
+                }
+            }
             if ui::hit_clear(app, x, y) {
                 app.clear_query();
             } else if let Some(i) = ui::hit_filter(app, x, y) {
@@ -2347,6 +2431,19 @@ unsafe extern "system" fn wnd_proc(
                 app.paste_at(row, false);
             } else {
                 let _ = SetFocus(Some(app.edit));
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            if app.panel_scroll_drag.take().is_some() {
+                let _ = ReleaseCapture();
+                app.invalidate();
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            if app.panel_scroll_drag.take().is_some() {
+                app.invalidate();
             }
             LRESULT(0)
         }
@@ -2438,6 +2535,12 @@ unsafe extern "system" fn wnd_proc(
             let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut pt = POINT { x: sx, y: sy };
             let _ = ScreenToClient(hwnd, &mut pt);
+            // 滚动条热区位于右侧缩放手势带内；最外侧 3 逻辑像素仍留给窗口右边缘缩放
+            if let Some(sb) = ui::panel_scrollbar(app, app.client_w.max(1)) {
+                if panel_scroll_hit(app, &sb, app.client_w.max(1), pt.x, pt.y) {
+                    return LRESULT(1); // HTCLIENT（保持箭头、不触发缩放）
+                }
+            }
             let code = panel_resize_hit(app, pt.x, pt.y);
             if code != 0 {
                 return LRESULT(code as isize);
@@ -2447,11 +2550,14 @@ unsafe extern "system" fn wnd_proc(
         WM_SETCURSOR => {
             let hit = ((lparam.0 >> 16) & 0xFFFF) as u32;
             if hit == 1 {
-                // HTCLIENT：靠近面板四边时切换缩放光标
+                // HTCLIENT：靠近面板四边时切换缩放光标；滚动条热区内保持箭头
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 let _ = ScreenToClient(hwnd, &mut pt);
-                let code = panel_resize_hit(app, pt.x, pt.y);
+                let over_scroll = ui::panel_scrollbar(app, app.client_w.max(1))
+                    .map(|sb| panel_scroll_hit(app, &sb, app.client_w.max(1), pt.x, pt.y))
+                    .unwrap_or(false);
+                let code = if over_scroll { 0 } else { panel_resize_hit(app, pt.x, pt.y) };
                 if code != 0 {
                     let id = match code {
                         10 | 11 => IDC_SIZEWE,
@@ -2480,7 +2586,12 @@ unsafe extern "system" fn wnd_proc(
             app.show_panel();
             LRESULT(0)
         }
+        WM_MENU_DONE => {
+            app.execute_menu_cmd(wparam.0 as u32);
+            LRESULT(0)
+        }
         WM_DESTROY => {
+            menu::close(app);
             if app.tray_added {
                 let nid = NOTIFYICONDATAW {
                     cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -2670,6 +2781,7 @@ fn main() {
             settings_group: 0,
             settings_scroll: 0,
             settings_drag: None,
+            settings_scroll_hover: false,
             thumbs: RefCell::new(HashMap::new()),
             queue: VecDeque::new(),
             revealed: HashSet::new(),
@@ -2681,11 +2793,20 @@ fn main() {
             preview_kind: String::new(),
             preview_sub: String::new(),
             preview_frame: None,
+            preview_drag: None,
+            preview_scroll_hover: false,
             filter: 0,
             hover_action: None,
             client_w: 0,
             client_h: 0,
             panel_resize_start: None,
+            panel_scroll_drag: None,
+            panel_scroll_hover: false,
+            menu_hwnd: HWND(ptr::null_mut()),
+            menu_items: Vec::new(),
+            menu_selected: 0,
+            menu_entry: None,
+            menu_pending: None,
         });
         let app_ptr: *mut App = &mut *boxed;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);

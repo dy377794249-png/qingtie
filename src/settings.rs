@@ -14,8 +14,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_CONTROL,
-    VK_MENU, VK_SHIFT,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN,
+    VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, LoadCursorW, RegisterClassW,
@@ -49,6 +49,7 @@ const FOOTER_H: f32 = 62.0;
 const WHEEL_STEP: f32 = 56.0;
 /// 边缘可拖拽缩放的宽度
 const RESIZE_BORDER: f32 = 6.0;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const ROW_H: f32 = 44.0;
 const ROW_H2: f32 = 52.0;
@@ -742,7 +743,8 @@ unsafe fn draw_segment(
             ui::fill_round(hdc, inner, ui::px(6.0, s), th.segment_selected);
         }
         if let Some(label) = labels.get(i) {
-            ui::draw_text(hdc, label, *seg, &app.fonts.badge, th.text, DT_CENTER | DT_VCENTER);
+            let color = if i == selected { th.selected_text } else { th.text };
+            ui::draw_text(hdc, label, *seg, &app.fonts.badge, color, DT_CENTER | DT_VCENTER);
         }
     }
 }
@@ -1236,7 +1238,13 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
 
     // 自绘滚动条：仅在内容超出视口时出现
     if let Some(sb) = scrollbar(app, w, h) {
-        ui::draw_scrollbar(hdc, &sb, s, th.scroll_bar, app.settings_drag.is_some());
+        ui::draw_scrollbar(
+            hdc,
+            &sb,
+            s,
+            th.scroll_bar,
+            app.settings_drag.is_some() || app.settings_scroll_hover,
+        );
     }
 
     // 外框描边最后画，避免被侧栏底色盖住
@@ -1703,6 +1711,32 @@ pub unsafe extern "system" fn settings_proc(
                         .clamp(0, max_scroll(w, h, s, group));
                     invalidate(app);
                 }
+                return LRESULT(0);
+            }
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let (w, h) = client_size(hwnd);
+            let hover = scrollbar(app, w, h)
+                .map(|sb| ui::scrollbar_hit(&sb, x, y))
+                .unwrap_or(false);
+            if hover != app.settings_scroll_hover {
+                app.settings_scroll_hover = hover;
+                invalidate(app);
+            }
+            let mut tme = windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT {
+                cbSize: size_of::<windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT>()
+                    as u32,
+                dwFlags: windows::Win32::UI::Input::KeyboardAndMouse::TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut tme);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if app.settings_scroll_hover {
+                app.settings_scroll_hover = false;
+                invalidate(app);
             }
             LRESULT(0)
         }
