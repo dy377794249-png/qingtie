@@ -58,6 +58,14 @@ pub struct Config {
     pub settings_w: u32,
     #[serde(default)]
     pub settings_h: u32,
+    /// 主面板记忆尺寸（逻辑像素）；0 表示默认宽 560 / 自动高度（最多 7 行）
+    #[serde(default)]
+    pub panel_w: u32,
+    #[serde(default)]
+    pub panel_h: u32,
+    /// 扩展视图（默认更宽、按工作区高度尽量多显示行，目标 20 行）
+    #[serde(default)]
+    pub panel_ext: bool,
 }
 
 impl Default for Config {
@@ -74,6 +82,9 @@ impl Default for Config {
             auto_rules: true,
             settings_w: 0,
             settings_h: 0,
+            panel_w: 0,
+            panel_h: 0,
+            panel_ext: false,
         }
     }
 }
@@ -106,6 +117,12 @@ impl Config {
         }
         if cfg.settings_h != 0 && !(360..=4000).contains(&cfg.settings_h) {
             cfg.settings_h = 0;
+        }
+        if cfg.panel_w != 0 && !(420..=2000).contains(&cfg.panel_w) {
+            cfg.panel_w = 0;
+        }
+        if cfg.panel_h != 0 && !(180..=4000).contains(&cfg.panel_h) {
+            cfg.panel_h = 0;
         }
         cfg
     }

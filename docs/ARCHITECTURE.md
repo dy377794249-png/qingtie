@@ -1,6 +1,6 @@
 # 架构与实现说明
 
-对应版本 v0.5.0（commit `dd9fd24`）。行号会随改动漂移，定位代码请按函数名检索。
+对应版本 v0.5.0（commit `dd9fd24`）基线，已含 v0.6.0 第二批改动（#2–#7）。行号会随改动漂移，定位代码请按函数名检索。
 
 ## 一、技术选型与决策记录
 
@@ -98,6 +98,9 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 | `auto_rules` | bool | true | 自动标签与验证码置顶 |
 | `settings_w` | u32 | 0 | 设置窗口记忆宽度（逻辑像素），0 = 默认 660；非法值读取时归零；「恢复默认设置」清回 0 |
 | `settings_h` | u32 | 0 | 设置窗口记忆高度（逻辑像素），0 = 默认 540；非法值读取时归零；「恢复默认设置」清回 0 |
+| `panel_w` | u32 | 0 | 面板记忆宽度（逻辑像素），0 = 按视图取默认（标准 560 / 扩展 920）；load 校验 0 或 420..=2000，否则归 0；「恢复默认设置」清回 0 |
+| `panel_h` | u32 | 0 | 面板记忆高度（逻辑像素），0 = 按条目数自动（7 行上限）或扩展 20 行；load 校验 0 或 180..=4000，否则归 0；「恢复默认设置」清回 0 |
+| `panel_ext` | bool | false | 是否处于扩展视图；「恢复默认设置」清回 false |
 
 全部字段带 `#[serde(default)]`，旧版本配置文件可直接升级读取。新增字段必须照此处理，否则老用户配置会解析失败。
 
@@ -117,7 +120,9 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 
 | 常量 | 值 | 说明 |
 | --- | --- | --- |
-| `PANEL_W` | 560 | 面板宽（固定，第二批要改） |
+| `PANEL_W` | 560 | 面板默认宽（标准视图；实际宽高由 `App::panel_dimensions` 按记忆与限制决定） |
+| `PANEL_MIN_W` / `PANEL_MAX_W` | 460 / 1100 | 面板宽约束 |
+| `PANEL_MIN_H` | 220 | 面板最小高 |
 | `PAD` | 12 | 左右留白 |
 | `SEARCH_TOP` / `SEARCH_H` | 12 / 40 | 搜索框 |
 | `FILTER_TOP` / `FILTER_H` | 60 / 28 | 分类分段 |
@@ -125,14 +130,23 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 | `ROW_H` / `CARD_H` | 60 / 56 | 行距与卡片高 |
 | `FOOTER_H` | 40 | 底部提示区 |
 | `EMPTY_H` | 126 | 空状态高 |
-| `MAX_ROWS` | 7 | 可见行数（固定，第二批要改） |
+| `DEFAULT_ROWS` / `MAX_ROWS` | 7 / 30 | 标准视图默认可见行数 / 可见行数硬上限 |
+| `EXT_W` / `EXT_ROWS` | 920 / 20 | 扩展视图默认宽 / 目标行数（实际行数由 `rows_for_height` 按客户区高度推导） |
 | `ACTION_AREA_W` / `ACTION_BTN` / `ACTION_GAP` | 102 / 24 / 2 | 行内操作区 |
 | `ACTION_COUNT` | 4 | 置顶 / 预览 / 仅复制 / 删除 |
 | `FILTERS` | 6 项 | 全部/文本/图片/文件/置顶/队列 |
 
-命中函数与绘制必须成对修改：`row_index_at`、`row_action_at`、`hit_filter`、`hit_clear`、`hit_settings`、`content_right`。只改绘制不改命中，会出现"看着按钮在 A 处、点 B 处才生效"。
+命中函数与绘制必须成对修改：`row_index_at`、`row_action_at`、`hit_filter`、`hit_clear`、`hit_settings`、`hit_ext`、`content_right`。只改绘制不改命中，会出现"看着按钮在 A 处、点 B 处才生效"。
 
 行内元素排布：左侧 36×36 类型图标 → 标题（右端让位给状态胶囊）→ 元信息行（来源·时间·字数）→ 右端序号键帽，悬停时序号让位给四个操作按钮。
+
+面板缩放与扩展视图（v0.6.0 #6，`ui.rs` + `main.rs` + `model.rs`）：
+
+- `ui::panel_height(count, scale)`：自动高度——空态 `LIST_TOP + EMPTY_H + FOOTER_H`，非空 `min(count, DEFAULT_ROWS)` 行。`ui::rows_for_height(client_h, scale)`：`avail = h - px(LIST_TOP) - px(FOOTER_H)`，`rows = ((avail + 2) / px(ROW_H)).max(1).min(MAX_ROWS)`（`+2` 吸收取整，与自动化脚本的物理像素 floor 算法一致）。
+- `App::panel_dimensions(count)`（物理像素）：`max_w = (work_logical_w - 16).max(460).min(1100)`，`max_h = (work_logical_h - 24).max(220)`；宽度取 `config.panel_w` 否则 `panel_ext ? 920 : 560` 并钳制；高度取 `config.panel_h` 否则扩展为 `min(96 + 20*60 + 40, max_h)`、标准为 `panel_height(count)`；最终钳 `[220, max_h]`。`App::panel_w()` 在 `client_w > 0` 时返回实际客户区宽，否则默认 560。
+- 消息处理：`WM_GETMINMAXINFO` 设最小 460×220、最大 `max_w × max_h`；`WM_NCHITTEST` 经 `ScreenToClient` 后用 `panel_resize_hit`（6px 边缘带）返回缩放命中码，`WM_SETCURSOR` 切换对应 `IDC_SIZE*` 光标；`WM_ENTERSIZEMOVE` 记录起始尺寸，`WM_EXITSIZEMOVE` 若尺寸变化则把逻辑尺寸四舍五入写入 `config.panel_w/panel_h` 并 `save`；`WM_SIZE` 更新 `client_w/client_h` 并调 `App::on_client_resized()`（重算 `rows_visible`、钳制滚动与选中、清 hover、移动搜索编辑框、重绘）。搜索框仍由 `relayout` 定位；列表 hover/绘制按当前宽度实时重排，不缓存行坐标。
+- 扩展视图：footer 右下角「设置」左侧（间隙 6、宽 64、高 26）新增「扩展 / 标准」文字按钮（`ui::ext_btn_rect` / `hit_ext`，hover 动作码 `(usize::MAX, 1)`）；`App::toggle_extended_view` 翻转 `config.panel_ext`、清空 `panel_w/panel_h`、保存、刷新列表并重新居中，状态栏提示「已进入扩展视图 · 拖动边缘可调整大小」/「已回到标准视图」。footer 右侧快捷键提示的右边界改为让位给扩展按钮。
+- 工作区：`monitor_work_rect()` 取面板所在显示器工作区，`QINGTIE_FORCE_WORK_AREA=宽x高` 可覆盖（`forced_work_area`，设置窗口 `open_settings` 复用）。
 
 ### 设置窗口几何（`settings.rs` 常量，逻辑像素）
 
@@ -150,6 +164,22 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 | `RESIZE_BORDER` | 6 | 边缘缩放命中带 |
 | `GROUP_COUNT` / `GROUP_NAMES` | 5 组 | 通用、内容处理、隐私、存储与清理、关于 |
 | `group_content_h(g)` | 148/136/136/352/148 | 各组内容总高（含脚注与底部留白 16），超出视口即可滚动；组 3 为 352 = 3×44 + 10 + 52 + 16 + 18 + 4 + 2×52 + 16 |
+
+### 预览 / 编辑窗口几何（`preview.rs` 常量，逻辑像素）
+
+| 常量 | 值 | 说明 |
+| --- | --- | --- |
+| `WIN_W` | 740 | 窗口宽（受工作区宽 - 40 钳制，最小 320） |
+| `WIN_H` / `MIN_H` | 560 / 240 | 高度上限 / 下限 |
+| `CHROME_H` | 118 | 标题区 56 + 底栏 62（`MAX_CONTENT_H = WIN_H - CHROME_H = 442`） |
+| `MIN_CONTENT_H` | 96 | 内容区最小高（短文本收于此，配合外框即 240 下限） |
+| `LINE_H` / `TEXT_PAD_H` | 22 / 16 | 文本估算单行高 / 编辑区上下留白 |
+| `UNITS_PER_LINE` | 92 | 每行宽度单位（ASCII 1、中文等全角 2、tab 4），用于 `estimate_lines` 折算行数 |
+| `BTN_W_PASTE` / `BTN_W_COPY` / `BTN_W_CLOSE` | 96 / 66 / 66 | 底栏「复制并粘贴」/「仅复制」/「关闭」按钮宽（从右向左排：关闭 → 仅复制 → 复制并粘贴，间距 10，高 32） |
+
+- 高度自适应（#7）：`preview::desired_height(kind, entry, scale)`——图片按 `entry.height / scale`（0 时按 200），文件列表按 `paths.join("\n")` 估行数，文本按 `estimate_lines(text, 92)` 估行数；`content_h = 行数 × 22 + 16` 钳制到 `[96, 442]`，总高 `118 + content_h` 再钳到 `[240, 560]` 并受工作区高 - 40 限制。`estimate_lines` 按 `\n` 分段累加 `ceil(units / units_per_line)`（空行算 1 行，超过 400 行截断扫描）。窗口打开时按目标高度创建并居中于目标工作区；`MIN_H` 作为初始创建高度，随后用 `set_window_pos` 调整到计算值。
+- 文案与按钮（#7）：按钮固定为「仅复制」「复制并粘贴」「关闭」；底部提示按条目类型分别说明（文本「可直接修改文字，点「仅复制」或「复制并粘贴」后生效 · Esc 关闭」、文件「文件列表仅浏览，点「仅复制」或「复制并粘贴」使用原条目 · Esc 关闭」、图片等「点「复制并粘贴」立即贴回原窗口 · Esc 关闭」）。与 `test_preview_v06.py` 的静态核对一致。
+- 关闭语义保持：`Esc` / 「关闭」直接 `close(app, 0)` 不写回；「仅复制」`close(app, 1)` 写回历史并写剪贴板、不粘贴；「复制并粘贴」`close(app, 2)` 写回并 `restore_target(paste=true)`。编辑内容仅在 action != 0 时 `store.update_text` 写回。
 
 分组与收纳：0 通用（呼出快捷键、开机自启动、暂停监听）· 1 内容处理（自动规则、链接净化 + 内置规则脚注）· 2 隐私（敏感信息遮罩、敏感自动清除 + 明文存储脚注）· 3 存储与清理（常规卡片：历史上限 / 历史保留 / 容量上限 + 存储位置；危险操作区：清空全部历史 / 恢复默认设置）· 4 关于（版本、离线运行、开源许可）。`paint_body` 按 `settings_group` 只画当前组；未激活组的控件矩形保持 `RECT::default()`，命中用 `hits()`（空矩形直接 false），不能直接用 `contains`（默认 RECT 左上角 0..12 会误命中）。
 
@@ -216,4 +246,4 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 - 加一种剪贴板格式：改 `clipboard.rs` 的读写与 `Clip` 枚举，再在 `model.rs` 增加对应 kind 与存储，最后补 `ui.rs` 图标与 `preview.rs` 展示。
 - 加一条自动规则：改 `rules.rs`，注意 `looks_like_code` 是按内容识别、`app_tag` 是按来源识别，两者不要混。
 - 加一个设置项：`Config` 加字段（带 serde default）→ `main.rs` 加 `set_*` → `settings.rs` 加行与命中 → README 与 ROADMAP 同步。
-- 改面板布局：常量、绘制、命中三处同步，改完必跑 `tests/automation/test_panel_v05.py`。
+- 改面板布局：常量、绘制、命中三处同步，改完必跑 `tests/automation/test_panel_v05.py`（主回归）与 `tests/automation/test_panel_v06.py`（缩放/扩展视图）；改预览窗口文案或按钮几何必跑 `tests/automation/test_preview_v06.py`。

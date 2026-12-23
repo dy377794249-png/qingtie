@@ -34,7 +34,21 @@ use crate::ui;
 use crate::App;
 
 pub const WIN_W: f32 = 740.0;
+/// 最大高度（长文本/大图时沿用原默认高度）
 pub const WIN_H: f32 = 560.0;
+/// 最小高度（短文本/小图不再撑满出大片空白编辑区）
+pub const MIN_H: f32 = 240.0;
+/// 标题/副标题占 56，底部操作条占 62
+const CHROME_H: f32 = 118.0;
+const MIN_CONTENT_H: f32 = 96.0;
+const MAX_CONTENT_H: f32 = WIN_H - CHROME_H;
+const LINE_H: f32 = 22.0;
+const TEXT_PAD_H: f32 = 16.0;
+/// 740 宽下编辑区一行约可容纳的单位数（半角=1、全角/中文=2，半角字符按 7.5px 估算）
+const UNITS_PER_LINE: f32 = 92.0;
+pub const BTN_W_PASTE: f32 = 96.0;
+pub const BTN_W_COPY: f32 = 66.0;
+pub const BTN_W_CLOSE: f32 = 66.0;
 const PREVIEW_CLOSE: u32 = WM_APP + 11;
 
 const EM_SETLIMITTEXT: u32 = 0x00C5;
@@ -70,9 +84,9 @@ pub fn layout(w: i32, h: i32, s: f32) -> Layout {
     let bh = ui::px(32.0, s);
     let bottom = h - ui::px(14.0, s);
     let gap = ui::px(10.0, s);
-    let bw_close = ui::px(66.0, s);
-    let bw_copy = ui::px(66.0, s);
-    let bw_paste = ui::px(78.0, s);
+    let bw_close = ui::px(BTN_W_CLOSE, s);
+    let bw_copy = ui::px(BTN_W_COPY, s);
+    let bw_paste = ui::px(BTN_W_PASTE, s);
     let right = w - pad;
     let close = RECT {
         left: right - bw_close,
@@ -116,6 +130,44 @@ pub fn layout(w: i32, h: i32, s: f32) -> Layout {
             bottom,
         },
     }
+}
+
+fn char_units(c: char) -> usize {
+    match c {
+        '\t' => 4,
+        c if (c as u32) < 0x2E80 => 1,
+        _ => 2,
+    }
+}
+
+/// 按编辑区宽度粗估折行后的行数（半角 1、全角 2，空行也算一行）
+pub fn estimate_lines(text: &str, units_per_line: f32) -> usize {
+    let mut lines = 0usize;
+    for para in text.split('\n') {
+        let units: usize = para.chars().map(char_units).sum();
+        let n = ((units as f32 / units_per_line.max(1.0)).ceil() as usize).max(1);
+        lines = lines.saturating_add(n);
+        if lines > 400 {
+            return 400;
+        }
+    }
+    lines.max(1)
+}
+
+/// 按内容长度 / 图片原始像素尺寸收敛后的预览窗口逻辑高度（限制在 [MIN_H, WIN_H]）
+pub fn desired_height(kind: &str, entry: &Entry, scale: f32) -> f32 {
+    let content_h = if kind == "image" {
+        // 图片按原始像素 1:1 显示（不放大）；除以 DPI 缩放得到逻辑高度
+        let ih = if entry.height > 0 { entry.height as f32 } else { 200.0 };
+        ih / scale.max(0.5)
+    } else if kind == "file" {
+        let joined = entry.paths.join("\n");
+        estimate_lines(&joined, UNITS_PER_LINE) as f32 * LINE_H + TEXT_PAD_H
+    } else {
+        estimate_lines(&entry.text, UNITS_PER_LINE) as f32 * LINE_H + TEXT_PAD_H
+    };
+    let content_h = content_h.clamp(MIN_CONTENT_H, MAX_CONTENT_H);
+    (CHROME_H + content_h).clamp(MIN_H, WIN_H)
 }
 
 fn contains(r: RECT, x: i32, y: i32) -> bool {
@@ -291,11 +343,11 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         ui::stroke_round(hdc, l.content, ui::px(10.0, s), th.separator, 1);
     }
 
-    // 底部提示
+    // 底部提示（按钮名与提示文案逐字一致：「仅复制」「复制并粘贴」）
     let hint = match app.preview_kind.as_str() {
-        "text" => "可直接修改文字，点「复制」或「粘贴」后生效 · Esc 关闭",
-        "file" => "文件列表仅浏览，点「复制」或「粘贴」使用原条目 · Esc 关闭",
-        _ => "点「粘贴」立即贴回原窗口 · Esc 关闭",
+        "text" => "可直接修改文字，点「仅复制」或「复制并粘贴」后生效 · Esc 关闭",
+        "file" => "文件列表仅浏览，点「仅复制」或「复制并粘贴」使用原条目 · Esc 关闭",
+        _ => "点「复制并粘贴」立即贴回原窗口 · Esc 关闭",
     };
     ui::draw_text(
         hdc,
@@ -306,7 +358,7 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
     );
 
-    draw_button(hdc, l.paste, "粘贴", th.selected, th.selected_text, None, app);
+    draw_button(hdc, l.paste, "复制并粘贴", th.selected, th.selected_text, None, app);
     draw_button(
         hdc,
         l.copy,
@@ -377,7 +429,6 @@ pub unsafe fn open(app: &mut App, entry: &Entry) {
     app.preview_frame = None;
 
     let base_w = ui::px(WIN_W, app.scale);
-    let base_h = ui::px(WIN_H, app.scale);
     let monitor = if !app.target_hwnd.0.is_null() && IsWindow(Some(app.target_hwnd)).as_bool() {
         MonitorFromWindow(app.target_hwnd, MONITOR_DEFAULTTONEAREST)
     } else {
@@ -396,8 +447,11 @@ pub unsafe fn open(app: &mut App, entry: &Entry) {
         mr = mi.rcWork.right;
         mb = mi.rcWork.bottom;
     }
+    // 高度按内容收敛（短文本/小图不再占满 560 高），并受工作区与 MIN_H 约束
+    let max_h = ((mb - mt) - 40).max(ui::px(MIN_H, app.scale));
+    let base_h = ui::px(desired_height(&entry.kind, entry, app.scale), app.scale).min(max_h);
     let w = base_w.min((mr - ml) - 40).max(320);
-    let h = base_h.min((mb - mt) - 40).max(260);
+    let h = base_h.min((mb - mt) - 40).max(ui::px(MIN_H, app.scale).min((mb - mt) - 40));
     let x = ml + ((mr - ml) - w) / 2;
     let y = mt + ((mb - mt) - h) / 2;
 
@@ -673,7 +727,7 @@ unsafe fn create_window(app_ptr: *mut App) -> HWND {
     };
     let _ = RegisterClassW(&wc);
     let w = ui::px(WIN_W, app.scale);
-    let h = ui::px(WIN_H, app.scale);
+    let h = ui::px(MIN_H, app.scale);
     let hwnd = match CreateWindowExW(
         WINDOW_EX_STYLE(0x0000_0080),
         class_name,

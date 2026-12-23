@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateSolidBrush, DeleteObject, EndPaint, GetMonitorInfoW, InvalidateRect,
-    MonitorFromPoint, MonitorFromWindow, SetBkColor, SetTextColor, UpdateWindow, HBRUSH, HDC,
+    MonitorFromPoint, MonitorFromWindow, ScreenToClient, SetBkColor, SetTextColor, UpdateWindow, HBRUSH, HDC,
     HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::DataExchange::{
@@ -56,15 +56,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
     GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
     IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    RegisterClassW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
     ShowWindow, TrackPopupMenu, TranslateMessage, CS_DROPSHADOW, EN_CHANGE, GA_ROOT, GWLP_USERDATA,
-    GWLP_WNDPROC, HICON, HWND_TOPMOST, IDC_ARROW, IDI_APPLICATION, IDYES, LR_DEFAULTCOLOR,
-    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MF_SEPARATOR, MF_STRING, MSG,
+    GWLP_WNDPROC, HICON, HWND_TOPMOST, IDC_ARROW, IDC_SIZENS, IDC_SIZENESW, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, IDYES, LR_DEFAULTCOLOR,
+    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG,
     GUITHREADINFO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR,
     WM_CLIPBOARDUPDATE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SETFONT, WM_TIMER,
+    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SETFONT, WM_SIZE, WM_TIMER,
     WNDCLASSW, WNDPROC,
 };
 
@@ -90,6 +90,30 @@ pub struct UndoDelete {
     pub entry: Entry,
     pub index: usize,
     pub at: u64,
+}
+
+/// 面板边缘缩放命中：客户区 6px 边缘带返回 HT* 命中码（10 左 / 11 右 / 12 上 / 15 下 / 13,14,16,17 四角），0 表示内部
+fn panel_resize_hit(app: &App, x: i32, y: i32) -> i32 {
+    let (w, h) = (app.client_w, app.client_h);
+    if w <= 0 || h <= 0 {
+        return 0;
+    }
+    let b = ui::px(6.0, app.scale).max(3);
+    let left = x < b;
+    let right = x >= w - b;
+    let top = y < b;
+    let bottom = y >= h - b;
+    match (top, bottom, left, right) {
+        (true, _, true, _) => 13,
+        (true, _, _, true) => 14,
+        (_, true, true, _) => 16,
+        (_, true, _, true) => 17,
+        (true, _, _, _) => 12,
+        (_, true, _, _) => 15,
+        (_, _, true, _) => 10,
+        (_, _, _, true) => 11,
+        _ => 0,
+    }
 }
 
 fn dlog(app: &App, msg: &str) {
@@ -160,11 +184,147 @@ pub struct App {
     pub filter: usize,
     /// 悬停的行内操作按钮 (过滤后位置, 按钮序号)
     pub hover_action: Option<(usize, usize)>,
+    /// 面板当前客户区尺寸（物理像素）；随 WM_SIZE / relayout 更新，命中判定与绘制共用
+    pub client_w: i32,
+    pub client_h: i32,
+    /// 面板拖拽缩放开始时的客户区尺寸，用于判断松手后是否真的改变了大小
+    pub panel_resize_start: Option<(i32, i32)>,
+}
+
+/// 验收用工作区覆盖：QINGTIE_FORCE_WORK_AREA=宽x高（逻辑像素），模拟小屏/高缩放或大屏
+fn forced_work_area() -> Option<(f32, f32)> {
+    let v = std::env::var("QINGTIE_FORCE_WORK_AREA").ok()?;
+    let (a, b) = v.split_once('x')?;
+    let (w, h) = (a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?);
+    if w > 0.0 && h > 0.0 { Some((w, h)) } else { None }
 }
 
 impl App {
+    /// 当前面板实际宽度（物理像素）
     pub fn panel_w(&self) -> i32 {
-        ui::px(ui::PANEL_W, self.scale)
+        if self.client_w > 0 {
+            self.client_w
+        } else {
+            ui::px(ui::PANEL_W, self.scale)
+        }
+    }
+
+    /// 目标显示器的工作区（物理像素）
+    fn monitor_work_rect(&self) -> (i32, i32, i32, i32) {
+        unsafe {
+            let monitor = if is_usable_target(self.target_hwnd, self.hwnd, self.edit) {
+                MonitorFromWindow(self.target_hwnd, MONITOR_DEFAULTTONEAREST)
+            } else {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
+            };
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+                (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom)
+            } else {
+                (0, 0, 1920, 1080)
+            }
+        }
+    }
+
+    /// 工作区（逻辑像素），优先使用 QINGTIE_FORCE_WORK_AREA 覆盖
+    pub fn work_logical(&self) -> (f32, f32) {
+        if let Some(f) = forced_work_area() {
+            return f;
+        }
+        let (l, t, r, b) = self.monitor_work_rect();
+        ((r - l) as f32 / self.scale, (b - t) as f32 / self.scale)
+    }
+
+    /// 面板当前应有的尺寸（物理像素）：记忆尺寸优先，否则标准/扩展视图默认，并按工作区收敛
+    pub fn panel_dimensions(&self, count: usize) -> (i32, i32) {
+        let sc = self.scale;
+        let (wl, wh) = self.work_logical();
+        let max_w = (wl - 16.0).max(ui::PANEL_MIN_W).min(ui::PANEL_MAX_W);
+        let max_h = (wh - 24.0).max(ui::PANEL_MIN_H);
+        let ext = self.config.panel_ext;
+        let def_w = if ext { ui::EXT_W } else { ui::PANEL_W };
+        let lw = if self.config.panel_w != 0 {
+            self.config.panel_w as f32
+        } else {
+            def_w
+        };
+        let lw = lw.clamp(ui::PANEL_MIN_W.min(max_w), max_w);
+        let raw_h = if self.config.panel_h != 0 {
+            self.config.panel_h as f32
+        } else if ext {
+            // 扩展视图：目标显示 EXT_ROWS 行，超出工作区时收敛到工作区高度
+            (ui::LIST_TOP + ui::EXT_ROWS as f32 * ui::ROW_H + ui::FOOTER_H).min(max_h)
+        } else {
+            ui::panel_height(count, sc) as f32 / sc
+        };
+        let lh = raw_h.clamp(ui::PANEL_MIN_H, max_h);
+        (ui::px(lw, sc), ui::px(lh, sc))
+    }
+
+    /// 用给定列表长度更新 rows_visible（容量，由高度推导）
+    fn compute_rows_visible(&self, client_h: i32) -> usize {
+        if self.filtered.is_empty() {
+            0
+        } else {
+            ui::rows_for_height(client_h, self.scale)
+        }
+    }
+
+    /// 客户区尺寸变化后（拖拽缩放中 / 程序 relayout）：同步行数、钳制滚动、移动搜索框、重绘
+    fn on_client_resized(&mut self) {
+        let (w, h) = (self.client_w, self.client_h);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        self.rows_visible = self.compute_rows_visible(h);
+        if !self.filtered.is_empty() {
+            let max_scroll = self.filtered.len().saturating_sub(self.rows_visible);
+            if self.scroll > max_scroll {
+                self.scroll = max_scroll;
+            }
+            self.ensure_visible();
+        }
+        self.hover = None;
+        self.hover_action = None;
+        unsafe {
+            if !self.edit.0.is_null() {
+                let er = ui::edit_rect(w, self.scale);
+                let _ = SetWindowPos(
+                    self.edit,
+                    None,
+                    er.left,
+                    er.top,
+                    er.right - er.left,
+                    er.bottom - er.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    /// 切换扩展视图：清空记忆尺寸并写回 panel_ext，随后按新尺寸重排并重新居中
+    fn toggle_extended_view(&mut self) {
+        self.config.panel_ext = !self.config.panel_ext;
+        self.config.panel_w = 0;
+        self.config.panel_h = 0;
+        self.config.save(&self.store.data_dir);
+        self.hover = None;
+        self.hover_action = None;
+        self.refresh_list();
+        self.reposition();
+        self.invalidate();
+        let msg = if self.config.panel_ext {
+            "已进入扩展视图 · 拖动边缘可调整大小"
+        } else {
+            "已回到标准视图"
+        };
+        self.set_status(msg);
     }
 
     pub fn refresh_list(&mut self) {
@@ -195,7 +355,12 @@ impl App {
                 .collect(),
             _ => base,
         };
-        self.rows_visible = self.filtered.len().min(ui::MAX_ROWS);
+        let (_, h_px) = self.panel_dimensions(self.filtered.len());
+        self.rows_visible = if self.filtered.is_empty() {
+            0
+        } else {
+            ui::rows_for_height(h_px, self.scale)
+        };
         if self.filtered.is_empty() {
             self.selected = 0;
             self.scroll = 0;
@@ -227,9 +392,10 @@ impl App {
     }
 
     fn relayout(&mut self) {
-        self.rows_visible = self.filtered.len().min(ui::MAX_ROWS);
-        let w = self.panel_w();
-        let h = ui::panel_height(self.filtered.len(), self.scale);
+        let (w, h) = self.panel_dimensions(self.filtered.len());
+        self.client_w = w;
+        self.client_h = h;
+        self.rows_visible = self.compute_rows_visible(h);
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
@@ -251,6 +417,13 @@ impl App {
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
             let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+        if !self.filtered.is_empty() {
+            let max_scroll = self.filtered.len().saturating_sub(self.rows_visible);
+            if self.scroll > max_scroll {
+                self.scroll = max_scroll;
+            }
+            self.ensure_visible();
         }
     }
 
@@ -409,27 +582,9 @@ impl App {
 
     fn reposition(&self) {
         unsafe {
-            let w = self.panel_w();
-            let h = ui::panel_height(self.filtered.len(), self.scale);
-            let monitor = if is_usable_target(self.target_hwnd, self.hwnd, self.edit) {
-                MonitorFromWindow(self.target_hwnd, MONITOR_DEFAULTTONEAREST)
-            } else {
-                let mut pt = POINT::default();
-                let _ = GetCursorPos(&mut pt);
-                MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
-            };
-            let mut mi = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            let (mut left, mut top, mut right, mut bottom) = (0, 0, 1920, 1080);
-            if GetMonitorInfoW(monitor, &mut mi).as_bool() {
-                left = mi.rcWork.left;
-                top = mi.rcWork.top;
-                right = mi.rcWork.right;
-                bottom = mi.rcWork.bottom;
-            }
-            let x = left + (right - left - w) / 2;
+            let (w, h) = self.panel_dimensions(self.filtered.len());
+            let (left, top, right, bottom) = self.monitor_work_rect();
+            let x = left + ((right - left - w) / 2).max(0);
             let max_y = bottom - h - ui::px(16.0, self.scale);
             let preferred_y = top + ((bottom - top) as f32 * 0.18) as i32;
             let y = preferred_y.min(max_y).max(top);
@@ -1465,17 +1620,9 @@ impl App {
             let mut work_w = (r - l) as f32 / scale;
             let mut work_h = (b - t) as f32 / scale;
             // 验收用：QINGTIE_FORCE_WORK_AREA=宽x高（逻辑像素）模拟小屏/高缩放工作区
-            if let Some((ow, oh)) = std::env::var("QINGTIE_FORCE_WORK_AREA")
-                .ok()
-                .and_then(|v| {
-                    let (a, b) = v.split_once('x')?;
-                    Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?))
-                })
-            {
-                if ow > 0.0 && oh > 0.0 {
-                    work_w = ow;
-                    work_h = oh;
-                }
+            if let Some((ow, oh)) = forced_work_area() {
+                work_w = ow;
+                work_h = oh;
             }
             let (lw, lh) = settings::initial_size(
                 work_w,
@@ -1959,6 +2106,8 @@ unsafe extern "system" fn wnd_proc(
                 Some(hit)
             } else if ui::hit_settings(app, x, y, cr.bottom - cr.top) {
                 Some((usize::MAX, 0))
+            } else if ui::hit_ext(app, x, y, cr.bottom - cr.top) {
+                Some((usize::MAX, 1))
             } else {
                 None
             };
@@ -1996,6 +2145,8 @@ unsafe extern "system" fn wnd_proc(
             } else if let Some(i) = ui::hit_filter(app, x, y) {
                 app.set_filter(i);
                 let _ = SetFocus(Some(app.edit));
+            } else if ui::hit_ext(app, x, y, ch) {
+                app.toggle_extended_view();
             } else if ui::hit_settings(app, x, y, ch) {
                 app.open_settings();
             } else if let Some((row, a)) = ui::row_action_at(app, x, y) {
@@ -2050,6 +2201,78 @@ unsafe extern "system" fn wnd_proc(
                 app.relayout();
             }
             LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+            let sc = app.scale;
+            let (wl, wh) = app.work_logical();
+            let max_w = (wl - 16.0).max(ui::PANEL_MIN_W).min(ui::PANEL_MAX_W);
+            let max_h = (wh - 24.0).max(ui::PANEL_MIN_H);
+            mmi.ptMinTrackSize.x = ui::px(ui::PANEL_MIN_W, sc);
+            mmi.ptMinTrackSize.y = ui::px(ui::PANEL_MIN_H, sc);
+            mmi.ptMaxTrackSize.x = ui::px(max_w, sc);
+            mmi.ptMaxTrackSize.y = ui::px(max_h, sc);
+            LRESULT(0)
+        }
+        WM_ENTERSIZEMOVE => {
+            app.panel_resize_start = Some((app.client_w, app.client_h));
+            LRESULT(0)
+        }
+        WM_EXITSIZEMOVE => {
+            let start = app.panel_resize_start.take();
+            let (w, h) = (app.client_w, app.client_h);
+            if let Some((sw, sh)) = start {
+                if (sw != w || sh != h) && w > 0 && h > 0 {
+                    app.config.panel_w = (w as f32 / app.scale).round() as u32;
+                    app.config.panel_h = (h as f32 / app.scale).round() as u32;
+                    app.config.save(&app.store.data_dir);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            if w > 0 && h > 0 && (w != app.client_w || h != app.client_h) {
+                app.client_w = w;
+                app.client_h = h;
+                app.on_client_resized();
+            }
+            LRESULT(0)
+        }
+        WM_NCHITTEST => {
+            let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+            let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut pt = POINT { x: sx, y: sy };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let code = panel_resize_hit(app, pt.x, pt.y);
+            if code != 0 {
+                return LRESULT(code as isize);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_SETCURSOR => {
+            let hit = ((lparam.0 >> 16) & 0xFFFF) as u32;
+            if hit == 1 {
+                // HTCLIENT：靠近面板四边时切换缩放光标
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let _ = ScreenToClient(hwnd, &mut pt);
+                let code = panel_resize_hit(app, pt.x, pt.y);
+                if code != 0 {
+                    let id = match code {
+                        10 | 11 => IDC_SIZEWE,
+                        12 | 15 => IDC_SIZENS,
+                        13 | 17 => IDC_SIZENWSE,
+                        _ => IDC_SIZENESW,
+                    };
+                    if let Ok(cur) = LoadCursorW(None, id) {
+                        SetCursor(Some(cur));
+                        return LRESULT(1);
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_TRAY => {
             let ev = (lparam.0 & 0xFFFF) as u32;
@@ -2267,6 +2490,9 @@ fn main() {
             preview_frame: None,
             filter: 0,
             hover_action: None,
+            client_w: 0,
+            client_h: 0,
+            panel_resize_start: None,
         });
         let app_ptr: *mut App = &mut *boxed;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);

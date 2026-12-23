@@ -25,14 +25,14 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新版本 | v0.5.0，Release 已发布 |
-| 发布件 | `qingtie.exe`，2,597,888 字节 |
-| SHA-256 | `046e79221a3f8773706fdbb24d88937c30e4a3401cd89a3009ec2505838a8821` |
-| 源码规模 | 9 个模块，7,588 行 Rust |
+| 最新版本 | v0.5.0，Release 已发布；main 已合入 v0.6.0 第二批全部 6 项（#2–#7，尚未打 v0.6.0 tag/Release） |
+| 发布件 | Release v0.5.0 `qingtie.exe`，2,597,888 字节；当前 `dist/qingtie.exe`（含 #2–#7）2,642,432 字节 |
+| SHA-256 | Release v0.5.0：`046e79221a3f8773706fdbb24d88937c30e4a3401cd89a3009ec2505838a8821`；当前 dist（#2–#7）：`b0da863d560589105583318317b018dc6bed2cd7e1729afefd3dd47e260de89e` |
+| 源码规模 | 9 个模块，8,431 行 Rust |
 | 依赖 | windows 0.61.3、serde/serde_json、pinyin 0.11、winreg 0.56、image 0.25（png+jpeg）、regex 1 |
-| 工作区状态 | 干净，无未提交改动 |
-| 自动化验收 | 14 项断言全通过（v0.5.0），脚本已入库 `tests/automation/` |
-| 未完成任务 | 第二批 v0.6.0、第三批 v0.7.0，见 Issues 与 `ROADMAP.md` |
+| 工作区状态 | 干净，v0.6.0 第二批（#6/#7）已提交 |
+| 自动化验收 | 105 项断言全通过：主回归 14 项 + 设置窗口 68 项 + 面板缩放/扩展视图 14 项 + 预览窗口 9 项（2026-12-23，200% 缩放 2880×1800） |
+| 未完成任务 | 第三批 v0.7.0（#8–#11），见 Issues 与 `ROADMAP.md` |
 
 版本演进：
 
@@ -65,15 +65,15 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 
 | 文件 | 行数 | 职责 | 改动频率 |
 | --- | --- | --- | --- |
-| `src/main.rs` | 2381 | App 状态、窗口过程、热键、托盘、菜单、粘贴链路、队列、计时清理、`clear_all_with_confirm` / `restore_defaults_with_confirm` | 高 |
-| `src/ui.rs` | 1459 | 主面板自绘、主题令牌（含 `danger_bg`）、字体、几何命中、缩略图、遮罩显示 | 高 |
-| `src/model.rs` | 1073 | 历史存储、配置、去重、搜索解析、淘汰策略 | 中 |
-| `src/settings.rs` | 1752 | 设置窗口（#2 滚动/缩放、#3 五组导航、#4 危险操作分区与恢复默认、#5 「关闭」语义：`layout`/`paint_body`/`paint_content`/`handle_click`/`handle_keydown`/`settings_proc`） | 中 |
-| `src/preview.rs` | 703 | 预览/编辑窗口 | 中 |
-| `src/clipboard.rs` | 376 | 剪贴板读写：文本 / CF_HDROP / DIB / PNG / JPEG | 低 |
-| `src/sensitive.rs` | 338 | 敏感信息识别与打码 | 低 |
-| `src/img.rs` | 311 | 图片解码、缩略图、DIBV5 与 24 位 DIB 生成 | 低 |
-| `src/rules.rs` | 94 | 自动规则：来源标签、链接、源码片段、验证码 | 低 |
+| `src/main.rs` | 2489 | App 状态、窗口过程、热键、托盘、菜单、粘贴链路、队列、计时清理、`clear_all_with_confirm` / `restore_defaults_with_confirm`、面板尺寸计算/缩放命中/扩展视图（`panel_dimensions`、`on_client_resized`、`toggle_extended_view`、`panel_resize_hit`、`forced_work_area`） | 高 |
+| `src/ui.rs` | 1430 | 主面板自绘、可变行数与扩展视图（`rows_for_height`、`ext_btn_rect`/`hit_ext`）、主题令牌（含 `danger_bg`）、字体、几何命中、缩略图、遮罩显示 | 高 |
+| `src/model.rs` | 1052 | 历史存储、配置（含 `panel_w`/`panel_h`/`panel_ext`）、去重、搜索解析、淘汰策略 | 中 |
+| `src/settings.rs` | 1684 | 设置窗口（#2 滚动/缩放、#3 五组导航、#4 危险操作分区与恢复默认、#5 「关闭」语义：`layout`/`paint_body`/`paint_content`/`handle_click`/`handle_keydown`/`settings_proc`） | 中 |
+| `src/preview.rs` | 723 | 预览/编辑窗口（#7 `estimate_lines`/`desired_height` 高度自适应、「仅复制」「复制并粘贴」按钮与提示文案） | 中 |
+| `src/clipboard.rs` | 352 | 剪贴板读写：文本 / CF_HDROP / DIB / PNG / JPEG | 低 |
+| `src/sensitive.rs` | 319 | 敏感信息识别与打码 | 低 |
+| `src/img.rs` | 294 | 图片解码、缩略图、DIBV5 与 24 位 DIB 生成 | 低 |
+| `src/rules.rs` | 88 | 自动规则：来源标签、链接、源码片段、验证码 | 低 |
 
 关键入口（行号以 v0.5.0 为准，改动后会漂移，按函数名检索更可靠）：
 
@@ -85,8 +85,11 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 | `App::clipboard_put` | main.rs:503 | 按条目类型写回剪贴板 |
 | `App::row_action` | main.rs:323 | 行内四个操作按钮的分发 |
 | `App::on_clipboard_update` | main.rs:914 | 剪贴板监听入口 |
-| `ui::paint_window` | ui.rs | 面板全部绘制 |
-| `ui::row_action_at` / `hit_filter` / `hit_settings` | ui.rs:339/311/371 | 鼠标命中判定，改布局必须同步改这里 |
+| `ui::paint_window` | ui.rs | 面板全部绘制（列表行高随 `client_w/client_h` 实时重排，#6 起可变行数与扩展视图） |
+| `ui::row_action_at` / `hit_filter` / `hit_settings` / `hit_ext` | ui.rs | 鼠标命中判定，改布局必须同步改这里（`hit_ext` 为右下角「扩展 / 标准」按钮） |
+| `ui::rows_for_height` / `panel_height` / `ext_btn_rect` | ui.rs | 可见行数由客户区高度推导（`DEFAULT_ROWS=7`、`MAX_ROWS=30`）、空态自动高、扩展按钮矩形 |
+| `App::panel_dimensions` / `on_client_resized` / `toggle_extended_view` / `panel_resize_hit` | main.rs | 面板目标尺寸（宽度/高度记忆与约束）、`WM_SIZE` 后重排、扩展/标准视图切换、6px 边缘缩放命中（#6） |
+| `preview::desired_height` / `estimate_lines` | preview.rs | 预览窗口高度自适应：文本行数/文件项数/图片原始像素折算并钳制 240–560（#7） |
 | `model::Store::visible_indices` | model.rs | 搜索语法解析与过滤排序 |
 | `settings::paint_window` / `settings::layout` | settings.rs | 设置窗口绘制与布局（`layout(w, h, s, scroll, group)`，按客户区宽高 + 滚动偏移 + 当前分组推导；v0.6.0 #2 起可滚动/可缩放，不再固定 500×712；#3 起五组导航，宽 ≥600 左侧栏、<600 顶部标签；#4 起组 3 含独立危险操作区；#5 起底部按钮为「关闭」） |
 | `App::clear_all_with_confirm` / `App::restore_defaults_with_confirm` | main.rs | 两个危险操作的二次确认与执行（`restore_defaults_with_confirm` 会取消录制、恢复暂停、`Config::default()` + `save`、重注册热键、`store.configure` 按默认上限 prune、刷新面板与托盘，不改开机自启） |
@@ -108,12 +111,12 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 
 ### 第二批 · v0.6.0（窗口适配与设置重构）
 
-1. 面板宽高固定 560×7 行，不可拖拽调整，无扩展视图。300 条历史只能在 7 行小窗里滚。
+1. ~~面板宽高固定 560×7 行，不可拖拽调整，无扩展视图。~~ —— 已完成（#6）：拖拽四边/四角缩放（最小 460×220，宽上限 1100，高上限随工作区），可见行数由高度推导（标准默认 7 行、硬上限 30），右下角「扩展 / 标准」按钮切换扩展视图（默认 920 宽、最多 20 行），`Config` 新增 `panel_w/panel_h/panel_ext` 并记忆，恢复默认清空；验收见 `test_panel_v06.py` 14 项。
 2. ~~设置窗口固定 500×712 且不可滚动~~ —— 已完成（#2）：高度随工作区收敛、内容可滚动、可拖拽缩放并记忆尺寸（默认 500×720，最小 420×360）。
 3. ~~设置为单页 12 行平铺，无分组标题与导航~~ —— 已完成（#3）：五组导航（通用 / 内容处理 / 隐私 / 存储与清理 / 关于），默认 660×540，宽模式左侧栏、窄于 600 顶部标签，`Tab`/`←`/`→` 切换并记住上次分组。
 4. ~~危险操作「清空全部历史」与「存储位置」同卡片，无隔离；无「恢复默认设置」~~ —— 已完成（#4）：存储与清理组改为常规卡片（上限/保留/容量）+ 存储位置卡片 + 独立红色「危险操作」标题与 `theme.danger_bg` 卡片（清空全部历史 / 恢复默认设置，按钮 `theme.danger_fill` 白字）；「恢复默认设置」二次确认后 `Config::default()` 全字段即时生效（热键换回 Alt+V、历史不清空也不改开机自启），清空同样二次确认，取消均无副作用。验收见 `test_settings_v06.py` 68 项（F 段 25 项）。
 5. ~~设置副标题写「更改会立即生效」却配「完成」按钮，语义冲突~~ —— 已完成（#5）：保留即时生效模型，底部按钮改为「关闭」，默认底栏提示改为「更改即时生效并保存在本机 · v{版本}」，README 与设置内文案统一。
-6. 预览窗口固定 740×560，4 个字也给满高编辑区；提示文案写「点『复制』」但按钮实际叫「仅复制」。
+6. ~~预览窗口固定 740×560，4 个字也给满高编辑区；提示文案写「点『复制』」但按钮实际叫「仅复制」。~~ —— 已完成（#7）：高度按内容收敛（240–560，图片按原图尺寸不放大），按钮与提示统一为「仅复制」「复制并粘贴」，Esc/关闭不写回保持；验收见 `test_preview_v06.py` 9 项。
 
 ### 第三批 · v0.7.0（风格统一与无障碍）
 
@@ -165,6 +168,7 @@ UI 必须遵守 apple-design skill 的规则，来源 https://github.com/dickwu/
 已落地的硬性约定，改 UI 时不要破坏：
 
 - 正文 15px、元信息 13px、行高 60px（卡片 56px）、行内操作按钮 24px、清除按钮 28px。
+- 面板默认 560×7 行、最小 460×220、宽上限 1100、扩展 920 宽最多 20 行；预览窗宽 740、高 240–560 自适应；按钮名统一「仅复制」「复制并粘贴」「关闭」。
 - 无入场动画；不透明表面 + 1px 描边 + 圆角，不用毛玻璃。
 - 状态一律用文字胶囊，不能只靠颜色区分。
 - 主题令牌集中在 `ui::Theme::light()` / `dark()`，不要在绘制代码里散落硬编码颜色。
@@ -181,8 +185,8 @@ UI 必须遵守 apple-design skill 的规则，来源 https://github.com/dickwu/
 
 - [ ] 克隆仓库，按第三节跑通构建与直贴
 - [ ] 读 `docs/ARCHITECTURE.md`，重点看粘贴链路与消息处理
-- [ ] 跑一遍 `tests/automation/test_panel_v05.py`，确认 14 项断言全通过
-- [ ] 读 `ROADMAP.md` 与 GitHub 里程碑 v0.6.0，认领第一个 Issue（建议从设置窗口滚动与适配入手，缺陷最严重、改动面可控）
+- [ ] 跑一遍 `tests/automation/test_panel_v05.py`（主回归 14 项），再跑 `test_settings_v06.py`、`test_panel_v06.py`、`test_preview_v06.py` 确认 105 项断言全通过
+- [ ] 读 `ROADMAP.md` 与 GitHub 里程碑 v0.7.0，认领第一个 Issue（建议从自绘滚动条或对比度审计入手，改动面可控）
 - [ ] 在交接总览 Issue 下留言确认接手，并更新自己的开发环境信息
 
 ## 十、资料索引

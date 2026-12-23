@@ -294,6 +294,9 @@ def main():
     if os.path.isfile(hj): os.remove(hj)
     imgd = os.path.join(dd, "images")
     if os.path.isdir(imgd): shutil.rmtree(imgd)
+    # 清配置，保证面板从默认 560 宽 / 自动高度（最多 7 行）起步，行数断言不受历史记忆尺寸影响
+    cfgf = os.path.join(dd, "config.json")
+    if os.path.isfile(cfgf): os.remove(cfgf)
     subprocess.Popen([EXE], cwd=os.path.dirname(EXE))
     time.sleep(1.3)
 

@@ -81,6 +81,9 @@ release profile 为体积优先：`opt-level = "z"`、`lto = true`、`codegen-un
 ```bash
 pip install pillow
 python tests/automation/test_panel_v05.py     # 主回归，14 项断言
+python tests/automation/test_settings_v06.py  # 设置窗口，68 项断言
+python tests/automation/test_panel_v06.py     # 面板缩放/扩展视图，14 项断言
+python tests/automation/test_preview_v06.py   # 预览窗口高度自适应与文案，9 项断言
 python tests/automation/test_dark_theme.py    # 深色主题截图
 ```
 
@@ -119,8 +122,11 @@ cargo build --release
 taskkill //IM qingtie.exe //F            # 占用时无法覆盖
 cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 
-# 3. 跑回归
+# 3. 跑回归（全部脚本）
 python tests/automation/test_panel_v05.py
+python tests/automation/test_settings_v06.py
+python tests/automation/test_panel_v06.py
+python tests/automation/test_preview_v06.py
 
 # 4. 清测试残留、记录校验和
 rm -rf dist/data

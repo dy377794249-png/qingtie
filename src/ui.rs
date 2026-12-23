@@ -188,17 +188,28 @@ pub fn px(v: f32, scale: f32) -> i32 {
 // ---------- 布局 ----------
 
 pub const PANEL_W: f32 = 560.0;
+/// 面板可拖拽缩放的约束（逻辑像素）
+pub const PANEL_MIN_W: f32 = 460.0;
+pub const PANEL_MAX_W: f32 = 1100.0;
+pub const PANEL_MIN_H: f32 = 220.0;
 const PAD: f32 = 12.0;
 const SEARCH_TOP: f32 = 12.0;
 const SEARCH_H: f32 = 40.0;
 const FILTER_TOP: f32 = 60.0;
 const FILTER_H: f32 = 28.0;
-const LIST_TOP: f32 = 96.0;
-const ROW_H: f32 = 60.0;
+pub const LIST_TOP: f32 = 96.0;
+pub const ROW_H: f32 = 60.0;
 const CARD_H: f32 = 56.0;
-const FOOTER_H: f32 = 40.0;
+pub const FOOTER_H: f32 = 40.0;
 const EMPTY_H: f32 = 126.0;
-pub const MAX_ROWS: usize = 7;
+/// 未记忆高度时的默认可见行数（自动高度最多显示这么多行）
+pub const DEFAULT_ROWS: usize = 7;
+/// 由高度推导可见行数时的上限
+pub const MAX_ROWS: usize = 30;
+/// 扩展视图的目标可见行数（再按工作区高度收敛）
+pub const EXT_W: f32 = 920.0;
+/// 扩展视图的目标可见行数（再按工作区高度收敛）
+pub const EXT_ROWS: usize = 20;
 
 /// 行右端操作区宽度（4 个 24px 按钮 + 间距），常驻预留以保证布局稳定
 const ACTION_AREA_W: f32 = 102.0;
@@ -208,14 +219,27 @@ pub const ACTION_COUNT: usize = 4;
 
 pub const FILTERS: [&str; 6] = ["全部", "文本", "图片", "文件", "置顶", "队列"];
 
+/// 自动高度（未记忆 panel_h 时）：空状态固定高，否则按条数算、最多 DEFAULT_ROWS 行
 pub fn panel_height(count: usize, scale: f32) -> i32 {
     if count == 0 {
         px(LIST_TOP + EMPTY_H + FOOTER_H, scale)
     } else {
-        let rows = count.min(MAX_ROWS) as f32;
+        let rows = count.min(DEFAULT_ROWS) as f32;
         px(LIST_TOP + rows * ROW_H + FOOTER_H, scale)
     }
 }
+
+/// 由客户区高度推导可见行数（至少 1 行、至多 MAX_ROWS 行）；列表区高度 = h - LIST_TOP - FOOTER_H
+pub fn rows_for_height(client_h: i32, scale: f32) -> usize {
+    let avail = client_h - px(LIST_TOP, scale) - px(FOOTER_H, scale);
+    let row = px(ROW_H, scale).max(1);
+    if avail <= 0 {
+        return 1;
+    }
+    // +2px 容差抵消高 DPI 下 px() 四舍五入带来的 1px 误差
+    (((avail + 2) / row).max(1) as usize).min(MAX_ROWS)
+}
+
 
 pub fn edit_rect(client_w: i32, scale: f32) -> RECT {
     RECT {
@@ -374,6 +398,24 @@ pub fn settings_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
 
 pub fn hit_settings(app: &App, x: i32, y: i32, client_h: i32) -> bool {
     let r = settings_btn_rect(app.panel_w(), client_h, app.scale);
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+/// footer 扩展视图切换按钮（位于设置按钮左侧，间隔 6）
+pub fn ext_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
+    let sb = settings_btn_rect(client_w, client_h, scale);
+    let w = px(64.0, scale);
+    let gap = px(6.0, scale);
+    RECT {
+        left: sb.left - gap - w,
+        top: sb.top,
+        right: sb.left - gap,
+        bottom: sb.bottom,
+    }
+}
+
+pub fn hit_ext(app: &App, x: i32, y: i32, client_h: i32) -> bool {
+    let r = ext_btn_rect(app.panel_w(), client_h, app.scale);
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
@@ -1177,7 +1219,8 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         };
 
         let sb = settings_btn_rect(w, h, sc);
-        let esc_right = sb.left - px(10.0, sc);
+        let eb = ext_btn_rect(w, h, sc);
+        let esc_right = eb.left - px(10.0, sc);
         let esc_left = esc_right - px(56.0, sc);
 
         draw_text(
@@ -1205,6 +1248,26 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             &app.fonts.small,
             theme.secondary,
             DT_LEFT | DT_VCENTER,
+        );
+
+        // 扩展视图切换按钮（文字按钮，标明点击后的去向）
+        let ext_hot = app.hover_action == Some((usize::MAX, 1));
+        let (ebg, efg, eborder) = if ext_hot {
+            (theme.badge_bg, theme.text, None)
+        } else {
+            (theme.bg, theme.secondary, Some(theme.separator))
+        };
+        fill_round(hdc, eb, px(7.0, sc), ebg);
+        if let Some(b) = eborder {
+            stroke_round(hdc, eb, px(7.0, sc), b, 1);
+        }
+        draw_text(
+            hdc,
+            if app.config.panel_ext { "标准" } else { "扩展" },
+            eb,
+            &app.fonts.badge,
+            efg,
+            DT_CENTER | DT_VCENTER,
         );
 
         // 设置按钮

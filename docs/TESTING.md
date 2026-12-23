@@ -8,6 +8,8 @@
 | --- | --- | --- |
 | `tests/automation/test_panel_v05.py` | 主回归：过滤、行内按钮、仅复制、预览、设置入口、键盘导航、Enter 直贴 | 14 项，退出码非 0 即失败 |
 | `tests/automation/test_settings_v06.py` | 设置窗口验收（Issue #2 可滚动/缩放/尺寸记忆 + Issue #3 五组导航/断点切换/键盘切组 + Issue #4 危险操作分区与恢复默认 + Issue #5 语义统一「关闭」）：默认尺寸、侧栏与顶部标签命中、Tab/Shift+Tab/←/→ 切组、拖拽缩放与尺寸记忆、最小尺寸、滚轮/键盘/滚动条滚动、小工作区收敛、恢复默认二次确认（取消无副作用 / 确认后全字段回出厂值并即时生效）、清空确认路径 | 68 项，退出码非 0 即失败 |
+| `tests/automation/test_panel_v06.py` | 面板缩放与扩展视图验收（Issue #6）：拖拽右/下边缘、尺寸写入 `config.json` 并重启记忆、高度推导可见行数与滚轮/键盘滚动、缩放后悬停命中、扩展/标准视图切换、最小/最大约束（含 `QINGTIE_FORCE_WORK_AREA` 模拟小屏与大工作区 20 行）、恢复默认清空尺寸记忆 | 14 项，退出码非 0 即失败 |
+| `tests/automation/test_preview_v06.py` | 预览窗口验收（Issue #7）：短文本/长文本/400×500 图片/文件列表四类高度收敛、编辑后「仅复制」与「复制并粘贴」路径、Esc 不写回、提示文案与按钮名静态核对 | 9 项，退出码非 0 即失败 |
 | `tests/automation/test_dark_theme.py` | 深色主题截图（`QINGTIE_FORCE_DARK`，不改系统设置） | 无断言，人工核对 5 张截图（含设置危险操作区） |
 
 依赖：Python 3.12+（3.12.10 与 3.13 均实测）、Pillow（`pip install pillow`）。
@@ -18,8 +20,12 @@
 # 先构建并把产物拷到 dist/qingtie.exe
 python tests/automation/test_panel_v05.py
 python tests/automation/test_settings_v06.py
+python tests/automation/test_panel_v06.py
+python tests/automation/test_preview_v06.py
 python tests/automation/test_dark_theme.py
 ```
+
+`test_panel_v06.py` 会在真实屏幕内：启动 25 条样本，拖面板右边缘缩窄到 480、拖下边缘缩到 3 行高，校验 `data/config.json` 写入 `panel_w/panel_h`，重启验证记忆；3 行高下滚轮 2 格后首行与选中项一致；480 宽下悬停第 2 行点「删除」命中正确；点「扩展」进入 920 宽视图并核对可见行数（本机 1440×852 逻辑工作区下为 11 行）、再点回标准；拖到最小约束 460×220、`QINGTIE_FORCE_WORK_AREA=800x600` 下最大约束 784×576；「恢复默认设置」清空面板记忆回到 560×556；`QINGTIE_FORCE_WORK_AREA=1600x1700` 下扩展达到 920×1336（20 行）并用 Home+PageDown+Enter 贴出第 21 条。`test_preview_v06.py` 用 `QINGTIE_EXE` 指向副本运行，清空 `data/` 后依次造短文本、80 行长文本、400×500 图片、2 个文件共 4 条，逐条打开预览量窗口逻辑尺寸，再分别验证「仅复制」写回不粘贴、「复制并粘贴」三处一致、Esc 不写回，并静态核对 `src/preview.rs` 文案。
 
 `test_settings_v06.py` 会在真实屏幕内：点左侧栏 / 顶部标签切分组、拖拽窗口右/下边缘改尺寸（跨过 600 逻辑宽断点）、拖滚动条滑块、发滚轮消息、点「清空…」或「恢复默认」后在确认框点「否」/「是」，并读取 `dist/data/config.json`、`history.json` 校验落盘（「暂停监听」没有落盘字段，按行为验证：暂停期间新复制不入库、恢复后入库一条）；F 段先录制新热键 Alt+K 并改乱六项设置、写入尺寸记忆，再验证恢复默认的取消/确认两条路径与热键即时生效（旧热键不再呼出、默认 Alt+V 可呼出），最后复核清空确认路径；其中小工作区场景通过 `QINGTIE_FORCE_WORK_AREA=560x420`（逻辑像素）在不改系统显示设置的情况下模拟小屏，验证默认 660×540 收敛为 544×404、窄模式滚到底「清空…」与「关闭」均可点击、自动收敛不写记忆。
 
@@ -130,6 +136,39 @@ F. 危险操作分区与恢复默认（Issue #4）+ 语义统一（Issue #5）
 
 人工核对截图：`v06_01_settings_wide_group0`（宽模式默认全貌，左栏 + 组标题/说明 + 卡片 + 固定底栏）、`v06_02/03/04/05`（其余四组）、`v06_06_settings_wide_keyboard_group3`（键盘切组后）、`v06_07_settings_narrow_560x420`（窄模式顶部标签 + 滚动条）、`v06_08/v06_09_settings_min_420x360_top/bottom`（最小尺寸顶/底，五标签等宽且不挤压内容）、`v06_10/11`（拖滚动条、点轨道翻页）、`v06_12/13_settings_small_workarea*`（小工作区收敛）、`v06_14_settings_danger_zone_changed`（存储与清理组：危险操作红色标题 + 红底卡片 + 两红按钮，六项设置已改乱、底部「关闭」）、`v06_15_settings_after_reset_defaults`（恢复默认后各项回默认、历史仍在、提示已恢复默认）、`v06_16_settings_after_clear_confirm`（确认清空后底栏提示「已清空全部历史」、配置仍为默认）。深色核对看 `test_dark_theme.py` 的 `dark_04_settings` 与 `dark_05_settings_danger`（深色危险区 `danger_bg` / `danger_fill` / `danger_text`）。
 
+## 二之三、面板缩放与扩展视图验收的 14 项（test_panel_v06.py）
+
+1. 面板窗口存在且可呼出
+2. 默认 560 宽、最多 7 行高（25 条只显示 7 行，560×556）
+3. 拖拽右边缘缩窄到 480 并写入 config（`panel_w=480`、`panel_h=556`）
+4. 拖拽下边缘压到 3 行高（316 逻辑高）并写入 config
+5. 3 行高下滚轮滚动生效（滚 2 格 scroll=4，点首行贴出第 5 条，按 `history.json` 顺序动态比对）
+6. 重启后尺寸记忆生效（仍为 480×316）
+7. 缩放后行内按钮命中与绘制一致（480 宽悬停第 2 行删除命中正确，其余条目保留）
+8. 点击「扩展」进入扩展视图（宽 920、真实工作区 1440×852 下高 828 可见 11 行、`panel_ext=true` 且 `panel_w/panel_h=0`）
+9. 再点「标准」回到 560 宽自动 7 行（560×556、`panel_ext=false`）
+10. 最小尺寸约束 460×220 并写入 config
+11. 最大尺寸约束（`QINGTIE_FORCE_WORK_AREA=800x600` → 宽钳到 784、高钳到 576）并写入 config
+12. 恢复默认设置清空面板尺寸记忆（回到 560×556、`panel_ext=false`）
+13. 大工作区下扩展视图达到 20 行（`QINGTIE_FORCE_WORK_AREA=1600x1700` → 920×1336）
+14. 20 行可见时 `Home`+`PageDown`（20）翻页并 `Enter` 贴出第 21 条且内容一致
+
+人工核对截图：`panel-v06-resized-480x316.png`（480 宽 3 行高）、`panel-v06-hover-resized.png`（480 宽悬停第 2 行，四个行内按钮对齐）、`panel-v06-extended.png`（920×828 扩展视图，行内键帽/按钮对齐）、`panel-v06-min-460x220.png`（最小宽高 1 行 + footer「扩展」与「设置」按钮不重叠）；脚本其余临时截图 `out_p06/` 含滚动后、footer 扩展 hover、最大约束 784×576。
+
+## 二之四、预览窗口验收的 9 项（test_preview_v06.py）
+
+1. 短文本预览窗口打开
+2. 短文本预览高度收敛到下限 240（不再占满 560，宽 740）
+3. 80 行长文本预览高度封顶 560（仍可滚动编辑）
+4. 400×500 图片预览高度按原图尺寸收敛为 368（200% 缩放，不被放大）
+5. 2 项文件列表预览高度收敛到下限 240
+6. 「仅复制」路径：编辑后点「仅复制」→ 写回历史与剪贴板、不粘贴、预览关闭
+7. 「复制并粘贴」路径：编辑后点「复制并粘贴」→ 剪贴板、目标编辑区、历史三处一致
+8. 编辑后直接 Esc 关闭不写回历史（剪贴板不变）
+9. 提示文案与按钮名静态核对：`src/preview.rs` 含「仅复制」「复制并粘贴」及三条提示，无旧「点「复制」」等措辞
+
+人工核对截图：`preview-v06-short.png`（740×240 短文本）、`preview-v06-long.png`（740×560 长文本滚动编辑）、`preview-v06-image.png`（400×500 图片，740×368）、`preview-v06-files.png`（2 项文件列表，740×240）；四张图中底栏均为「复制并粘贴 / 仅复制 / 关闭」，提示文案与按钮名逐字一致。
+
 ## 三、造数据的方式
 
 脚本直接写系统剪贴板，轻贴通过 `WM_CLIPBOARDUPDATE` 自然捕获，不走任何内部接口：
@@ -156,9 +195,9 @@ x64 下 `INPUT` 必须 40 字节，union pad 用 32 字节。写成 24 字节时
 
 ### 4.4 布局常量同步
 
-脚本顶部常量区必须与 `src/ui.rs`、`src/settings.rs` 一致：`PANEL_W=560`、`LIST_TOP=96`、`ROW_H=60`、`CARD_H=56`、`FILTER_TOP=60`、`FILTER_H=28`、`FOOTER_H=40`、`EMPTY_H=126`、`ACTION_BTN=24`、`ACTION_GAP=2`、`ACTION_COUNT=4`；设置窗口验收还要同步 `WIN_W=660`、`WIN_H=540`、`MIN_W=420`、`MIN_H=360`、`SIDEBAR_W=168`、`BREAKPOINT=600`、`HEADER_WIDE=78`、`HEADER_NARROW=144`、`FOOTER_H=62`、`ROW_H=44`、`RH52=52`、`GAP=10` 以及 `GROUP_H=[148,136,136,352,148]`；`CARD3_TOP=232`（危险操作卡片相对内容起点顶部），组 3 几何：卡片 1 `0..132`、卡片 2（存储位置）`142..194`、危险标题 `210..228`、危险卡片 `232..336`（清空行中心 `232+26`，恢复默认行中心 `232+52+26`），按钮中心 x：清空 `card_r-48`、恢复默认 `card_r-52`、打开文件夹 `card_r-62`（宽 96 高 30），热键行中心 `card_r-14-70`。导航/控件坐标由 `nav_center(w,i)`、`seg_x(w,i)`、`toggle_xy`、`hotkey_xy`、`row_cy(w,scroll,i)`、`clear_cy(w,scroll)`、`reset_cy(w,scroll)`、`reset_x(w)` 按宽高推导，不要写死某一尺寸的像素。改布局后不同步，点击会落在错误位置，失败信息会误导成"功能坏了"。
+脚本顶部常量区必须与 `src/ui.rs`、`src/settings.rs`、`src/preview.rs` 一致：`PANEL_W=560`、`LIST_TOP=96`、`ROW_H=60`、`CARD_H=56`、`FILTER_TOP=60`、`FILTER_H=28`、`FOOTER_H=40`、`EMPTY_H=126`、`ACTION_BTN=24`、`ACTION_GAP=2`、`ACTION_COUNT=4`；面板缩放（#6）还需同步 `PANEL_MIN_W=460`、`PANEL_MAX_W=1100`、`PANEL_MIN_H=220`、`DEFAULT_ROWS=7`、`MAX_ROWS=30`、`EXT_W=920`、`EXT_ROWS=20`，扩展按钮中心 `(w-114*sc, h-20*sc)`、设置按钮中心 `(w-44*sc, h-20*sc)`，拖拽边缘带 6 逻辑像素；预览窗口（#7）需同步 `WIN_W=740`、`WIN_H=560`、`MIN_H=240`、`CHROME_H=118`、`LINE_H=22`、`TEXT_PAD_H=16`、`UNITS_PER_LINE=92`、`BTN_W_PASTE=96`、`BTN_W_COPY=66`、`BTN_W_CLOSE=66`，底栏按钮统一 `bottom = h-14*sc`、高 `32*sc`、间距 `10*sc`，从右向左「关闭」→「仅复制」→「复制并粘贴」；设置窗口验收还要同步 `WIN_W=660`、`WIN_H=540`、`MIN_W=420`、`MIN_H=360`、`SIDEBAR_W=168`、`BREAKPOINT=600`、`HEADER_WIDE=78`、`HEADER_NARROW=144`、`FOOTER_H=62`、`ROW_H=44`、`RH52=52`、`GAP=10` 以及 `GROUP_H=[148,136,136,352,148]`；`CARD3_TOP=232`（危险操作卡片相对内容起点顶部），组 3 几何：卡片 1 `0..132`、卡片 2（存储位置）`142..194`、危险标题 `210..228`、危险卡片 `232..336`（清空行中心 `232+26`，恢复默认行中心 `232+52+26`），按钮中心 x：清空 `card_r-48`、恢复默认 `card_r-52`、打开文件夹 `card_r-62`（宽 96 高 30），热键行中心 `card_r-14-70`。导航/控件坐标由 `nav_center(w,i)`、`seg_x(w,i)`、`toggle_xy`、`hotkey_xy`、`row_cy(w,scroll,i)`、`clear_cy(w,scroll)`、`reset_cy(w,scroll)`、`reset_x(w)` 按宽高推导，不要写死某一尺寸的像素。改布局后不同步，点击会落在错误位置，失败信息会误导成"功能坏了"。
 
-行数断言用窗口高度反推：`rows = round((h/scale - LIST_TOP - FOOTER_H) / ROW_H)`。第二批改成可变行数后，这套推断要重写。
+行数推导（#6 起可变）：`test_panel_v06.py` 的 `rows_from_h` 按物理像素 `floor((avail_h + 2) / row_h)` 计算、与 Rust `ui::rows_for_height`（`(avail + 2) / px(ROW_H)`）一致，不再用逻辑像素 `round` 反推；`test_panel_v05.py` 清空 `data/config.json` 以保证默认尺寸下固定行数断言从 560×7 行开始。
 
 ### 4.4.1 ctypes 句柄 restype
 
@@ -187,6 +226,7 @@ x64 下 `INPUT` 必须 40 字节，union pad 用 32 字节。写成 24 字节时
 - 多显示器混合 DPI
 - 阅后即焚、保留天数、容量淘汰的长时行为（v0.4 阶段手工验证过 30 秒阅后即焚）
 - 「恢复默认设置」对开机自启的影响：自启状态在系统注册表，恢复默认有意不修改它；测试未覆盖注册表，需人工核对
+- 真实小屏上扩展视图能否达到 20 行：本机 1440×852 逻辑工作区只够 11 行，20 行能力用 `QINGTIE_FORCE_WORK_AREA=1600x1700` 模拟验证
 - 屏幕阅读器（尚无无障碍暴露，见 ROADMAP 第 9 项）
 
 ## 六、新增断言的要求
