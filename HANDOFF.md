@@ -130,7 +130,7 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 
 ### 工程基建
 
-15. CI 工作流已备好但未启用，文件在 `docs/ci/build.yml`。交接令牌缺 `workflow` 权限，GitHub 拒绝写入 `.github/workflows/`。启用步骤见 `docs/ci/README.md`。
+15. ~~CI 工作流已备好但未启用~~ —— 2026-12-23 已启用：当前 `gh` 令牌带 `workflow` 范围，工作流已从 `docs/ci/build.yml` 移回 `.github/workflows/build.yml`，首次 MSVC 构建见 Issue #12；说明见 `docs/ci/README.md`。
 
 ## 六、必须知道的坑
 
@@ -139,7 +139,7 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 - 仓库路径含中文时 GNU 链接器失败。用 `CARGO_TARGET_DIR` 指向纯英文路径，或改用 MSVC 工具链。
 - 本机 GNU 工具链曾缺 `as.exe` 与 `libintl-8.dll`、`libzstd.dll`、`libz-1.dll`、`zlib1.dll`，导致 dlltool 报错。已从 MSYS2 binutils 补齐到 rustup 的 `self-contained` 目录。换机器需重做，详见 `CONTRIBUTING.md`。
 - `cargo` 不在 PATH 时用完整路径 `C:/Users/<你>/.cargo/bin/cargo.exe`。
-- 原开发机网络环境曾阻断 `github.com:443` 的 git 传输（`git push` 报 SSL unexpected eof / CONNECT 502），但 `api.github.com` 可达。备用发布路径是 `tools/publish_via_api.py`，走 Git Data API 逐文件建 blob、tree、commit 再更新 ref，产物 SHA 与本地一致。`gh` 令牌缺 `workflow` 权限时无法提交工作流文件，见 `docs/ci/README.md`。
+- 原开发机网络环境曾阻断 `github.com:443` 的 git 传输（`git push` 报 SSL unexpected eof / CONNECT 502），但 `api.github.com` 可达。备用发布路径是 `tools/publish_via_api.py`，走 Git Data API 逐文件建 blob、tree、commit 再更新 ref，产物 SHA 与本地一致。2026-12-23 接手机器实测：走系统代理（`HTTPS_PROXY=http://127.0.0.1:7168`）`git push` 可直接成功，且当前 `gh` 令牌已带 `workflow` 范围。
 
 Win32 类：
 
@@ -193,7 +193,7 @@ UI 必须遵守 apple-design skill 的规则，来源 https://github.com/dickwu/
 | 架构、数据结构、决策记录、坑清单 | `docs/ARCHITECTURE.md` |
 | 自动化验收方法与踩坑 | `docs/TESTING.md` |
 | 回归脚本 | `tests/automation/` |
-| CI 工作流（待启用） | `docs/ci/` |
+| CI 工作流（已启用） | `.github/workflows/build.yml`、`docs/ci/README.md` |
 | API 备用发布工具 | `tools/publish_via_api.py` |
 | 用户可见功能与快捷键 | `README.md` |
 | 历史 Release 与发布件 | https://github.com/dy377794249-png/qingtie/releases |

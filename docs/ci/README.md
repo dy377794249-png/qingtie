@@ -1,26 +1,22 @@
-# CI 工作流（待启用）
+# CI 工作流（已启用）
 
-`build.yml` 是一份可直接使用的 GitHub Actions 工作流：在 `windows-latest` 上用 MSVC 工具链构建 release，输出产物体积与 SHA-256，并上传 `qingtie.exe` 构件。
+工作流在 `.github/workflows/build.yml`（2026-12-23 由 Issue #12 从本目录移回）。在 `windows-latest` 上用 MSVC 工具链构建 release，输出产物体积与 SHA-256，并上传 `qingtie.exe` 构件。
 
-## 为什么还没生效
+## 触发方式
 
-交接时使用的 GitHub 令牌权限范围为 `gist, read:org, repo`，缺少 `workflow`。GitHub 对缺少该权限的令牌写入 `.github/workflows/` 下的文件一律返回 404，因此文件暂放在本目录。
+- 推送到 `main` 或对 `main` 的 PR 自动触发
+- Actions 页可手动 `workflow_dispatch`
 
-## 启用步骤
+## 查看结果
 
-1. 用具备 `workflow` 权限的凭据操作（SSH 密钥，或带 `workflow` 范围的 PAT，或 `gh auth refresh -s workflow`）。
-2. 把文件移回工作流目录：
+- Actions 页 → build → 最新一次运行，Summary 里有 `size=` 与 `sha256=`
+- 运行页 Artifacts 下载 `qingtie-windows-x64`
+- 命令行：`gh run list --workflow=build.yml`、`gh run watch`
 
-   ```bash
-   git mv docs/ci/build.yml .github/workflows/build.yml
-   git commit -m "ci: 启用 Windows MSVC 构建工作流"
-   git push
-   ```
-
-3. 在 Actions 页确认首次运行通过。仓库已开启 Actions（`allowed_actions: all`），无需额外设置。
+首次运行记录见 Issue #12 的验收评论。
 
 ## 注意
 
-- 原开发机只有 GNU 工具链可用，MSVC 因缺 VS Build Tools 无法本地构建（见 `CONTRIBUTING.md` 1.1）。CI 走 MSVC，是对本地 GNU 路径的补充验证，两条都要能过。
-- 工作流只做构建，不跑 `tests/automation/`。回归脚本需要真实桌面会话与输入注入， hosted runner 上不可靠，仍须本地执行。
+- 本地开发机只有 GNU 工具链可用，MSVC 因缺 VS Build Tools 无法本地构建（见 `CONTRIBUTING.md` 1.1）。CI 走 MSVC，是对本地 GNU 路径的补充验证，两条都要能过。若 CI 报 MSVC 专属错误（GNU 本地不复现），优先查 `windows` crate 依赖或 `#[cfg]` 分支。
+- 工作流只做构建，不跑 `tests/automation/`。回归脚本需要真实桌面会话与输入注入，hosted runner 上不可靠，仍须本地执行。
 - 若后续要加发布自动化，注意 release profile 为体积优先配置，不要在 CI 里覆盖。

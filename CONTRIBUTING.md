@@ -22,7 +22,7 @@
 
 MSVC 需要 Visual Studio Build Tools 提供 `link.exe`。原开发机未安装，直接 `rustup run stable-x86_64-pc-windows-msvc cargo build` 会把 Git 自带的 GNU `link.exe` 当成 MSVC 链接器，报 `link: extra operand`。若要用 MSVC，先装 Build Tools 的「使用 C++ 的桌面开发」工作负载，并确认 `link.exe` 解析到 VS 目录而非 `Git\usr\bin`。
 
-CI 使用 `windows-latest` + MSVC，与原开发机路径不同，两条都要能过。工作流已备好但尚未启用，见 `docs/ci/README.md`（交接令牌缺 `workflow` 权限，无法写入 `.github/workflows/`）。
+CI 使用 `windows-latest` + MSVC，与本地 GNU 路径不同，两条都要能过。工作流在 `.github/workflows/build.yml`（已启用，见 `docs/ci/README.md`）。
 
 ### 1.2 中文路径问题
 
