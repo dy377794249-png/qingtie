@@ -1,0 +1,50 @@
+name: 缺陷报告
+description: 报告一个可复现的问题
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先读 `HANDOFF.md` 第六节与 `README.md` 的「已知限制」。管理员窗口无法自动粘贴、队列退出即失、history.json 明文等属于已知边界，不是缺陷。
+  - type: textarea
+    id: what
+    attributes:
+      label: 现象
+      description: 实际发生了什么，期望发生什么
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 复制……
+        2. Alt+V 呼出
+        3. 点击……
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      placeholder: v0.5.0
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 环境
+      placeholder: Windows 11 23H2 x64，缩放 125%，目标应用为微信
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: 调试日志
+      description: 设 QINGTIE_DEBUG=1 后重现，附上 exe 同目录 debug.log 的相关片段
+      render: text
+  - type: textarea
+    id: shots
+    attributes:
+      label: 截图或录屏

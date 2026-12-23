@@ -87,6 +87,28 @@ cargo build --release
 # 产物：target/release/qingtie.exe
 ```
 
+仓库路径含中文时 GNU 链接器会失败，把构建输出指到纯英文路径即可：
+
+```bash
+export CARGO_TARGET_DIR=C:/Users/<你>/qingtie-target
+```
+
+## 参与开发
+
+接手开发请先读 [任务交接书](HANDOFF.md)，含环境配置、代码地图、坑清单与第一天 checklist。
+
+| 文档 | 内容 |
+| --- | --- |
+| [HANDOFF.md](HANDOFF.md) | 交接总览：现状、边界、代码地图、未完成工作、坑清单 |
+| [ROADMAP.md](ROADMAP.md) | v0.6.0 / v0.7.0 逐项规格与验收标准 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 环境、构建、测试、提交、发布流程 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构、数据结构、核心链路、决策记录 |
+| [docs/TESTING.md](docs/TESTING.md) | 自动化验收方法与踩坑 |
+| [docs/screenshots/](docs/screenshots/) | v0.5.0 界面实拍 |
+| [tests/automation/](tests/automation/) | 回归脚本（Python + ctypes） |
+
+任务看板见 [Issues](https://github.com/dy377794249-png/qingtie/issues) 与里程碑 v0.6.0、v0.7.0。
+
 ## 目录
 
 ```

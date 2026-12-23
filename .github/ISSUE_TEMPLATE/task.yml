@@ -1,0 +1,55 @@
+name: 开发任务
+description: 登记一项待开发或待改进的工作
+title: "[task] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        规格写法参照 `ROADMAP.md`：现状、目标、涉及文件、验收标准四段齐全才算可认领。
+  - type: textarea
+    id: current
+    attributes:
+      label: 现状
+      description: 当前行为是什么，问题在哪，涉及哪个常量或函数
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目标
+      description: 改成什么样。涉及 UI 的须说明遵循 apple-design 的哪条规则
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: 涉及文件
+      placeholder: src/settings.rs、src/main.rs 的 open_settings
+    validations:
+      required: true
+  - type: textarea
+    id: accept
+    attributes:
+      label: 验收标准
+      description: 可判定的条件，能自动化的写明断言
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: 优先级
+      options:
+        - P0 影响可用性
+        - P1 影响体验一致性
+        - P2 需产品决策
+    validations:
+      required: true
+  - type: dropdown
+    id: milestone
+    attributes:
+      label: 建议里程碑
+      options:
+        - v0.6.0 窗口适配与设置重构
+        - v0.7.0 风格统一与无障碍
+        - 待排期

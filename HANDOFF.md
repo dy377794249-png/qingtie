@@ -1,0 +1,199 @@
+# 轻贴 QingTie · 任务交接书
+
+交接日期：2026-12-23　　交接版本：v0.5.0（commit `dd9fd24`）　　仓库：https://github.com/dy377794249-png/qingtie
+
+本文件是接手人的唯一入口。读完本文即可开始开发；细节分别落在 `ROADMAP.md`（要做什么）、`CONTRIBUTING.md`（怎么做）、`docs/ARCHITECTURE.md`（代码怎么组织）、`docs/TESTING.md`（怎么验收）。GitHub Issues 与里程碑是任务状态的唯一权威来源，本文与 ROADMAP 只描述规格，不重复维护进度。
+
+## 一、产品定位与边界
+
+面向中文 Windows 10/11 用户的轻量剪贴板工具。纯 Rust + Win32 原生自绘，单文件免安装，纯本地离线，不联网、无账号、无遥测。
+
+核心动作只有一个：`Alt+V` 呼出面板，点一下或按回车，内容直接贴回呼出前的输入框。
+
+明确不做（产品决策，非技术限制，不要擅自加回来）：
+
+| 不做 | 原因 |
+| --- | --- |
+| 跨设备同步、手机↔电脑互通 | 用户明确排除，会引入账号与服务端 |
+| 团队共享、协作剪贴板 | 同上 |
+| 云备份、账号体系 | 与"纯本地离线"定位冲突 |
+| OCR、插件系统、脚本扩展 | 超出轻量定位，体积与维护成本失控 |
+| macOS / Linux / 32 位 | 仅 Windows 10/11 x64 |
+| WebView / Tauri / Electron / .NET | 见 `docs/ARCHITECTURE.md` 决策记录 |
+
+## 二、当前状态
+
+| 项 | 值 |
+| --- | --- |
+| 最新版本 | v0.5.0，Release 已发布 |
+| 发布件 | `qingtie.exe`，2,597,888 字节 |
+| SHA-256 | `046e79221a3f8773706fdbb24d88937c30e4a3401cd89a3009ec2505838a8821` |
+| 源码规模 | 9 个模块，7,588 行 Rust |
+| 依赖 | windows 0.61.3、serde/serde_json、pinyin 0.11、winreg 0.56、image 0.25（png+jpeg）、regex 1 |
+| 工作区状态 | 干净，无未提交改动 |
+| 自动化验收 | 14 项断言全通过（v0.5.0），脚本已入库 `tests/automation/` |
+| 未完成任务 | 第二批 v0.6.0、第三批 v0.7.0，见 Issues 与 `ROADMAP.md` |
+
+版本演进：
+
+| 版本 | commit | 内容 |
+| --- | --- | --- |
+| v0.1 | 未单独发布 | 面板、热键、文本/图片、拼音搜索、点击直贴、置顶、深浅色、托盘 |
+| v0.2.0 | `c559d34` | 右键菜单、仅复制、删除与撤销、暂停监听、设置窗口、自启与热键冲突检测 |
+| v0.3.0 | `6d21b0d` | 文件复制（CF_HDROP）、透明图片（DIBV5/PNG/JPEG）、管理员窗口 UIPI 提示、README |
+| v0.4.0 | `31c5d7c` | 粘贴队列、链接净化、敏感遮罩与阅后即焚、预览编辑、搜索语法与正则、自动规则、清理上限 |
+| v0.5.0 | `dd9fd24` | 行内操作按钮、分类过滤分段、类型图标列、状态胶囊、键盘导航补全、footer 设置入口、F1 语法帮助 |
+
+## 三、第一天要跑通的事
+
+```bash
+git clone https://github.com/dy377794249-png/qingtie.git
+cd qingtie
+
+# Windows 上若仓库路径含中文，GNU 工具链链接会失败，务必把 target 指到纯英文路径
+export CARGO_TARGET_DIR=C:/Users/<你>/qingtie-target
+cargo build --release
+cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
+./dist/qingtie.exe
+```
+
+运行后无主窗口，托盘出现蓝色便签图标。复制几段文字，按 `Alt+V` 呼出面板，点一行验证直贴。数据落在 exe 同目录 `data\`。
+
+环境要求、GNU 工具链缺件修复、MSVC 替代方案见 `CONTRIBUTING.md` 第一节。本机已验证 Rust 1.100.1（host `x86_64-pc-windows-gnu`），同时装有 `stable-x86_64-pc-windows-msvc`。
+
+## 四、代码地图
+
+| 文件 | 行数 | 职责 | 改动频率 |
+| --- | --- | --- | --- |
+| `src/main.rs` | 2291 | App 状态、窗口过程、热键、托盘、菜单、粘贴链路、队列、计时清理 | 高 |
+| `src/ui.rs` | 1381 | 主面板自绘、主题令牌、字体、几何命中、缩略图、遮罩显示 | 高 |
+| `src/model.rs` | 1073 | 历史存储、配置、去重、搜索解析、淘汰策略 | 中 |
+| `src/settings.rs` | 1021 | 设置窗口（第二批要重构的就是这里） | 中 |
+| `src/preview.rs` | 703 | 预览/编辑窗口 | 中 |
+| `src/clipboard.rs` | 376 | 剪贴板读写：文本 / CF_HDROP / DIB / PNG / JPEG | 低 |
+| `src/sensitive.rs` | 338 | 敏感信息识别与打码 | 低 |
+| `src/img.rs` | 311 | 图片解码、缩略图、DIBV5 与 24 位 DIB 生成 | 低 |
+| `src/rules.rs` | 94 | 自动规则：来源标签、链接、源码片段、验证码 | 低 |
+
+关键入口（行号以 v0.5.0 为准，改动后会漂移，按函数名检索更可靠）：
+
+| 函数 | 位置 | 说明 |
+| --- | --- | --- |
+| `wnd_proc` | main.rs:1812 | 主面板消息处理，鼠标/键盘/绘制全在这里 |
+| `edit_proc` | main.rs:1670 | 搜索框子类化，拦截导航键与快捷键 |
+| `App::restore_target` | main.rs:581 | 直贴核心：还原前台窗口与焦点后 SendInput Ctrl+V |
+| `App::clipboard_put` | main.rs:503 | 按条目类型写回剪贴板 |
+| `App::row_action` | main.rs:323 | 行内四个操作按钮的分发 |
+| `App::on_clipboard_update` | main.rs:914 | 剪贴板监听入口 |
+| `ui::paint_window` | ui.rs | 面板全部绘制 |
+| `ui::row_action_at` / `hit_filter` / `hit_settings` | ui.rs:339/311/371 | 鼠标命中判定，改布局必须同步改这里 |
+| `model::Store::visible_indices` | model.rs | 搜索语法解析与过滤排序 |
+| `settings::paint` | settings.rs | 设置窗口绘制（固定 500×712，无滚动） |
+
+窗口类名（自动化测试靠它找窗口，改名会打断测试）：`QingTiePanel`、`QingTieSettings`、`QingTiePreview`。
+
+调试用环境变量：
+
+| 变量 | 作用 |
+| --- | --- |
+| `QINGTIE_DEBUG` | 在 exe 同目录写 `debug.log` |
+| `QINGTIE_FORCE_DARK` / `QINGTIE_FORCE_LIGHT` | 强制主题，不改系统设置，用于深色验收 |
+| `QINGTIE_SIMULATE_UIPI` | 模拟管理员窗口拒绝粘贴，验证托盘提示分支 |
+
+## 五、未完成的工作
+
+按优先级分三组，逐条已建为 GitHub Issue，规格见 `ROADMAP.md`。
+
+### 第二批 · v0.6.0（窗口适配与设置重构）
+
+1. 面板宽高固定 560×7 行，不可拖拽调整，无扩展视图。300 条历史只能在 7 行小窗里滚。
+2. 设置窗口固定 500×712 且不可滚动。125% 缩放下实际约 890px 高，1366×768 笔记本底部「完成」按钮超出屏幕，点不到。这是当前最严重的可用性缺陷。
+3. 设置为单页 12 行平铺，无分组标题与导航；「呼出快捷键 + 历史上限 + 开机自启 + 自动规则」四个不同维度硬凑在同一张卡片。
+4. 危险操作「清空全部历史」与「存储位置」同卡片，无隔离；无「恢复默认设置」。
+5. 设置副标题写「更改会立即生效」却配「完成」按钮，语义冲突。
+6. 预览窗口固定 740×560，4 个字也给满高编辑区；提示文案写「点『复制』」但按钮实际叫「仅复制」。
+
+### 第三批 · v0.7.0（风格统一与无障碍）
+
+7. 右键菜单与托盘菜单仍是原生 Win32 灰菜单，与自绘面板割裂，无快捷键列、无图标、删除项无危险色。
+8. 滚动条为系统原生样式，与自绘界面不一致。
+9. 纯自绘无 MSAA/UIA 暴露，屏幕阅读器读不到任何内容，键盘-only 之外的无障碍路径缺失。
+10. 深浅色对比度需按 WCAG 复核并留核算记录（当前按源码 hex 核算，未做系统化审计）。
+
+### 已知限制中可转为任务的项
+
+11. 粘贴队列仅存内存，退出即失；是否持久化需产品决策。
+12. `history.json` 明文存储，敏感遮罩只影响显示。落盘加密是隐私方向的最大缺口。
+13. 自动规则为内置，不支持自定义规则。
+14. 敏感识别基于正则，存在漏报误报，无回归语料库。
+
+### 工程基建
+
+15. CI 工作流已备好但未启用，文件在 `docs/ci/build.yml`。交接令牌缺 `workflow` 权限，GitHub 拒绝写入 `.github/workflows/`。启用步骤见 `docs/ci/README.md`。
+
+## 六、必须知道的坑
+
+构建类：
+
+- 仓库路径含中文时 GNU 链接器失败。用 `CARGO_TARGET_DIR` 指向纯英文路径，或改用 MSVC 工具链。
+- 本机 GNU 工具链曾缺 `as.exe` 与 `libintl-8.dll`、`libzstd.dll`、`libz-1.dll`、`zlib1.dll`，导致 dlltool 报错。已从 MSYS2 binutils 补齐到 rustup 的 `self-contained` 目录。换机器需重做，详见 `CONTRIBUTING.md`。
+- `cargo` 不在 PATH 时用完整路径 `C:/Users/<你>/.cargo/bin/cargo.exe`。
+- 原开发机网络环境曾阻断 `github.com:443` 的 git 传输（`git push` 报 SSL unexpected eof / CONNECT 502），但 `api.github.com` 可达。备用发布路径是 `tools/publish_via_api.py`，走 Git Data API 逐文件建 blob、tree、commit 再更新 ref，产物 SHA 与本地一致。`gh` 令牌缺 `workflow` 权限时无法提交工作流文件，见 `docs/ci/README.md`。
+
+Win32 类：
+
+- `windows` crate 0.61 的 API 签名与旧版差异大：`ClientToScreen` 在 Gdi 模块、`HOT_KEY_MODIFIERS` 是位标志、`HWND` 判空用 `.0.is_null()`。改代码前先查当前版本文档，别照抄网上旧示例。
+- 右键菜单坐标必须 `ClientToScreen` 转换，直接用客户区坐标会错位。
+- 跨进程 `SetFocus` 不可靠，还原焦点要 `SetForegroundWindow` + `AttachThreadInput`。
+- 全局热键触发模拟 Ctrl+V 前必须等修饰键物理释放（`wait_hotkey_released`），否则 Ctrl+Alt+V 会贴成别的东西。
+- 管理员窗口受 UIPI 限制无法自动粘贴，这是系统边界，不是 bug，走托盘提示分支。
+
+测试类：
+
+- 跨进程 `GetWindowTextW` 读 Notepad 编辑区返回空。验收脚本改用自建带消息泵的 EDIT 窗口 + `WM_GETTEXT`。
+- x64 下 `INPUT` 结构体必须 40 字节，pad 用 32 字节；写成 24 字节会导致 SendInput 静默失败，热键像"没生效"。
+- 截图整体偏暖可能是系统色彩设置所致，对比度以源码 hex 核算，不要以截图判定。
+
+完整清单见 `docs/ARCHITECTURE.md` 与 `docs/TESTING.md`。
+
+## 七、设计约束
+
+UI 必须遵守 apple-design skill 的规则，来源 https://github.com/dickwu/apple-design-skill 。本机已安装在 `~/.workbuddy/skills/apple-design/`，参考文档在 `references/hig/`（`settings.md`、`lists-and-tables.md`、`accessibility.md`、`windows.md` 与本项目最相关）。
+
+已落地的硬性约定，改 UI 时不要破坏：
+
+- 正文 15px、元信息 13px、行高 60px（卡片 56px）、行内操作按钮 24px、清除按钮 28px。
+- 无入场动画；不透明表面 + 1px 描边 + 圆角，不用毛玻璃。
+- 状态一律用文字胶囊，不能只靠颜色区分。
+- 主题令牌集中在 `ui::Theme::light()` / `dark()`，不要在绘制代码里散落硬编码颜色。
+- 设置窗口重构须按 `references/hig/settings.md` 的桌面端分组导航范式，不是简单加几个标题。
+- 窗口须随尺寸流畅适配（`references/hig/windows.md`），固定尺寸不可滚动的做法已被判定为缺陷。
+
+## 八、验收与发布
+
+改完任何 UI 或交互，必须跑 `tests/automation/` 下的回归脚本并核对截图，方法见 `docs/TESTING.md`。发布流程（构建 → 替换 dist → commit/push → `gh release create`）见 `CONTRIBUTING.md`。
+
+发布前检查：`dist/data` 测试残留已清、版本号已升、README 功能与快捷键表已同步、已知限制已更新、SHA-256 已记录进 Release 说明。
+
+## 九、接手人第一天 checklist
+
+- [ ] 克隆仓库，按第三节跑通构建与直贴
+- [ ] 读 `docs/ARCHITECTURE.md`，重点看粘贴链路与消息处理
+- [ ] 跑一遍 `tests/automation/test_panel_v05.py`，确认 14 项断言全通过
+- [ ] 读 `ROADMAP.md` 与 GitHub 里程碑 v0.6.0，认领第一个 Issue（建议从设置窗口滚动与适配入手，缺陷最严重、改动面可控）
+- [ ] 在交接总览 Issue 下留言确认接手，并更新自己的开发环境信息
+
+## 十、资料索引
+
+| 资料 | 位置 |
+| --- | --- |
+| 路线图与分批规格 | `ROADMAP.md` |
+| 开发、构建、提交、发布规范 | `CONTRIBUTING.md` |
+| 架构、数据结构、决策记录、坑清单 | `docs/ARCHITECTURE.md` |
+| 自动化验收方法与踩坑 | `docs/TESTING.md` |
+| 回归脚本 | `tests/automation/` |
+| CI 工作流（待启用） | `docs/ci/` |
+| API 备用发布工具 | `tools/publish_via_api.py` |
+| 用户可见功能与快捷键 | `README.md` |
+| 历史 Release 与发布件 | https://github.com/dy377794249-png/qingtie/releases |
+| 任务看板 | https://github.com/dy377794249-png/qingtie/issues |

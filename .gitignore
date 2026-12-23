@@ -9,3 +9,7 @@
 
 # Local release artifacts (published via GitHub Releases)
 /dist/
+
+# Automation test output (screenshots, temp fixtures)
+/tests/automation/_out/
+__pycache__/
