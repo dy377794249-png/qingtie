@@ -89,11 +89,12 @@ python tests/automation/test_columns_v08.py   # 面板单栏/双栏，16 项断�
 python tests/automation/test_position_v08.py  # 面板呼出位置，13 项断言
 python tests/automation/test_scrollbar_v07.py # 自绘滚动条，21 项断言
 python tests/automation/test_menu_v07.py      # 自绘上下文/托盘菜单，31 项断言
+python tests/automation/test_blindspots_v13.py # 验收盲区（管理员窗口/真实资源管理器/JPEG/保留天数），28 项断言，需管理员终端
 python tests/automation/test_dark_theme.py    # 深色主题截图
 python tools/contrast_audit.py --check        # 37 组对比度，0 失败
 ```
 
-合计 200 项断言 + 37 组对比度审计。脚本之间先结束 `qingtie.exe` 并等待 ≥1 秒再跑下一个，减少焦点/剪贴板竞态（见 `docs/TESTING.md` 4.7）。
+合计 228 项断言 + 37 组对比度审计（`test_blindspots_v13.py` 的 28 项含真实管理员窗口与真实资源管理器，需在管理员/高完整性终端运行）。脚本之间先结束 `qingtie.exe` 并等待 ≥1 秒再跑下一个，减少焦点/剪贴板竞态（见 `docs/TESTING.md` 4.7）。
 
 规则：
 

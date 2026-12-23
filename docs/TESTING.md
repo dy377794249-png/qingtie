@@ -15,6 +15,7 @@
 | `tests/automation/test_position_v08.py` | 面板呼出位置验收（Issue #20）：居中/鼠标（含右边缘钳制）/左侧/右侧坐标断言、设置页写入、Esc 生效、重启持久化、恢复默认居中 | 13 项，退出码非 0 即失败 |
 | `tests/automation/test_scrollbar_v07.py` | 自绘滚动条验收（Issue #9）：面板/短预览内容不足不显示、预览移除 `WS_VSCROLL`、面板滑块常态 6px/悬停 8px、拖拽到底/到顶、轨道上下翻页、滚轮同步、`End` 同步滚动；长文本预览 82 行（22 行/屏）拖拽、轨道翻页、滚轮 ±3 行；深色面板与长文预览截图 | 21 项，退出码非 0 即失败 |
 | `tests/automation/test_menu_v07.py` | 自绘上下文/托盘菜单验收（Issue #8）：行菜单弹出与高度（191/225 逻辑像素）、浅/深色背景与首项高亮、Esc/Enter/↑↓/End 键盘操作（置顶/仅复制/显示敏感/删除）、鼠标点预览、点击外部关闭不穿透、托盘菜单高度（243 逻辑像素）/Esc/Enter 打开轻贴、文案快捷键静态核对、原生菜单 API 已移除 | 31 项，退出码非 0 即失败 |
+| `tests/automation/test_blindspots_v13.py` | 验收盲区补齐（Issue #13）：JPEG（JFIF）捕获→PNG 落盘→预览→仅复制写回；真实资源管理器 `/select` 复制文件→轻贴捕获→粘贴回真实资源管理器目标文件夹（CF_HDROP）；真实提权目标窗口（宿主/目标 `TokenElevation=1`）分别搭配受限令牌非提权轻贴（`TokenElevation=0`，验证 UIPI 提示分支）与正常提权轻贴（自动粘贴成功）；保留 7 天启动清理 | 28 项，退出码非 0 即失败 |
 | `tests/automation/test_dark_theme.py` | 深色主题截图（`QINGTIE_FORCE_DARK`，不改系统设置） | 无断言，人工核对 5 张截图（含设置危险操作区） |
 | `tools/contrast_audit.py` | 深浅色对比度审计（Issue #11）：解析 `Theme::light()/dark()` 实际 `rgb()`，核算 37 组（20 文字 / 9 图形 / 8 装饰豁免）WCAG AA，`--check` 有失败退出码 1 | 37 组，0 失败 |
 
@@ -33,11 +34,12 @@ python tests/automation/test_columns_v08.py
 python tests/automation/test_position_v08.py
 python tests/automation/test_scrollbar_v07.py
 python tests/automation/test_menu_v07.py
+python tests/automation/test_blindspots_v13.py
 python tests/automation/test_dark_theme.py
 python tools/contrast_audit.py --check
 ```
 
-当前全量断言 200 项：主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13 + 自绘滚动条 21 + 自绘菜单 31（2026-12-23，本机 2880×1800@200%，9 个脚本均通过）；另 `tools/contrast_audit.py --check` 37 组 0 失败。建议每个脚本之间先 `taskkill /IM qingtie.exe /F` 并等待 ≥1 秒再启动下一轮，避免上一进程刚退出时的焦点/剪贴板竞态造成偶发失败。
+当前全量断言 228 项：主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28（2026-12-23，本机 2880×1800@200%，10 个脚本均通过）；另 `tools/contrast_audit.py --check` 37 组 0 失败。建议每个脚本之间先 `taskkill /IM qingtie.exe /F` 并等待 ≥1 秒再启动下一轮，避免上一进程刚退出时的焦点/剪贴板竞态造成偶发失败。`test_blindspots_v13.py` 需要在管理员/高完整性终端运行（需要创建真实受限令牌轻贴与真实提权目标；详见 4.12）。
 
 `test_panel_v06.py` 会在真实屏幕内：启动 25 条样本，拖面板右边缘缩窄到 480、拖下边缘缩到 3 行高，校验 `data/config.json` 写入 `panel_w/panel_h`，重启验证记忆；3 行高下滚轮 2 格后首行与选中项一致；480 宽下悬停第 2 行点「删除」命中正确；点「扩展」进入 920 宽视图并核对可见行数（本机 1440×852 逻辑工作区下为 11 行）、再点回标准；拖到最小约束 460×220、`QINGTIE_FORCE_WORK_AREA=800x600` 下最大约束 784×576；「恢复默认设置」清空面板记忆回到 560×556；`QINGTIE_FORCE_WORK_AREA=1600x1700` 下扩展达到 920×1336（20 行）并用 Home+PageDown+Enter 贴出第 21 条。`test_preview_v06.py` 用 `QINGTIE_EXE` 指向副本运行，清空 `data/` 后依次造短文本、80 行长文本、400×500 图片、2 个文件共 4 条，逐条打开预览量窗口逻辑尺寸，再分别验证「仅复制」写回不粘贴、「复制并粘贴」三处一致、Esc 不写回，并静态核对 `src/preview.rs` 文案。
 
@@ -314,13 +316,53 @@ python tools/contrast_audit.py --check
 
 完整 37 组明细、令牌调整前后对比与豁免理由见 [`docs/CONTRAST.md`](CONTRAST.md)。CI 在构建前执行同一 `--check` 命令；改动 `Theme` 令牌或绘制使用的新前景/背景组合时，需同步在脚本 `PAIRS` 中登记并重新生成 `docs/CONTRAST.md` 的表格。本轮为达标调整了 `scroll_bar`、`segment_track`、`segment_selected` 三项令牌，并让过滤分段条与设置分段控件的选中态统一为主色蓝底白字。
 
+## 二之十一、验收盲区补齐（Issue #13）的 28 项（test_blindspots_v13.py）
+
+A. JPEG（剪贴板注册格式 `JFIF`）捕获端到端（7 项）
+1. JFIF 样本为有效 JPEG 并写入剪贴板（仅注册格式 JFIF，无 CF_DIB 回退）
+2. 轻贴捕获 JFIF 剪贴板为 image 条目（240×300）
+3. JPEG 落盘为可解码 PNG（`.png` 魔数 + 240×300）
+4. JPEG 解码像素与源图近似一致（左红右蓝采样误差 ≤30）
+5. JPEG 捕获条目可打开预览窗
+6. JPEG 预览高度按原图尺寸收敛（240×300 → 268 逻辑高）
+7. 预览「仅复制」将 PNG 格式写回剪贴板（PNG 魔数 + 240×300）
+
+B. 真实资源管理器文件复制 → CF_HDROP 贴出端到端（7 项）
+8. 真实资源管理器窗口已打开并选中源文件（`explorer.exe /select,<文件>`）
+9. 真实资源管理器 Ctrl+C 写入 CF_HDROP（路径与源文件一致）
+10. 轻贴捕获资源管理器复制为 file 条目（`paths` 一致）
+11. 真实资源管理器目标文件夹窗口已打开且为空
+12. 目标资源管理器前台按 Alt+V 可呼出面板
+13. 点击 file 条目后经 CF_HDROP 粘贴到真实资源管理器目标文件夹（文件落盘）
+14. 资源管理器目标文件内容与源文件一致（CF_HDROP 端到端生效）
+
+C. 真实管理员/提权目标窗口（12 项）
+15. 自建带消息泵目标窗口已启动
+16. 测试宿主进程 `TokenElevation=1`（真实管理员权限）
+17. 真实目标窗口所属进程 `TokenElevation=1`（提权目标）
+18. 受限启动的轻贴 `TokenElevation=0`（`LUA_TOKEN` + 禁用 Administrators SID，非 `QINGTIE_SIMULATE_UIPI`）
+19. 非提权轻贴已捕获文本到历史
+20. 非提权轻贴 Alt+V 呼出面板
+21. 管理员窗口分支触发真实提权判断（`debug.log`: `target_elevated=true self_elevated=false simulate=false`）
+22. 非提权轻贴不向提权目标自动粘贴（目标文本保持为空），剪贴板保留待粘贴内容
+23. UIPI 分支触发后主面板已隐藏
+24. 正常启动的轻贴 `TokenElevation=1`（提权自身）
+25. 提权轻贴对真实提权目标判定为可自动粘贴（`debug.log`: `target_elevated=true self_elevated=true simulate=false`）
+26. 提权目标窗口自动粘贴成功（目标文本与样本一致，剪贴板一致）
+
+D. 保留天数启动清理（2 项）
+27. 保留 7 天：启动清理删除 8 天前未置顶条目
+28. 保留 7 天：当天条目保留
+
+人工核对截图：`v13_jpeg_preview.png`（JFIF 捕获后预览，740×268 逻辑尺寸，红蓝双色图）、`v13_explorer_pasted.png`（真实资源管理器目标文件夹内出现粘贴后的 `q13_sample.txt`）。脚本会在测试输出目录同级创建 `v13_explorer/` 测试文件并从自身环境移除 `QINGTIE_SIMULATE_UIPI`。
+
 ## 三、造数据的方式
 
 脚本直接写系统剪贴板，轻贴通过 `WM_CLIPBOARDUPDATE` 自然捕获，不走任何内部接口：
 
 - 文本：`CF_UNICODETEXT`
-- 图片：构造 24 位 bottom-up DIB 写 `CF_DIB`
-- 文件：构造 `DROPFILES` + 双 null 结尾宽字符串写 `CF_HDROP`
+- 图片：构造 24 位 bottom-up DIB 写 `CF_DIB`；JPEG 盲区用 Pillow 生成真实 JPEG 字节写注册格式 `JFIF`（仅该格式，强制走 JPEG 捕获分支）
+- 文件：构造 `DROPFILES` + 双 null 结尾宽字符串写 `CF_HDROP`；盲区用例另用真实资源管理器 `/select` 选中文件后发送 Ctrl+C，由系统写入真实 `CF_HDROP`，再复制到目标资源管理器文件夹
 
 样本固定为 5 条文本（含链接、验证码、手机号、SQL）+ 1 张带透明区的 PNG + 1 组两个文件。断言里的行数依赖这组样本，改样本必须同步改断言。
 
@@ -381,16 +423,22 @@ v0.7.0 新增常量：面板滚动条轨道宽 `SCROLLBAR_RAIL_W=8` 逻辑像素
 
 `python tools/contrast_audit.py --check` 必须 0 失败；`docs/CONTRAST.md` 的明细表由脚本生成（`<!-- BEGIN CONTRAST TABLE -->` 标记块），改令牌后要重新生成并替换该块。不要用截图取色代替源码令牌审计（系统色彩滤镜会让截图偏暖）。
 
+### 4.12 管理员窗口、真实资源管理器与 JPEG 测试要点
+
+- 管理员分支必须用真实提权目标与真实非提权轻贴验证，不要只设 `QINGTIE_SIMULATE_UIPI`。本测试机 `EnableLUA=0`（所有进程 High IL、`TokenElevation=1`），脚本用 `CreateRestrictedToken(LUA_TOKEN, 禁用 Administrators SID)` 生成受限令牌，再 `CreateProcessAsUserW` 以 `winsta0\default` 启动轻贴，使其 `TokenElevation=0`，但仍能与桌面交互；目标窗口（测试器自建 EDIT）所属进程保持 `TokenElevation=1`，从而真实走 `target_elevated && !self_elevated` 分支。受限轻贴需显式传入含 `QINGTIE_DEBUG=1` 的环境块（`CREATE_UNICODE_ENVIRONMENT`），并确保环境里没有 `QINGTIE_SIMULATE_UIPI`。
+- `QINGTIE_DEBUG=1` 的 `data/debug.log` 会写出 `restore: target_elevated=... self_elevated=... simulate=...` 与 `notify_tray ok=... warning=true`，可判定分支是否命中；每阶段启动前清空 `debug.log`，否则会读到上一阶段的行。
+- JPEG 捕获要只写注册格式 `"JFIF"`（`RegisterClipboardFormatW`），不要同时写 `CF_DIB`，否则会走 DIB 分支；样本需以 `FF D8 FF` 开头并用 Pillow 解码落盘 PNG 验证像素。
+- 真实资源管理器测试：用 `explorer.exe /select,<源文件路径>` 打开源目录窗口（标题含目录名），仅 `SetForegroundWindow` 后发 Ctrl+C，不要在源窗口内容区点击（会取消文件选中）；目标文件夹用 `explorer.exe <目录>` 打开，需在内容区点击一次取得文件列表焦点，再让轻贴呼出并粘贴。测试前后按窗口标题关闭本用例的 `CabinetWClass` 窗口。Explorer 粘贴文件为异步，需轮询目标文件落盘（≤8 秒）。
+- 保留天数测试通过预置 `history.json` 的旧 `created_at`（8 天前）+ `config.json` 的 `retention_days=7` 重启验证启动清理，不改系统时间。
+
 ## 五、未覆盖的场景
 
 以下尚未自动化，改动相关代码时需人工验证：
 
 - 设置窗口在「真实 1366×768@125% 显示器」上的表现：本机为 2880×1800@200%，小屏场景用 `QINGTIE_FORCE_WORK_AREA` 模拟工作区收敛；真实小屏还叠加系统位置/任务栏差异，换到小屏机器时跑一次 `test_settings_v06.py` 复核
-- 真实资源管理器复制文件后贴到微信/邮件客户端
-- 真实管理员权限窗口（当前只用 `QINGTIE_SIMULATE_UIPI` 验证提示分支，未以提权进程实测 `window_process_elevated`）
-- JPEG 捕获路径（未单独构造样本）
+- 微信/邮件客户端等具体第三方应用接收 `CF_HDROP` 的界面差异（真实资源管理器复制文件与贴出已由 `test_blindspots_v13.py` 覆盖）
 - 多显示器混合 DPI
-- 阅后即焚、保留天数、容量淘汰的长时行为（v0.4 阶段手工验证过 30 秒阅后即焚）
+- 阅后即焚（30 秒倒计时）与容量上限淘汰的长时行为：保留天数启动清理已由 `test_blindspots_v13.py` 覆盖，阅后即焚与容量淘汰仍以缩短阈值/手工验证为主
 - 「恢复默认设置」对开机自启的影响：自启状态在系统注册表，恢复默认有意不修改它；测试未覆盖注册表，需人工核对
 - 真实小屏上扩展视图能否达到 20 行：本机 1440×852 逻辑工作区只够 11 行，20 行能力用 `QINGTIE_FORCE_WORK_AREA=1600x1700` 模拟验证
 - 屏幕阅读器（产品决策不做无障碍适配，ROADMAP 第 9 项已取消）

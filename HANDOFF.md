@@ -32,8 +32,8 @@
 | 源码规模 | 10 个模块，约 9,850 行 Rust（新增 `menu.rs` 655 行） |
 | 依赖 | windows 0.61.3、serde/serde_json、pinyin 0.11、winreg 0.56、image 0.25（png+jpeg）、regex 1 |
 | 工作区状态 | v0.7.0 改动、文档与截图已提交（commit `ac9fbde`） |
-| 自动化验收 | 200 项断言全通过：主回归 14 + 设置窗口 68 + 面板缩放/扩展视图 14 + 预览窗口 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13 + 自绘滚动条 21 + 自绘菜单 31（2026-12-23，200% 缩放 2880×1800）；另 `python tools/contrast_audit.py --check` 37 组 0 失败 |
-| 未完成任务 | 工程基建 #13（可选、未排期）；待产品决策 #14–#17 未动；交接总览 #1 保持开启；v0.7.0 三项（#8/#9/#11）已关闭 |
+| 自动化验收 | 228 项断言全通过：主回归 14 + 设置窗口 68 + 面板缩放/扩展视图 14 + 预览窗口 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区（#13：管理员窗口/真实资源管理器/JPEG/保留天数）28（2026-12-23，200% 缩放 2880×1800）；另 `python tools/contrast_audit.py --check` 37 组 0 失败 |
+| 未完成任务 | 工程基建 #13 已关闭（验收盲区补齐：管理员窗口/真实资源管理器/JPEG/保留天数）；待产品决策 #14–#17 未动；交接总览 #1 保持开启；v0.7.0 三项（#8/#9/#11）已关闭 |
 
 版本演进：
 
@@ -208,7 +208,7 @@ UI 必须遵守 apple-design skill 的规则，来源 https://github.com/dickwu/
 
 - [ ] 克隆仓库，按第三节跑通构建与直贴
 - [ ] 读 `docs/ARCHITECTURE.md`，重点看粘贴链路与消息处理
-- [ ] 跑一遍 `tests/automation/test_panel_v05.py`（主回归 14 项），再跑 `test_settings_v06.py`、`test_panel_v06.py`、`test_preview_v06.py`、`test_hotkey_v08.py`、`test_columns_v08.py`、`test_position_v08.py`、`test_scrollbar_v07.py`、`test_menu_v07.py` 确认 200 项断言全通过，并运行 `python tools/contrast_audit.py --check` 确认 37 组 0 失败
+- [ ] 跑一遍 `tests/automation/test_panel_v05.py`（主回归 14 项），再跑 `test_settings_v06.py`、`test_panel_v06.py`、`test_preview_v06.py`、`test_hotkey_v08.py`、`test_columns_v08.py`、`test_position_v08.py`、`test_scrollbar_v07.py`、`test_menu_v07.py`、`test_blindspots_v13.py`（管理员/高完整性终端运行）确认 228 项断言全通过，并运行 `python tools/contrast_audit.py --check` 确认 37 组 0 失败
 - [ ] 读 `ROADMAP.md` 与 GitHub Issues：v0.6.0 / v0.7.0 / v0.8.0 均已完成；剩余可推进项为工程基建 #13 与待产品决策 #14–#17（需先确认产品边界）
 - [ ] 在交接总览 Issue 下留言确认接手，并更新自己的开发环境信息
 

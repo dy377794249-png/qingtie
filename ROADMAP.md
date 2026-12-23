@@ -144,7 +144,7 @@
 
 ## 里程碑 v0.8.0 · 面板布局与呼出增强 ✅ 已完成（2026-12-23，见 Issue #18 / #19 / #20）
 
-主题：呼出方式与面板形态可配置。验收脚本：`tests/automation/test_hotkey_v08.py`（14 项）、`test_columns_v08.py`（16 项）、`test_position_v08.py`（13 项）；当时全量回归 148 项通过（合入 v0.7.0 后共 200 项）。
+主题：呼出方式与面板形态可配置。验收脚本：`tests/automation/test_hotkey_v08.py`（14 项）、`test_columns_v08.py`（16 项）、`test_position_v08.py`（13 项）；当时全量回归 148 项通过（合入 v0.7.0 后共 200 项；补齐 #13 盲区验收后共 228 项）。
 
 ### 11. 呼出快捷键预设与 Win+V 接管（P1）✅ 已完成（见 Issue #18）
 
