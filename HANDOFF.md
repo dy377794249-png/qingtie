@@ -65,10 +65,10 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 
 | 文件 | 行数 | 职责 | 改动频率 |
 | --- | --- | --- | --- |
-| `src/main.rs` | 2334 | App 状态、窗口过程、热键、托盘、菜单、粘贴链路、队列、计时清理 | 高 |
-| `src/ui.rs` | 1381 | 主面板自绘、主题令牌、字体、几何命中、缩略图、遮罩显示 | 高 |
+| `src/main.rs` | 2381 | App 状态、窗口过程、热键、托盘、菜单、粘贴链路、队列、计时清理、`clear_all_with_confirm` / `restore_defaults_with_confirm` | 高 |
+| `src/ui.rs` | 1459 | 主面板自绘、主题令牌（含 `danger_bg`）、字体、几何命中、缩略图、遮罩显示 | 高 |
 | `src/model.rs` | 1073 | 历史存储、配置、去重、搜索解析、淘汰策略 | 中 |
-| `src/settings.rs` | 1689 | 设置窗口（#2 滚动/缩放、#3 五组导航：`layout`/`paint_body`/`paint_content`/`handle_click`/`handle_keydown`/`settings_proc`） | 中 |
+| `src/settings.rs` | 1752 | 设置窗口（#2 滚动/缩放、#3 五组导航、#4 危险操作分区与恢复默认、#5 「关闭」语义：`layout`/`paint_body`/`paint_content`/`handle_click`/`handle_keydown`/`settings_proc`） | 中 |
 | `src/preview.rs` | 703 | 预览/编辑窗口 | 中 |
 | `src/clipboard.rs` | 376 | 剪贴板读写：文本 / CF_HDROP / DIB / PNG / JPEG | 低 |
 | `src/sensitive.rs` | 338 | 敏感信息识别与打码 | 低 |
@@ -88,7 +88,8 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 | `ui::paint_window` | ui.rs | 面板全部绘制 |
 | `ui::row_action_at` / `hit_filter` / `hit_settings` | ui.rs:339/311/371 | 鼠标命中判定，改布局必须同步改这里 |
 | `model::Store::visible_indices` | model.rs | 搜索语法解析与过滤排序 |
-| `settings::paint_window` / `settings::layout` | settings.rs | 设置窗口绘制与布局（`layout(w, h, s, scroll, group)`，按客户区宽高 + 滚动偏移 + 当前分组推导；v0.6.0 #2 起可滚动/可缩放，不再固定 500×712；#3 起五组导航，宽 ≥600 左侧栏、<600 顶部标签） |
+| `settings::paint_window` / `settings::layout` | settings.rs | 设置窗口绘制与布局（`layout(w, h, s, scroll, group)`，按客户区宽高 + 滚动偏移 + 当前分组推导；v0.6.0 #2 起可滚动/可缩放，不再固定 500×712；#3 起五组导航，宽 ≥600 左侧栏、<600 顶部标签；#4 起组 3 含独立危险操作区；#5 起底部按钮为「关闭」） |
+| `App::clear_all_with_confirm` / `App::restore_defaults_with_confirm` | main.rs | 两个危险操作的二次确认与执行（`restore_defaults_with_confirm` 会取消录制、恢复暂停、`Config::default()` + `save`、重注册热键、`store.configure` 按默认上限 prune、刷新面板与托盘，不改开机自启） |
 
 窗口类名（自动化测试靠它找窗口，改名会打断测试）：`QingTiePanel`、`QingTieSettings`、`QingTiePreview`。
 
@@ -110,8 +111,8 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 1. 面板宽高固定 560×7 行，不可拖拽调整，无扩展视图。300 条历史只能在 7 行小窗里滚。
 2. ~~设置窗口固定 500×712 且不可滚动~~ —— 已完成（#2）：高度随工作区收敛、内容可滚动、可拖拽缩放并记忆尺寸（默认 500×720，最小 420×360）。
 3. ~~设置为单页 12 行平铺，无分组标题与导航~~ —— 已完成（#3）：五组导航（通用 / 内容处理 / 隐私 / 存储与清理 / 关于），默认 660×540，宽模式左侧栏、窄于 600 顶部标签，`Tab`/`←`/`→` 切换并记住上次分组。
-4. 危险操作「清空全部历史」与「存储位置」同卡片，无隔离；无「恢复默认设置」。
-5. 设置副标题写「更改会立即生效」却配「完成」按钮，语义冲突。
+4. ~~危险操作「清空全部历史」与「存储位置」同卡片，无隔离；无「恢复默认设置」~~ —— 已完成（#4）：存储与清理组改为常规卡片（上限/保留/容量）+ 存储位置卡片 + 独立红色「危险操作」标题与 `theme.danger_bg` 卡片（清空全部历史 / 恢复默认设置，按钮 `theme.danger_fill` 白字）；「恢复默认设置」二次确认后 `Config::default()` 全字段即时生效（热键换回 Alt+V、历史不清空也不改开机自启），清空同样二次确认，取消均无副作用。验收见 `test_settings_v06.py` 68 项（F 段 25 项）。
+5. ~~设置副标题写「更改会立即生效」却配「完成」按钮，语义冲突~~ —— 已完成（#5）：保留即时生效模型，底部按钮改为「关闭」，默认底栏提示改为「更改即时生效并保存在本机 · v{版本}」，README 与设置内文案统一。
 6. 预览窗口固定 740×560，4 个字也给满高编辑区；提示文案写「点『复制』」但按钮实际叫「仅复制」。
 
 ### 第三批 · v0.7.0（风格统一与无障碍）

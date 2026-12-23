@@ -1,4 +1,4 @@
-"""轻贴设置窗口验收（v0.6.0 · Issue #2 可滚动/可调整大小/尺寸记忆 + Issue #3 分组导航）。
+"""轻贴设置窗口验收（v0.6.0 · Issue #2 可滚动/可调整大小/尺寸记忆 + #3 分组导航 + #4 危险操作分区与恢复默认 + #5 语义统一）。
 
 用法：
     pip install pillow
@@ -14,10 +14,13 @@
        均可到达底部「清空…」并弹确认框；滚出视口不响应；切换分组后滚动归零
     E. 模拟小工作区（QINGTIE_FORCE_WORK_AREA=560x420）：窗口收敛为 544×404 落在屏幕内，窄模式可滚动
        到底部，自动收敛的尺寸不写入记忆
+    F. 危险操作分区（Issue #4）+ 语义统一（Issue #5）：「恢复默认」弹确认框、取消无副作用；确认后
+       Config 全字段归零并即时生效（热键从 Alt+K 立即回到 Alt+V、尺寸记忆清空、历史保留）；
+       「清空全部历史」确认路径清空后配置不变、窗口仍开；底部按钮为「关闭」语义仅收起窗口
 
 注意：
     - 脚本会真实操作鼠标，运行期间不要动输入设备。
-    - 会结束正在运行的 qingtie.exe，并清空其同目录 data\\ 下的测试数据与配置。
+    - 会结束正在运行的 qingtie.exe，并清空被测 exe 同目录 data\\ 下的测试数据与配置（可用 QINGTIE_EXE 指向测试副本）。
     - 布局常量必须与 src/settings.rs 同步。
 """
 
@@ -70,7 +73,10 @@ FOOTER_H = 62.0
 ROW_H, RH52, GAP = 44.0, 52.0, 10.0
 GROUP_COUNT = 5
 # 各组内容总高：通用 / 内容处理 / 隐私 / 存储与清理 / 关于
-GROUP_H = [3 * ROW_H + 16.0, 2 * ROW_H + 32.0, 2 * ROW_H + 32.0, 3 * ROW_H + GAP + 2 * RH52 + 16.0, 3 * ROW_H + 16.0]
+# 存储与清理（352）= 卡片1(3×44=132) + 间距10 + 存储位置(52) + 危险区间距16 + 标题18 + 间距4 + 危险卡片(2×52=104) + 底部留白16
+CARD3_TOP = 3 * ROW_H + GAP + RH52 + 16.0 + 18.0 + 4.0  # 232：危险操作卡片顶（相对内容起点）
+GROUP_H = [3 * ROW_H + 16.0, 2 * ROW_H + 32.0, 2 * ROW_H + 32.0,
+           3 * ROW_H + GAP + RH52 + 16.0 + 18.0 + 4.0 + 2 * RH52 + 16.0, 3 * ROW_H + 16.0]
 
 def is_wide(w): return w >= BREAKPOINT
 def header_h(w): return HEADER_WIDE if is_wide(w) else HEADER_NARROW
@@ -85,13 +91,16 @@ def nav_center(w, i):
     tw = int(w - 48.0 - 2 * (GROUP_COUNT - 1)) // GROUP_COUNT
     return 24.0 + i * (tw + 2) + tw / 2.0, 64.0
 def seg_x(w, i): return (card_r(w) - 14.0) - (3 - i) * 56.0 - 28.0
+def hotkey_x(w): return card_r(w) - 14.0 - 70.0
 def toggle_xy(w, cy): return card_r(w) - 36.0, cy
 def clear_x(w): return card_r(w) - 48.0
+def reset_x(w): return card_r(w) - 14.0 - 38.0
 def done_xy(w, h): return w - 60.0, h - 31.0
 def scroll_x(w): return w - 11.0
 def ct(w, scroll): return header_h(w) - scroll
 def row_cy(w, scroll, i): return ct(w, scroll) + i * ROW_H + ROW_H / 2.0
-def clear_cy(w, scroll): return ct(w, scroll) + 3 * ROW_H + GAP + RH52 / 2.0
+def clear_cy(w, scroll): return ct(w, scroll) + CARD3_TOP + RH52 / 2.0
+def reset_cy(w, scroll): return ct(w, scroll) + CARD3_TOP + RH52 + RH52 / 2.0
 
 # ---------- 输入 ----------
 class KEYBDINPUT(ctypes.Structure):
@@ -167,6 +176,13 @@ def wait_dialog(title, timeout=1.6):
 
 def cancel_dialog(dlg):
     u.PostMessageW(dlg, 0x0111, 7, 0)  # WM_COMMAND / IDNO
+    for _ in range(30):
+        if not u.IsWindow(dlg): return True
+        time.sleep(0.05)
+    return False
+
+def confirm_dialog(dlg):
+    u.PostMessageW(dlg, 0x0111, 6, 0)  # WM_COMMAND / IDYES
     for _ in range(30):
         if not u.IsWindow(dlg): return True
         time.sleep(0.05)
@@ -359,7 +375,7 @@ def main():
     click_l(st, *nav_center(lw, 3), sc)
     click_l(st, *done_xy(lw, lh), sc)
     time.sleep(0.4)
-    check("宽模式「完成」可点击并关闭设置", u.IsWindowVisible(st) == 0)
+    check("宽模式「关闭」可点击并收起设置", u.IsWindowVisible(st) == 0)
 
     # ---------- B. 恢复上次分组 + 键盘切换 ----------
     st = open_settings()
@@ -409,7 +425,7 @@ def main():
           f"config={cfg.get('settings_w')}x{cfg.get('settings_h')}")
     click_l(st, *done_xy(cw3 / sc, ch3 / sc), sc)
     time.sleep(0.4)
-    check("窄模式「完成」可点击并关闭设置", u.IsWindowVisible(st) == 0)
+    check("窄模式「关闭」可点击并收起设置", u.IsWindowVisible(st) == 0)
 
     st = open_settings()
     cw4, ch4 = client_size(st)
@@ -438,7 +454,7 @@ def main():
     click_l(st, seg_x(lwm, 0), row_cy(lwm, 0, 0), sc)  # 100
     check("420 宽最左段「100」可点", read_config().get("history_limit") == 100)
     shot(st, "v06_08_settings_min_420x360_top")
-    max_sc = max_scroll(lwm, lhm)  # 262 - (360-62-144) = 108
+    max_sc = max_scroll(lwm, lhm)  # 352 - (360-62-144) = 198
     print(f"  420×360 group3 max_scroll={max_sc:.0f}")
 
     tap(0x23)  # End
@@ -458,31 +474,36 @@ def main():
     check("滚出视口的控件不再响应点击", read_config().get("history_limit") == 100,
           f"config={read_config().get('history_limit')}")
 
-    # 滚轮：Home 回顶后下滚 2 格（2×56=112 → 钳到 108）
+    # 滚轮：Home 回顶后下滚 4 格（4×56=224 → 钳到 198）
     tap(0x24); time.sleep(0.3)
-    wheel_client(st, 210 * sc, 200 * sc, -2)
+    wheel_client(st, 210 * sc, 200 * sc, -4)
     click_l(st, clear_x(lwm), clear_cy(lwm, max_sc), sc)
     dlg = wait_dialog("清空全部历史")
-    check("滚轮下滚 2 格后「清空…」可点击（弹出确认框）", dlg != 0)
+    check("滚轮下滚 4 格后「清空…」可点击（弹出确认框）", dlg != 0)
     if dlg: cancel_dialog(dlg)
 
     # 拖拽滚动条：Home 后把滑块从头拖到底
     tap(0x24); time.sleep(0.3)
     track_top, track_bot = header_h(lwm) + 4.0, lhm - FOOTER_H - 4.0
-    drag_client(st, scroll_x(lwm) * sc, (track_top + 43) * sc, scroll_x(lwm) * sc, (track_bot - 2) * sc)
+    track_h = track_bot - track_top
+    view_h = lhm - FOOTER_H - header_h(lwm)
+    thumb_h = max(24.0, round(track_h * view_h / GROUP_H[3]))
+    drag_client(st, scroll_x(lwm) * sc, (track_top + thumb_h / 2) * sc,
+                scroll_x(lwm) * sc, (track_bot - 2) * sc)
     shot(st, "v06_10_settings_min_scrollbar_dragged")
     click_l(st, clear_x(lwm), clear_cy(lwm, max_sc), sc)
     dlg = wait_dialog("清空全部历史")
     check("拖拽滚动条到底后「清空…」可点击（弹出确认框）", dlg != 0)
     if dlg: cancel_dialog(dlg)
 
-    # 轨道点击翻页：Home 后点轨道底部一次（页长 view_h-40=114 ≥ 108）即到底
+    # 轨道点击翻页：Home 后点轨道底部两次（页长 view_h-40=114，两次 228 ≥ 198）即到底
     tap(0x24); time.sleep(0.3)
+    click_l(st, scroll_x(lwm), track_bot - 4.0, sc)
     click_l(st, scroll_x(lwm), track_bot - 4.0, sc)
     shot(st, "v06_11_settings_min_track_click")
     click_l(st, clear_x(lwm), clear_cy(lwm, max_sc), sc)
     dlg = wait_dialog("清空全部历史")
-    check("点击滚动条轨道可翻页（一次到底后清空按钮可点）", dlg != 0)
+    check("点击滚动条轨道可翻页（两次到底后清空按钮可点）", dlg != 0)
     if dlg: cancel_dialog(dlg)
 
     # 窄模式 Tab 切换分组：3 → 4 → 0，通用控件在顶部可点
@@ -491,7 +512,7 @@ def main():
     verify_pause(st, lwm, row_cy(lwm, 0, 2), sc, "窄模式 Tab 切到「通用」后开关命中正确")
     click_l(st, *done_xy(lwm, lhm), sc)
     time.sleep(0.4)
-    check("最小尺寸下底部「完成」可点击关闭", u.IsWindowVisible(st) == 0)
+    check("最小尺寸下底部「关闭」可点击收起", u.IsWindowVisible(st) == 0)
 
     # ---------- E. 小工作区模拟（560×420，约 1280×720@150% 可用区） ----------
     kill_app()
@@ -516,10 +537,130 @@ def main():
     check("小工作区下滚到底「清空…」可点击（弹出确认框）", dlg != 0)
     if dlg: cancel_dialog(dlg)
     click_l(st2, *done_xy(lw6, lh6), sc2); time.sleep(0.4)
-    check("小工作区下「完成」可点击关闭", u.IsWindowVisible(st2) == 0)
+    check("小工作区下「关闭」可点击收起", u.IsWindowVisible(st2) == 0)
     cfg = read_config()
     check("自动收敛的尺寸不写入记忆", cfg.get("settings_w", 0) == 0 and cfg.get("settings_h", 0) == 0,
           f"config={cfg.get('settings_w')}x{cfg.get('settings_h')}")
+
+    # ---------- F. 危险操作分区与恢复默认（Issue #4）+ 语义统一（Issue #5） ----------
+    kill_app()
+    clear_data()
+    launch()
+    for s in ["危险区验收样本一", "危险区验收样本二", "危险区验收样本三"]:
+        set_text(s); time.sleep(0.35)
+    st3 = open_settings()
+    check("危险区场景设置窗口打开", st3 != 0 and u.IsWindowVisible(st3) != 0)
+    lwF, lhF, scF = logical_size(st3)
+    # 先拖宽到 640 写一次尺寸记忆，验证恢复默认会清掉尺寸记忆
+    cwF, chF = client_size(st3)
+    drag_client(st3, cwF - 3, chF // 2, cwF - 3 - 40, chF // 2)
+    cwF2, _ = client_size(st3)
+    wF = round(cwF2 / scF)
+    cfg = read_config()
+    check("危险区场景：拖宽到 640 并写入尺寸记忆",
+          abs(cwF2 / scF - 640) <= 2 and cfg.get("settings_w") == 640,
+          f"w={cwF2 / scF:.0f} cfg={cfg.get('settings_w')}")
+
+    # 录制新热键 Alt+K
+    u.SetForegroundWindow(st3); time.sleep(0.15)
+    click_l(st3, hotkey_x(wF), row_cy(wF, 0, 0), scF)
+    time.sleep(0.25)
+    hotkey(0x4B, alt=True); time.sleep(0.45)
+    cfg = read_config()
+    check("录制热键 Alt+K 生效", cfg.get("hotkey_vk") == 0x4B and cfg.get("hotkey_mods") == 1,
+          f"vk={cfg.get('hotkey_vk')} mods={cfg.get('hotkey_mods')}")
+
+    # 把各项设置改乱
+    click_l(st3, *nav_center(wF, 1), scF)  # 内容处理
+    click_l(st3, *toggle_xy(wF, row_cy(wF, 0, 0)), scF)  # 自动规则关
+    click_l(st3, *toggle_xy(wF, row_cy(wF, 0, 1)), scF)  # 链接净化关
+    click_l(st3, *nav_center(wF, 2), scF)  # 隐私
+    click_l(st3, *toggle_xy(wF, row_cy(wF, 0, 0)), scF)  # 敏感遮罩关
+    click_l(st3, seg_x(wF, 1), row_cy(wF, 0, 1), scF)    # 敏感自动清除 30秒
+    click_l(st3, *nav_center(wF, 3), scF)  # 存储与清理
+    click_l(st3, seg_x(wF, 2), row_cy(wF, 0, 0), scF)    # 历史上限 500
+    click_l(st3, seg_x(wF, 0), row_cy(wF, 0, 1), scF)    # 历史保留 7天
+    click_l(st3, seg_x(wF, 2), row_cy(wF, 0, 2), scF)    # 容量上限 200M
+    cfg = read_config()
+    changed = (cfg.get("auto_rules") is False and cfg.get("clean_links") is False
+               and cfg.get("mask_sensitive") is False and cfg.get("burn_secs") == 30
+               and cfg.get("history_limit") == 500 and cfg.get("retention_days") == 7
+               and cfg.get("max_mb") == 200)
+    check("六项设置改乱后写入 config.json", changed,
+          f"rules={cfg.get('auto_rules')} clean={cfg.get('clean_links')} mask={cfg.get('mask_sensitive')} "
+          f"burn={cfg.get('burn_secs')} limit={cfg.get('history_limit')} ret={cfg.get('retention_days')} mb={cfg.get('max_mb')}")
+    shot(st3, "v06_14_settings_danger_zone_changed")
+    n_hist = len(read_history())
+
+    # 恢复默认：确认框出现 → 取消（无副作用）
+    click_l(st3, reset_x(wF), reset_cy(wF, 0), scF)
+    dlg = wait_dialog("恢复默认设置")
+    check("「恢复默认」弹出二次确认框", dlg != 0)
+    if dlg:
+        check("取消恢复默认确认框可关闭", cancel_dialog(dlg))
+        time.sleep(0.35)
+    cfg = read_config()
+    same_after_cancel = (cfg.get("hotkey_vk") == 0x4B and cfg.get("auto_rules") is False
+                         and cfg.get("clean_links") is False and cfg.get("mask_sensitive") is False
+                         and cfg.get("burn_secs") == 30 and cfg.get("history_limit") == 500
+                         and cfg.get("retention_days") == 7 and cfg.get("max_mb") == 200
+                         and cfg.get("settings_w") == 640)
+    check("取消恢复默认后配置无变化", same_after_cancel)
+    check("取消恢复默认后历史无变化", len(read_history()) == n_hist, f"entries={len(read_history())}")
+    check("取消恢复默认后设置窗口仍打开", u.IsWindowVisible(st3) != 0)
+
+    # 恢复默认：再次点 → 确认（是）
+    click_l(st3, reset_x(wF), reset_cy(wF, 0), scF)
+    dlg = wait_dialog("恢复默认设置")
+    check("再次弹出恢复默认确认框", dlg != 0)
+    if dlg:
+        check("确认恢复默认可点击（是）", confirm_dialog(dlg))
+    time.sleep(0.5)
+    cfg = read_config()
+    defaults = (cfg.get("hotkey_vk") == 0x56 and cfg.get("hotkey_mods") == 1
+                and cfg.get("auto_rules") is True and cfg.get("clean_links") is True
+                and cfg.get("mask_sensitive") is True and cfg.get("burn_secs") == 0
+                and cfg.get("history_limit") == 300 and cfg.get("retention_days") == 0
+                and cfg.get("max_mb") == 0 and cfg.get("settings_w", 0) == 0 and cfg.get("settings_h", 0) == 0)
+    check("确认恢复默认后 Config 全字段回到出厂值", defaults,
+          f"vk={cfg.get('hotkey_vk')} mods={cfg.get('hotkey_mods')} rules={cfg.get('auto_rules')} clean={cfg.get('clean_links')} "
+          f"mask={cfg.get('mask_sensitive')} burn={cfg.get('burn_secs')} limit={cfg.get('history_limit')} ret={cfg.get('retention_days')} "
+          f"mb={cfg.get('max_mb')} size={cfg.get('settings_w')}x{cfg.get('settings_h')}")
+    check("恢复默认不删除历史记录", len(read_history()) == n_hist, f"entries={len(read_history())}")
+    check("恢复默认后设置窗口仍打开", u.IsWindowVisible(st3) != 0)
+    shot(st3, "v06_15_settings_after_reset_defaults")
+
+    # 关闭 → 热键即时生效：旧热键 Alt+K 不再呼出，默认 Alt+V 可呼出
+    click_l(st3, *done_xy(wF, lhF), scF)
+    time.sleep(0.45)
+    check("恢复默认后「关闭」按钮可收起设置", u.IsWindowVisible(st3) == 0)
+    panel = find_cls("QingTiePanel")
+    hotkey(0x4B, alt=True); time.sleep(0.6)
+    check("恢复默认后旧热键 Alt+K 不再呼出面板", u.IsWindowVisible(panel) == 0)
+    hotkey(0x56, alt=True); time.sleep(0.75)
+    check("恢复默认后默认热键 Alt+V 立即生效呼出面板", u.IsWindowVisible(panel) != 0)
+    tap(0x1B); time.sleep(0.35)  # Esc 收起面板
+    check("Esc 收起面板，准备复核清空确认", u.IsWindowVisible(panel) == 0)
+
+    # 重开设置：尺寸记忆已清空 → 回到默认 660×540；分组仍记得存储与清理（上次所在组）
+    st3 = open_settings()
+    lwF2, lhF2, scF2 = logical_size(st3)
+    check("恢复默认后尺寸记忆清空，重开回到默认 660×540",
+          abs(lwF2 - 660) <= 1.5 and abs(lhF2 - 540) <= 1.5, f"{lwF2:.0f}x{lhF2:.0f}")
+    # 清空全部历史：确认路径
+    click_l(st3, clear_x(lwF2), clear_cy(lwF2, 0), scF2)
+    dlg = wait_dialog("清空全部历史")
+    check("「清空…」弹出二次确认框", dlg != 0)
+    if dlg:
+        check("确认清空可点击（是）", confirm_dialog(dlg))
+    time.sleep(0.45)
+    check("确认清空后历史为空", len(read_history()) == 0, f"entries={len(read_history())}")
+    cfg = read_config()
+    check("清空历史不影响配置（仍为默认值）", cfg.get("hotkey_vk") == 0x56 and cfg.get("history_limit") == 300)
+    check("清空后设置窗口仍打开", u.IsWindowVisible(st3) != 0)
+    shot(st3, "v06_16_settings_after_clear_confirm")
+    click_l(st3, *done_xy(lwF2, lhF2), scF2); time.sleep(0.4)
+    check("清空后「关闭」仍可收起设置", u.IsWindowVisible(st3) == 0)
 
     kill_app()
     print("\n==== RESULT ====")

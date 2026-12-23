@@ -77,8 +77,10 @@ pub struct Layout {
     pub viewport: RECT,
     pub title: RECT,
     pub desc: RECT,
-    pub cards: [RECT; 2],
+    pub cards: [RECT; 3],
     pub card_count: usize,
+    /// 危险操作分区标题（仅「存储与清理」组可见）
+    pub danger_caption: RECT,
     pub footnote: RECT,
     // 通用
     pub row_hotkey: RECT,
@@ -106,6 +108,8 @@ pub struct Layout {
     pub seg_maxmb: [RECT; 4],
     pub row_clear: RECT,
     pub clear: RECT,
+    pub row_reset: RECT,
+    pub reset: RECT,
     pub row_dir: RECT,
     pub open_dir: RECT,
     // 关于
@@ -154,7 +158,7 @@ pub fn group_content_h(group: usize) -> f32 {
         0 => 3.0 * ROW_H + 16.0,
         1 => 2.0 * ROW_H + 12.0 + 20.0 + 16.0,
         2 => 2.0 * ROW_H + 12.0 + 20.0 + 16.0,
-        3 => 3.0 * ROW_H + GAP + 2.0 * ROW_H2 + 16.0,
+        3 => 3.0 * ROW_H + GAP + ROW_H2 + 16.0 + 18.0 + 4.0 + 2.0 * ROW_H2 + 16.0,
         4 => 3.0 * ROW_H + 16.0,
         _ => 0.0,
     }
@@ -435,8 +439,9 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
         }
     };
 
-    let mut cards = [RECT::default(); 2];
+    let mut cards = [RECT::default(); 3];
     let mut card_count = 0usize;
+    let mut danger_caption = RECT::default();
     let mut footnote = RECT::default();
     let mut row_hotkey = RECT::default();
     let mut hotkey = RECT::default();
@@ -460,6 +465,8 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
     let mut seg_maxmb = [RECT::default(); 4];
     let mut row_clear = RECT::default();
     let mut clear = RECT::default();
+    let mut row_reset = RECT::default();
+    let mut reset = RECT::default();
     let mut row_dir = RECT::default();
     let mut open_dir = RECT::default();
     let mut row_ver = RECT::default();
@@ -509,37 +516,58 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
             footnote = note_rect(c1);
         }
         3 => {
+            // 卡片 1：历史上限 / 历史保留 / 容量上限
             let c1 = RECT { bottom: ct + 3 * row_h, ..card_top };
+            // 卡片 2：存储位置（常规操作）
             let c2t = ct + 3 * row_h + gap;
             let c2 = RECT {
                 left: card_l,
                 top: c2t,
                 right: card_r,
-                bottom: c2t + 2 * rh52,
+                bottom: c2t + rh52,
+            };
+            // 危险操作分区：与常规卡片拉开间距 + 独立标题 + 红底卡片，收纳清空全部历史与恢复默认设置
+            let cap_t = c2t + rh52 + ui::px(16.0, s);
+            let cap_b = cap_t + ui::px(18.0, s);
+            let c3t = cap_b + ui::px(4.0, s);
+            let c3 = RECT {
+                left: card_l,
+                top: c3t,
+                right: card_r,
+                bottom: c3t + 2 * rh52,
             };
             cards[0] = c1;
             cards[1] = c2;
-            card_count = 2;
+            cards[2] = c3;
+            card_count = 3;
+            danger_caption = RECT {
+                left: label_left,
+                top: cap_t,
+                right: card_r,
+                bottom: cap_b,
+            };
             row_limit = row(ct, 0);
             row_retention = row(ct, 1);
             row_maxmb = row(ct, 2);
             seg_limit = segs(row_limit);
             seg_retention = segs(row_retention);
             seg_maxmb = segs(row_maxmb);
+            row_dir = c2;
+            open_dir = btn_for(row_dir, rh52, 96.0, 30.0);
             row_clear = RECT {
                 left: card_l,
-                top: c2t,
+                top: c3t,
                 right: card_r,
-                bottom: c2t + rh52,
+                bottom: c3t + rh52,
             };
-            row_dir = RECT {
+            row_reset = RECT {
                 left: card_l,
-                top: c2t + rh52,
+                top: c3t + rh52,
                 right: card_r,
-                bottom: c2t + 2 * rh52,
+                bottom: c3t + 2 * rh52,
             };
             clear = btn_for(row_clear, rh52, 68.0, 28.0);
-            open_dir = btn_for(row_dir, rh52, 96.0, 30.0);
+            reset = btn_for(row_reset, rh52, 76.0, 28.0);
         }
         4 => {
             let c1 = RECT { bottom: ct + 3 * row_h, ..card_top };
@@ -569,6 +597,7 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
         desc,
         cards,
         card_count,
+        danger_caption,
         footnote,
         row_hotkey,
         hotkey,
@@ -592,6 +621,8 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
         seg_maxmb,
         row_clear,
         clear,
+        row_reset,
+        reset,
         row_dir,
         open_dir,
         row_ver,
@@ -695,8 +726,10 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
     let label_left = l.cards[0].left + ui::px(16.0, s);
     let sep_h = ui::px(1.0, s).max(1);
 
-    for c in l.cards.iter().take(l.card_count) {
-        ui::fill_round(hdc, *c, ui::px(12.0, s), th.field);
+    for (ci, c) in l.cards.iter().take(l.card_count).enumerate() {
+        // 第 3 张卡片（仅存储与清理组）是危险操作区，用低饱和红底与常规卡片区分
+        let bg = if group == 3 && ci == 2 { th.danger_bg } else { th.field };
+        ui::fill_round(hdc, *c, ui::px(12.0, s), bg);
     }
     // 行分隔线画在每一行底边内侧
     let sep_at = |y: i32, card: RECT| {
@@ -822,7 +855,16 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
         3 => {
             sep_at(l.row_retention.top, l.cards[0]);
             sep_at(l.row_maxmb.top, l.cards[0]);
-            sep_at(l.row_dir.top, l.cards[1]);
+            sep_at(l.row_reset.top, l.cards[2]);
+            // 危险操作分区标题
+            ui::draw_text(
+                hdc,
+                "危险操作",
+                l.danger_caption,
+                &app.fonts.badge,
+                th.danger_text,
+                DT_LEFT | DT_VCENTER,
+            );
             draw_label("历史上限", l.row_limit, l.seg_limit[0].left - ui::px(10.0, s), &app.fonts.body);
             let limit_selected = HISTORY_LIMITS
                 .iter()
@@ -865,6 +907,18 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
                 DT_LEFT | DT_VCENTER,
             );
             draw_button(hdc, l.clear, "清空…", th.danger_fill, WHITE, None, app);
+
+            let (t, d) = two_line(l.row_reset, s);
+            ui::draw_text(hdc, "恢复默认设置", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+            ui::draw_text(
+                hdc,
+                "重置全部设置项并立即生效，不删除历史",
+                d,
+                &app.fonts.small,
+                th.secondary,
+                DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+            );
+            draw_button(hdc, l.reset, "恢复默认", th.danger_fill, WHITE, None, app);
 
             ui::draw_text(
                 hdc,
@@ -1091,17 +1145,18 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
             DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
         );
     } else {
-        let ver = format!("轻贴 v{} · 本地离线，不联网", env!("CARGO_PKG_VERSION"));
+        // 语义统一（Issue #5）：全部设置即时生效并落盘，「关闭」只是收起窗口
+        let hint = format!("更改即时生效并保存在本机 · v{}", env!("CARGO_PKG_VERSION"));
         ui::draw_text(
             hdc,
-            &ver,
+            &hint,
             l.status,
             &app.fonts.small,
             th.secondary,
             DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
         );
     }
-    draw_button(hdc, l.done, "完成", th.selected, th.selected_text, None, app);
+    draw_button(hdc, l.done, "关闭", th.selected, th.selected_text, None, app);
 
     // 自绘滚动条：仅在内容超出视口时出现
     if let Some(sb) = scrollbar(app, w, h) {
@@ -1367,6 +1422,14 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
         let cleared = app.clear_all_with_confirm(app.settings_hwnd);
         if cleared {
             app.settings_note = Some(("已清空全部历史".into(), false));
+        }
+        invalidate(app);
+        return;
+    }
+    if hits(inflate(l.reset, ui::px(4.0, s)), x, y) {
+        let reset = app.restore_defaults_with_confirm(app.settings_hwnd);
+        if reset {
+            app.settings_note = Some(("已恢复默认设置，全部改动即时生效".into(), false));
         }
         invalidate(app);
         return;

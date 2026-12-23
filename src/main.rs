@@ -1379,6 +1379,53 @@ impl App {
         true
     }
 
+    /// 恢复默认设置（Issue #4）：二次确认后把 Config 全字段重置为默认值并即时应用。
+    /// 复位热键注册（回到默认 Alt+V）、暂停监听、上限/保留/容量与各开关；不删除数据目录、不改注册表自启动项。
+    pub fn restore_defaults_with_confirm(&mut self, owner: HWND) -> bool {
+        let text: Vec<u16> = "将把呼出快捷键、历史上限、历史保留、容量上限、敏感自动清除与各项开关恢复为默认值，并立即生效。\n\n不会清空历史记录（超出默认上限的旧条目会按规则清理），也不改动开机自启动。\n\n确定继续？"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let cap: Vec<u16> = "恢复默认设置"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let res = unsafe {
+            MessageBoxW(
+                Some(owner),
+                PCWSTR(text.as_ptr()),
+                PCWSTR(cap.as_ptr()),
+                MB_YESNO | MB_ICONWARNING,
+            )
+        };
+        if res != IDYES {
+            return false;
+        }
+        if self.settings_recording {
+            self.settings_recording = false;
+        }
+        // 暂停监听是运行时状态，默认恢复为正常监听
+        if self.paused {
+            self.paused = false;
+            unsafe {
+                self.last_clipboard_seq = GetClipboardSequenceNumber();
+            }
+        }
+        self.config = Config::default();
+        self.config.save(&self.store.data_dir);
+        // 热键回到默认 Alt+V：注销当前热键后按新配置重新注册
+        self.suspend_hotkey();
+        self.resume_hotkey();
+        // 上限 / 保留天数 / 容量上限立即生效并清理超限条目
+        self.store.configure(&self.config);
+        self.cleanup_after_prune();
+        self.refresh_list();
+        self.update_tray_tip();
+        self.invalidate();
+        settings::invalidate(self);
+        true
+    }
+
     pub fn open_settings(&mut self) {
         let visible = unsafe { IsWindowVisible(self.hwnd).as_bool() };
         if visible {
@@ -1413,7 +1460,7 @@ impl App {
                 r = mi.rcWork.right;
                 b = mi.rcWork.bottom;
             }
-            // 高度随工作区收敛，避免 125%/200% 缩放下底部「完成」落到屏幕外
+            // 高度随工作区收敛，避免 125%/200% 缩放下底部「关闭」落到屏幕外
             let scale = self.scale;
             let mut work_w = (r - l) as f32 / scale;
             let mut work_h = (b - t) as f32 / scale;

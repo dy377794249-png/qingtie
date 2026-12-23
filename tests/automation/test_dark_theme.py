@@ -8,11 +8,12 @@
     QINGTIE_EXE   指定被测 exe，默认 <仓库>/dist/qingtie.exe
     QINGTIE_OUT   截图输出目录，默认 <仓库>/tests/automation/_out
 
-产出 4 张截图，需人工核对对比度与元素错位：
-    dark_01_panel        面板整体
-    dark_02_hover        悬停行内操作按钮
-    dark_03_filter_empty 分类过滤空状态
-    dark_04_settings     设置窗口
+产出 5 张截图，需人工核对对比度与元素错位：
+    dark_01_panel            面板整体
+    dark_02_hover            悬停行内操作按钮
+    dark_03_filter_empty     分类过滤空状态
+    dark_04_settings         设置窗口
+    dark_05_settings_danger  设置窗口「存储与清理」组（危险操作分区）
 
 注意：对比度以 src/ui.rs 的 Theme 令牌 hex 核算，系统色彩滤镜会让截图偏暖，
 不要凭截图颜色判定对比度是否达标。
@@ -112,7 +113,15 @@ def main():
 
     hotkey(0xBC, ctrl=True); time.sleep(1.0)
     st = find_cls("QingTieSettings")
-    if st: shot(st, "dark_04_settings")
+    if st:
+        shot(st, "dark_04_settings")
+        # 切到「存储与清理」组，核对深色危险操作分区（danger_bg / danger_fill / danger_text）
+        sr = wt.RECT(); u.GetWindowRect(st, ctypes.byref(sr))
+        ssc = (sr.right - sr.left) / 660.0
+        sp = wt.POINT(0, 0); u.ClientToScreen(st, ctypes.byref(sp))
+        u.SetCursorPos(sp.x + int(84 * ssc), sp.y + int(196 * ssc)); time.sleep(0.15)
+        u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0); time.sleep(0.45)
+        shot(st, "dark_05_settings_danger")
     print("截图目录:", OUT)
     return 0
 
