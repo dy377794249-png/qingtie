@@ -57,7 +57,7 @@ const GAP: f32 = 10.0;
 pub const GROUP_COUNT: usize = 5;
 pub const GROUP_NAMES: [&str; GROUP_COUNT] = ["通用", "内容处理", "隐私", "存储与清理", "关于"];
 pub const GROUP_DESCS: [&str; GROUP_COUNT] = [
-    "呼出方式、开机自启与监听状态",
+    "呼出方式、快捷键预设、面板位置、分栏与监听状态",
     "复制内容时自动做的整理与标记",
     "敏感信息在面板里的显示与留存",
     "历史保留多久、占用多少空间",
@@ -89,6 +89,15 @@ pub struct Layout {
     pub toggle_auto: RECT,
     pub row_pause: RECT,
     pub toggle_pause: RECT,
+    /// 快捷键方案三预设：Alt+V / Alt+Q / Win+V
+    pub row_preset: RECT,
+    pub seg_preset: [RECT; 3],
+    /// 面板位置：居中 / 鼠标 / 左侧 / 右侧
+    pub row_pos: RECT,
+    pub seg_pos: [RECT; 4],
+    /// 列表分栏：单栏 / 双栏
+    pub row_cols: RECT,
+    pub seg_cols: [RECT; 2],
     // 内容处理
     pub row_rules: RECT,
     pub toggle_rules: RECT,
@@ -155,7 +164,7 @@ fn header_bottom(w: i32, s: f32) -> i32 {
 /// 分组内容总高（逻辑像素，含底部留白与脚注），超出视口时滚动
 pub fn group_content_h(group: usize) -> f32 {
     match group {
-        0 => 3.0 * ROW_H + 16.0,
+        0 => 6.0 * ROW_H + 16.0,
         1 => 2.0 * ROW_H + 12.0 + 20.0 + 16.0,
         2 => 2.0 * ROW_H + 12.0 + 20.0 + 16.0,
         3 => 3.0 * ROW_H + GAP + ROW_H2 + 16.0 + 18.0 + 4.0 + 2.0 * ROW_H2 + 16.0,
@@ -399,22 +408,26 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
             bottom: top + hk_h,
         }
     };
-    let segs = |row: RECT| -> [RECT; 4] {
-        let seg_w = ui::px(56.0, s);
+    let segs_n = |row: RECT, n: usize, seg_w: f32| -> Vec<RECT> {
+        let w_ = ui::px(seg_w, s);
         let seg_h = ui::px(26.0, s);
         let seg_right = card_r - ui::px(14.0, s);
         let seg_top = row.top + (row_h - seg_h) / 2;
-        let mut out = [RECT::default(); 4];
-        for (i, r) in out.iter_mut().enumerate() {
-            let right = seg_right - (3 - i as i32) * seg_w;
-            *r = RECT {
-                left: right - seg_w,
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let right = seg_right - (n as i32 - 1 - i as i32) * w_;
+            out.push(RECT {
+                left: right - w_,
                 top: seg_top,
                 right,
                 bottom: seg_top + seg_h,
-            };
+            });
         }
         out
+    };
+    let segs = |row: RECT| -> [RECT; 4] {
+        let v = segs_n(row, 4, 56.0);
+        [v[0], v[1], v[2], v[3]]
     };
     let toggle_for = |row: RECT| -> RECT {
         let tw = ui::px(44.0, s);
@@ -449,6 +462,12 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
     let mut toggle_auto = RECT::default();
     let mut row_pause = RECT::default();
     let mut toggle_pause = RECT::default();
+    let mut row_preset = RECT::default();
+    let mut seg_preset = [RECT::default(); 3];
+    let mut row_pos = RECT::default();
+    let mut seg_pos = [RECT::default(); 4];
+    let mut row_cols = RECT::default();
+    let mut seg_cols = [RECT::default(); 2];
     let mut row_rules = RECT::default();
     let mut toggle_rules = RECT::default();
     let mut row_clean = RECT::default();
@@ -485,15 +504,30 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
 
     match group {
         0 => {
-            let c1 = RECT { bottom: ct + 3 * row_h, ..card_top };
+            let c1 = RECT { bottom: ct + 6 * row_h, ..card_top };
             cards[0] = c1;
             card_count = 1;
             row_hotkey = row(ct, 0);
             row_auto = row(ct, 1);
             row_pause = row(ct, 2);
+            row_preset = row(ct, 3);
+            row_pos = row(ct, 4);
+            row_cols = row(ct, 5);
             hotkey = hotkey_for(row_hotkey);
             toggle_auto = toggle_for(row_auto);
             toggle_pause = toggle_for(row_pause);
+            let pv = segs_n(row_preset, 3, 60.0);
+            for (i, r) in seg_preset.iter_mut().enumerate() {
+                *r = pv[i];
+            }
+            let pv = segs_n(row_pos, 4, 52.0);
+            for (i, r) in seg_pos.iter_mut().enumerate() {
+                *r = pv[i];
+            }
+            let pv = segs_n(row_cols, 2, 64.0);
+            for (i, r) in seg_cols.iter_mut().enumerate() {
+                *r = pv[i];
+            }
         }
         1 => {
             let c1 = RECT { bottom: ct + 2 * row_h, ..card_top };
@@ -605,6 +639,12 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
         toggle_auto,
         row_pause,
         toggle_pause,
+        row_preset,
+        seg_preset,
+        row_pos,
+        seg_pos,
+        row_cols,
+        seg_cols,
         row_rules,
         toggle_rules,
         row_clean,
@@ -675,16 +715,19 @@ unsafe fn draw_toggle(hdc: HDC, r: RECT, on: bool, theme: &Theme, s: f32) {
 unsafe fn draw_segment(
     app: &App,
     hdc: HDC,
-    segs: &[RECT; 4],
-    labels: [&str; 4],
+    segs: &[RECT],
+    labels: &[&str],
     selected: usize,
     s: f32,
 ) {
+    if segs.is_empty() {
+        return;
+    }
     let th = &app.theme;
     let track = RECT {
         left: segs[0].left,
         top: segs[0].top,
-        right: segs[3].right,
+        right: segs[segs.len() - 1].right,
         bottom: segs[0].bottom,
     };
     ui::fill_round(hdc, track, ui::px(8.0, s), th.segment_track);
@@ -698,7 +741,9 @@ unsafe fn draw_segment(
             };
             ui::fill_round(hdc, inner, ui::px(6.0, s), th.segment_selected);
         }
-        ui::draw_text(hdc, labels[i], *seg, &app.fonts.badge, th.text, DT_CENTER | DT_VCENTER);
+        if let Some(label) = labels.get(i) {
+            ui::draw_text(hdc, label, *seg, &app.fonts.badge, th.text, DT_CENTER | DT_VCENTER);
+        }
     }
 }
 
@@ -765,6 +810,9 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
         0 => {
             sep_at(l.row_auto.top, l.cards[0]);
             sep_at(l.row_pause.top, l.cards[0]);
+            sep_at(l.row_preset.top, l.cards[0]);
+            sep_at(l.row_pos.top, l.cards[0]);
+            sep_at(l.row_cols.top, l.cards[0]);
             draw_label("呼出快捷键", l.row_hotkey, l.hotkey.left - ui::px(12.0, s), &app.fonts.body);
             ui::fill_round(hdc, l.hotkey, ui::px(8.0, s), th.bg);
             if app.settings_recording {
@@ -790,6 +838,34 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
             ui::draw_text(hdc, "暂停监听", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
             ui::draw_text(hdc, "开启后不再记录新的复制内容", d, &app.fonts.small, th.secondary, DT_LEFT | DT_VCENTER);
             draw_toggle(hdc, l.toggle_pause, app.paused, th, s);
+            // 快捷键方案：三个预设（当前为自定义时均不选中）
+            draw_label("快捷键方案", l.row_preset, l.seg_preset[0].left - ui::px(10.0, s), &app.fonts.body);
+            let preset_sel = if app.settings_recording {
+                999
+            } else {
+                app.hotkey_preset_index().unwrap_or(999)
+            };
+            draw_segment(app, hdc, &l.seg_preset, &["Alt+V", "Alt+Q", "Win+V"], preset_sel, s);
+            // 面板位置
+            draw_label("面板位置", l.row_pos, l.seg_pos[0].left - ui::px(10.0, s), &app.fonts.body);
+            draw_segment(
+                app,
+                hdc,
+                &l.seg_pos,
+                &["居中", "鼠标", "左侧", "右侧"],
+                app.config.panel_pos as usize,
+                s,
+            );
+            // 列表分栏
+            draw_label("列表分栏", l.row_cols, l.seg_cols[0].left - ui::px(10.0, s), &app.fonts.body);
+            draw_segment(
+                app,
+                hdc,
+                &l.seg_cols,
+                &["单栏", "双栏"],
+                if app.config.panel_cols == 2 { 1 } else { 0 },
+                s,
+            );
         }
         1 => {
             sep_at(l.row_clean.top, l.cards[0]);
@@ -842,7 +918,7 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
                 .iter()
                 .position(|&n| n == app.config.burn_secs)
                 .unwrap_or(0);
-            draw_segment(app, hdc, &l.seg_burn, ["关闭", "30秒", "1分", "5分"], burn_selected, s);
+            draw_segment(app, hdc, &l.seg_burn, &["关闭", "30秒", "1分", "5分"], burn_selected, s);
             ui::draw_text(
                 hdc,
                 GROUP_2_FOOTNOTE,
@@ -874,7 +950,7 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
                 app,
                 hdc,
                 &l.seg_limit,
-                [
+                &[
                     &HISTORY_LIMITS[0].to_string(),
                     &HISTORY_LIMITS[1].to_string(),
                     &HISTORY_LIMITS[2].to_string(),
@@ -888,13 +964,13 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
                 .iter()
                 .position(|&n| n == app.config.retention_days)
                 .unwrap_or(3);
-            draw_segment(app, hdc, &l.seg_retention, ["7天", "30天", "90天", "永久"], ret_selected, s);
+            draw_segment(app, hdc, &l.seg_retention, &["7天", "30天", "90天", "永久"], ret_selected, s);
             draw_label("容量上限", l.row_maxmb, l.seg_maxmb[0].left - ui::px(10.0, s), &app.fonts.body);
             let mb_selected = MAX_MB_OPTIONS
                 .iter()
                 .position(|&n| n == app.config.max_mb)
                 .unwrap_or(3);
-            draw_segment(app, hdc, &l.seg_maxmb, ["50M", "100M", "200M", "不限"], mb_selected, s);
+            draw_segment(app, hdc, &l.seg_maxmb, &["50M", "100M", "200M", "不限"], mb_selected, s);
 
             let (t, d) = two_line(l.row_clear, s);
             ui::draw_text(hdc, "清空全部历史", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
@@ -1288,7 +1364,7 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
             app.suspend_hotkey();
             app.settings_recording = true;
             app.settings_note = Some((
-                "请按下 Alt / Ctrl / Shift 组合键，按 Esc 取消".into(),
+                "请按下 Alt / Ctrl / Shift / Win 组合键，按 Esc 取消".into(),
                 false,
             ));
         }
@@ -1299,6 +1375,52 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
         app.settings_recording = false;
         app.resume_hotkey();
         app.settings_note = None;
+    }
+    // 快捷键方案三预设
+    for (i, seg) in l.seg_preset.iter().enumerate() {
+        if hits(*seg, x, y) {
+            let (m, v, label) = crate::HOTKEY_PRESETS[i];
+            match app.apply_hotkey(m, v) {
+                Ok(()) => {
+                    let msg = if crate::is_win_v_preset(m, v) {
+                        "呼出快捷键已切换为 Win+V（轻贴运行期间接管系统剪贴板历史）".into()
+                    } else {
+                        format!("呼出快捷键已切换为 {label}")
+                    };
+                    app.settings_note = Some((msg, false));
+                }
+                Err(e) => app.settings_note = Some((e, true)),
+            }
+            invalidate(app);
+            return;
+        }
+    }
+    // 面板呼出位置
+    for (i, seg) in l.seg_pos.iter().enumerate() {
+        if hits(*seg, x, y) {
+            app.set_panel_pos(i as u32);
+            let label = ["屏幕居中", "鼠标指针位置", "屏幕左侧", "屏幕右侧"][i];
+            app.settings_note = Some((format!("面板呼出位置已改为{label}"), false));
+            invalidate(app);
+            return;
+        }
+    }
+    // 列表分栏
+    for (i, seg) in l.seg_cols.iter().enumerate() {
+        if hits(*seg, x, y) {
+            let cols = (i + 1) as u32;
+            app.set_panel_cols(cols);
+            app.settings_note = Some((
+                if cols == 2 {
+                    "列表已切换为双栏显示".into()
+                } else {
+                    "列表已切换为单栏显示".into()
+                },
+                false,
+            ));
+            invalidate(app);
+            return;
+        }
     }
     if hits(l.row_auto, x, y) || hits(inflate(l.toggle_auto, ui::px(6.0, s)), x, y) {
         let on = !app.autostart_enabled();

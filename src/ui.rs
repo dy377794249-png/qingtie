@@ -190,8 +190,12 @@ pub fn px(v: f32, scale: f32) -> i32 {
 pub const PANEL_W: f32 = 560.0;
 /// 面板可拖拽缩放的约束（逻辑像素）
 pub const PANEL_MIN_W: f32 = 460.0;
+/// 双栏视图的最小宽度（逻辑像素）
+pub const PANEL_MIN_W_COL2: f32 = 760.0;
 pub const PANEL_MAX_W: f32 = 1100.0;
 pub const PANEL_MIN_H: f32 = 220.0;
+/// 双栏卡片之间的水平间距（逻辑像素）
+const COL_GAP: f32 = 8.0;
 const PAD: f32 = 12.0;
 const SEARCH_TOP: f32 = 12.0;
 const SEARCH_H: f32 = 40.0;
@@ -219,12 +223,13 @@ pub const ACTION_COUNT: usize = 4;
 
 pub const FILTERS: [&str; 6] = ["全部", "文本", "图片", "文件", "置顶", "队列"];
 
-/// 自动高度（未记忆 panel_h 时）：空状态固定高，否则按条数算、最多 DEFAULT_ROWS 行
-pub fn panel_height(count: usize, scale: f32) -> i32 {
+/// 自动高度（未记忆 panel_h 时）：空状态固定高，否则按条数算（双栏按每行 2 条）、最多 DEFAULT_ROWS 行
+pub fn panel_height(count: usize, cols: usize, scale: f32) -> i32 {
     if count == 0 {
         px(LIST_TOP + EMPTY_H + FOOTER_H, scale)
     } else {
-        let rows = count.min(DEFAULT_ROWS) as f32;
+        let cols = cols.max(1);
+        let rows = ((count + cols - 1) / cols).min(DEFAULT_ROWS) as f32;
         px(LIST_TOP + rows * ROW_H + FOOTER_H, scale)
     }
 }
@@ -266,30 +271,70 @@ pub fn clear_center(client_w: i32, scale: f32) -> (i32, i32) {
     )
 }
 
-pub fn row_rect(row: usize, client_w: i32, scale: f32) -> RECT {
-    let top = px(LIST_TOP + row as f32 * ROW_H + (ROW_H - CARD_H) / 2.0, scale);
+/// 当前列表分栏数（1 单栏 / 2 双栏）
+pub fn grid_cols(app: &App) -> usize {
+    if app.config.panel_cols == 2 {
+        2
+    } else {
+        1
+    }
+}
+
+
+/// 网格内单个卡片的矩形：第 j 视觉行、第 col 列（行优先，左列序号小）
+pub fn cell_rect(j: usize, col: usize, cols: usize, client_w: i32, scale: f32) -> RECT {
+    let cols = cols.max(1);
+    let inner_l = px(8.0, scale);
+    let inner_r = client_w - px(8.0, scale);
+    let gap = px(COL_GAP, scale);
+    let col_w = ((inner_r - inner_l - gap * (cols as i32 - 1)) / cols as i32).max(1);
+    let left = inner_l + col as i32 * (col_w + gap);
+    let top = px(LIST_TOP + j as f32 * ROW_H + (ROW_H - CARD_H) / 2.0, scale);
     RECT {
-        left: px(8.0, scale),
+        left,
         top,
-        right: client_w - px(8.0, scale),
+        right: left + col_w,
         bottom: top + px(CARD_H, scale),
     }
 }
 
-pub fn row_index_at(app: &App, x: i32, y: i32) -> Option<usize> {
+
+/// 命中列表中的格子，返回 (过滤后下标, 视觉行, 列)
+fn cell_at(app: &App, x: i32, y: i32) -> Option<(usize, usize, usize)> {
     let sc = app.scale;
     let top = px(LIST_TOP, sc);
-    let bottom = top + app.rows_visible as i32 * px(ROW_H, sc);
-    if y < top || y >= bottom || x < px(8.0, sc) || x > app.panel_w() - px(8.0, sc) {
+    let row_h = px(ROW_H, sc).max(1);
+    if y < top {
         return None;
     }
-    let row = ((y - top) as f32 / (ROW_H * sc)) as usize;
-    let idx = app.scroll + row;
-    if idx < app.filtered.len() {
-        Some(idx)
+    let j = ((y - top) / row_h) as usize;
+    if j >= app.rows_visible {
+        return None;
+    }
+    if y >= px(LIST_TOP, sc) + app.rows_visible as i32 * row_h {
+        return None;
+    }
+    let cols = grid_cols(app);
+    let w = app.panel_w();
+    let mut col_found = None;
+    for c in 0..cols {
+        let r = cell_rect(j, c, cols, w, sc);
+        if x >= r.left && x < r.right {
+            col_found = Some(c);
+            break;
+        }
+    }
+    let col = col_found?;
+    let fi = app.scroll + j * cols + col;
+    if fi < app.filtered.len() {
+        Some((fi, j, col))
     } else {
         None
     }
+}
+
+pub fn row_index_at(app: &App, x: i32, y: i32) -> Option<usize> {
+    cell_at(app, x, y).map(|(fi, _, _)| fi)
 }
 
 pub fn hit_clear(app: &App, x: i32, y: i32) -> bool {
@@ -347,9 +392,9 @@ pub fn hit_filter(app: &App, x: i32, y: i32) -> Option<usize> {
     Some(i.min(n - 1))
 }
 
-/// 行右端第 a 个操作按钮的区域
-pub fn action_rect(row: usize, client_w: i32, scale: f32, a: usize) -> RECT {
-    let rr = row_rect(row, client_w, scale);
+/// 第 j 视觉行、第 col 列卡片右端第 a 个操作按钮的区域
+pub fn action_rect_cell(j: usize, col: usize, cols: usize, client_w: i32, scale: f32, a: usize) -> RECT {
+    let rr = cell_rect(j, col, cols, client_w, scale);
     let d = px(ACTION_BTN, scale);
     let gap = px(ACTION_GAP, scale);
     let area_right = rr.right - px(12.0, scale);
@@ -363,22 +408,24 @@ pub fn action_rect(row: usize, client_w: i32, scale: f32, a: usize) -> RECT {
     }
 }
 
+
 /// 命中行内操作按钮，返回 (过滤后位置, 按钮序号)
 pub fn row_action_at(app: &App, x: i32, y: i32) -> Option<(usize, usize)> {
-    let row = row_index_at(app, x, y)?;
-    let j = row.saturating_sub(app.scroll);
+    let (fi, j, col) = cell_at(app, x, y)?;
+    let cols = grid_cols(app);
+    let w = app.panel_w();
     for a in 0..ACTION_COUNT {
-        let r = action_rect(j, app.panel_w(), app.scale, a);
+        let r = action_rect_cell(j, col, cols, w, app.scale, a);
         if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
-            return Some((row, a));
+            return Some((fi, a));
         }
     }
     None
 }
 
 /// 内容区右边界（预留操作区）
-pub fn content_right(row: usize, client_w: i32, scale: f32) -> i32 {
-    let rr = row_rect(row, client_w, scale);
+pub fn content_right(j: usize, col: usize, cols: usize, client_w: i32, scale: f32) -> i32 {
+    let rr = cell_rect(j, col, cols, client_w, scale);
     rr.right - px(12.0 + ACTION_AREA_W, scale)
 }
 
@@ -416,6 +463,24 @@ pub fn ext_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
 
 pub fn hit_ext(app: &App, x: i32, y: i32, client_h: i32) -> bool {
     let r = ext_btn_rect(app.panel_w(), client_h, app.scale);
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+/// footer 分栏切换按钮（位于扩展按钮左侧，间隔 6）
+pub fn cols_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
+    let eb = ext_btn_rect(client_w, client_h, scale);
+    let w = px(64.0, scale);
+    let gap = px(6.0, scale);
+    RECT {
+        left: eb.left - gap - w,
+        top: eb.top,
+        right: eb.left - gap,
+        bottom: eb.bottom,
+    }
+}
+
+pub fn hit_cols(app: &App, x: i32, y: i32, client_h: i32) -> bool {
+    let r = cols_btn_rect(app.panel_w(), client_h, app.scale);
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
@@ -953,14 +1018,16 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         );
     } else {
         let rows = app.rows_visible;
+        let cols = grid_cols(app);
         for j in 0..rows {
-            let fi = app.scroll + j;
+            for col in 0..cols {
+            let fi = app.scroll + j * cols + col;
             if fi >= app.filtered.len() {
-                break;
+                continue;
             }
             let entry_idx = app.filtered[fi];
             let entry = &app.store.entries[entry_idx];
-            let rect = row_rect(j, w, sc);
+            let rect = cell_rect(j, col, cols, w, sc);
             let selected = fi == app.selected;
             let hovered = app.hover == Some(fi);
             if selected {
@@ -1004,7 +1071,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             }
 
             let content_x = rect.left + px(58.0, sc);
-            let content_r = content_right(j, w, sc);
+            let content_r = content_right(j, col, cols, w, sc);
 
             let title = if entry.is_image() {
                 format!("图片  {} × {}", entry.width, entry.height)
@@ -1117,7 +1184,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             // 行右端：悬停显示操作按钮，否则显示序号键帽
             if hovered {
                 for a in 0..ACTION_COUNT {
-                    let ar = action_rect(j, w, sc, a);
+                    let ar = action_rect_cell(j, col, cols, w, sc, a);
                     let hot = app.hover_action == Some((fi, a));
                     let (bg, fg) = if a == 3 && hot {
                         (theme.danger_fill, rgb(255, 255, 255))
@@ -1157,11 +1224,13 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                     DT_CENTER | DT_VCENTER,
                 );
             }
+            }
         }
 
         // 滚动条
         let total = app.filtered.len();
-        if total > app.rows_visible {
+        let capacity = rows * cols;
+        if total > capacity {
             let track = RECT {
                 left: w - px(5.0, sc),
                 top: px(LIST_TOP + 4.0, sc),
@@ -1169,8 +1238,8 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 bottom: px(LIST_TOP, sc) + app.rows_visible as i32 * px(ROW_H, sc) - px(4.0, sc),
             };
             let track_h = (track.bottom - track.top).max(1);
-            let thumb_h = (track_h as f32 * app.rows_visible as f32 / total as f32).max(px(20.0, sc) as f32) as i32;
-            let max_scroll = total.saturating_sub(app.rows_visible) as f32;
+            let thumb_h = (track_h as f32 * capacity as f32 / total as f32).max(px(20.0, sc) as f32) as i32;
+            let max_scroll = total.saturating_sub(capacity) as f32;
             let progress = if max_scroll > 0.0 {
                 app.scroll as f32 / max_scroll
             } else {
@@ -1220,7 +1289,8 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
 
         let sb = settings_btn_rect(w, h, sc);
         let eb = ext_btn_rect(w, h, sc);
-        let esc_right = eb.left - px(10.0, sc);
+        let cb = cols_btn_rect(w, h, sc);
+        let esc_right = cb.left - px(10.0, sc);
         let esc_left = esc_right - px(56.0, sc);
 
         draw_text(
@@ -1248,6 +1318,26 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             &app.fonts.small,
             theme.secondary,
             DT_LEFT | DT_VCENTER,
+        );
+
+        // 分栏切换按钮（文字按钮，标明点击后的去向）
+        let cols_hot = app.hover_action == Some((usize::MAX, 2));
+        let (cbg, cfg, cborder) = if cols_hot {
+            (theme.badge_bg, theme.text, None)
+        } else {
+            (theme.bg, theme.secondary, Some(theme.separator))
+        };
+        fill_round(hdc, cb, px(7.0, sc), cbg);
+        if let Some(b) = cborder {
+            stroke_round(hdc, cb, px(7.0, sc), b, 1);
+        }
+        draw_text(
+            hdc,
+            if app.config.panel_cols == 2 { "单栏" } else { "双栏" },
+            cb,
+            &app.fonts.badge,
+            cfg,
+            DT_CENTER | DT_VCENTER,
         );
 
         // 扩展视图切换按钮（文字按钮，标明点击后的去向）

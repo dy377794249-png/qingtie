@@ -10,6 +10,9 @@
 | `tests/automation/test_settings_v06.py` | 设置窗口验收（Issue #2 可滚动/缩放/尺寸记忆 + Issue #3 五组导航/断点切换/键盘切组 + Issue #4 危险操作分区与恢复默认 + Issue #5 语义统一「关闭」）：默认尺寸、侧栏与顶部标签命中、Tab/Shift+Tab/←/→ 切组、拖拽缩放与尺寸记忆、最小尺寸、滚轮/键盘/滚动条滚动、小工作区收敛、恢复默认二次确认（取消无副作用 / 确认后全字段回出厂值并即时生效）、清空确认路径 | 68 项，退出码非 0 即失败 |
 | `tests/automation/test_panel_v06.py` | 面板缩放与扩展视图验收（Issue #6）：拖拽右/下边缘、尺寸写入 `config.json` 并重启记忆、高度推导可见行数与滚轮/键盘滚动、缩放后悬停命中、扩展/标准视图切换、最小/最大约束（含 `QINGTIE_FORCE_WORK_AREA` 模拟小屏与大工作区 20 行）、恢复默认清空尺寸记忆 | 14 项，退出码非 0 即失败 |
 | `tests/automation/test_preview_v06.py` | 预览窗口验收（Issue #7）：短文本/长文本/400×500 图片/文件列表四类高度收敛、编辑后「仅复制」与「复制并粘贴」路径、Esc 不写回、提示文案与按钮名静态核对 | 9 项，退出码非 0 即失败 |
+| `tests/automation/test_hotkey_v08.py` | 快捷键预设与 Win+V 接管验收（Issue #18）：三预设点击写盘、旧热键失效/新热键呼出、Win+V 注入接管且面板保持前台、自定义录制 Alt+K、恢复默认 | 14 项，退出码非 0 即失败 |
+| `tests/automation/test_columns_v08.py` | 面板单栏/双栏验收（Issue #19）：切双栏 920×556 与 14 条可见、右列点击与悬停操作命中、↓/→/PageDown/滚轮、切回单栏、最小宽 760、双栏扩展 920×828、设置页切换、恢复默认 | 16 项，退出码非 0 即失败 |
+| `tests/automation/test_position_v08.py` | 面板呼出位置验收（Issue #20）：居中/鼠标（含右边缘钳制）/左侧/右侧坐标断言、设置页写入、Esc 生效、重启持久化、恢复默认居中 | 13 项，退出码非 0 即失败 |
 | `tests/automation/test_dark_theme.py` | 深色主题截图（`QINGTIE_FORCE_DARK`，不改系统设置） | 无断言，人工核对 5 张截图（含设置危险操作区） |
 
 依赖：Python 3.12+（3.12.10 与 3.13 均实测）、Pillow（`pip install pillow`）。
@@ -22,8 +25,13 @@ python tests/automation/test_panel_v05.py
 python tests/automation/test_settings_v06.py
 python tests/automation/test_panel_v06.py
 python tests/automation/test_preview_v06.py
+python tests/automation/test_hotkey_v08.py
+python tests/automation/test_columns_v08.py
+python tests/automation/test_position_v08.py
 python tests/automation/test_dark_theme.py
 ```
+
+当前全量断言 148 项：主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13（2026-12-23，本机 2880×1800@200%，7 个脚本均通过）。建议每个脚本之间先 `taskkill /IM qingtie.exe /F` 并等待 ≥1 秒再启动下一轮，避免上一进程刚退出时的焦点/剪贴板竞态造成偶发失败。
 
 `test_panel_v06.py` 会在真实屏幕内：启动 25 条样本，拖面板右边缘缩窄到 480、拖下边缘缩到 3 行高，校验 `data/config.json` 写入 `panel_w/panel_h`，重启验证记忆；3 行高下滚轮 2 格后首行与选中项一致；480 宽下悬停第 2 行点「删除」命中正确；点「扩展」进入 920 宽视图并核对可见行数（本机 1440×852 逻辑工作区下为 11 行）、再点回标准；拖到最小约束 460×220、`QINGTIE_FORCE_WORK_AREA=800x600` 下最大约束 784×576；「恢复默认设置」清空面板记忆回到 560×556；`QINGTIE_FORCE_WORK_AREA=1600x1700` 下扩展达到 920×1336（20 行）并用 Home+PageDown+Enter 贴出第 21 条。`test_preview_v06.py` 用 `QINGTIE_EXE` 指向副本运行，清空 `data/` 后依次造短文本、80 行长文本、400×500 图片、2 个文件共 4 条，逐条打开预览量窗口逻辑尺寸，再分别验证「仅复制」写回不粘贴、「复制并粘贴」三处一致、Esc 不写回，并静态核对 `src/preview.rs` 文案。
 
@@ -169,6 +177,64 @@ F. 危险操作分区与恢复默认（Issue #4）+ 语义统一（Issue #5）
 
 人工核对截图：`preview-v06-short.png`（740×240 短文本）、`preview-v06-long.png`（740×560 长文本滚动编辑）、`preview-v06-image.png`（400×500 图片，740×368）、`preview-v06-files.png`（2 项文件列表，740×240）；四张图中底栏均为「复制并粘贴 / 仅复制 / 关闭」，提示文案与按钮名逐字一致。
 
+## 二之五、快捷键预设与 Win+V 验收的 14 项（test_hotkey_v08.py）
+
+1. 设置窗口正常打开
+2. 默认快捷键为 Alt+V（mods=1, vk=0x56），预设/位置/分栏为默认值
+3. 点击「Alt+Q」预设后写入 config（mods=1, vk=0x51）
+4. 旧热键 Alt+V 已失效（面板不出现）
+5. Alt+Q 可呼出面板
+6. Alt+Q 呼出后可进入设置（经 `Ctrl+,`）
+7. 点击「Win+V」预设后写入 config（mods=8, vk=0x56）
+8. Win+V 接管：注入 Win+V 呼出轻贴面板
+9. Win+V 接管：触发后轻贴仍在前台（开始菜单/系统剪贴板未弹出）
+10. Win+V 呼出后可进入设置
+11. 自定义录制 Alt+K 生效（mods=1, vk=0x4B）
+12. 自定义 Alt+K 可呼出、Win+V 旧热键不再触发
+13. 恢复默认后热键回到 Alt+V，新字段回默认
+14. 恢复默认后 Alt+K 失效、Alt+V 立即生效
+
+人工核对截图：`docs/screenshots/v08_hotkey_01_settings_default.png`、`02_altq_selected.png`、`03_winv_selected.png`、`04_winv_panel.png`、`05_after_reset.png`——通用组三段方案 Alt+V/Alt+Q/Win+V 对齐、选中态与配置一致，Win+V 呼出面板正常。
+
+## 二之六、面板单栏 / 双栏验收的 16 项（test_columns_v08.py）
+
+1. 初始单栏：560 宽、7 行高（560×556）
+2. 点击「双栏」：面板 920×556，`config.panel_cols=2` 且尺寸记忆清零
+3. 双栏右列第 14 条点击命中正确（行优先：左列序号小、右列序号大）
+4. 双栏右列悬停操作区「仅复制」命中正确（写剪贴板为目标条）
+5. 「仅复制」不覆盖目标编辑区
+6. 双栏下 `↓` 在当前列下移一行（0→2），Enter 贴出对应条目
+7. 双栏下 `→` 切到同视觉行右列，Enter 贴出第 2 条
+8. 双栏 PageDown 按容量 14 翻页并贴出第 15 条
+9. 双栏滚轮 1 格滚动 4 条，首行左列点击贴出第 5 条
+10. 点击「单栏」切回 560×556 且 `config.panel_cols=1`
+11. 双栏拖拽缩窄钳制到最小宽度 760 并写入 `config.panel_w`
+12. 双栏扩展视图：920×828（11 行 × 2 列可见）
+13. 从双栏扩展面板打开设置窗口
+14. 设置页切换「单栏」写入 `panel_cols=1`
+15. 恢复默认清空 `panel_cols` / `panel_ext` / 尺寸记忆
+16. 恢复默认后重新呼出为单栏 560×556
+
+人工核对截图：`docs/screenshots/v08_cols_01_single.png`、`02_double_920x556.png`、`03_hover_right_col.png`、`04_min_760.png`、`05_extended_920x828.png`、`06_settings_single_selected.png`——双栏两列卡片等宽、间隙 8、序号 1/2 同行排列、右列悬停四按钮不越列；760 最小宽下右列文字与按钮不重叠；footer「单栏 / 扩展 / 设置」不重叠。
+
+## 二之七、面板呼出位置验收的 13 项（test_position_v08.py）
+
+1. 默认配置 `panel_pos=0`（屏幕居中）
+2. 居中模式：水平居中 + 垂直约 18% 工作区高度（本机逻辑 440,153）
+3. 从居中面板打开设置窗口
+4. 设置页点击「鼠标」写入 `panel_pos=1`
+5. 鼠标模式：面板出现在指针右下方 12 逻辑像素处（300,160 → 312,172）
+6. 鼠标模式：指针靠近右边缘时钳制到工作区内（→ 880,172）
+7. 设置页点击「左侧」写入 `panel_pos=2`
+8. 左侧模式：贴工作区左边缘 16 逻辑像素、垂直居中（16,208）
+9. 设置页点击「右侧」写入 `panel_pos=3`
+10. 右侧模式：贴工作区右边缘 16 逻辑像素、垂直居中（864,208）
+11. 重启后仍按已保存的右侧位置呼出
+12. 恢复默认设置将 `panel_pos` 复位为 0
+13. 恢复默认后重新呼出回到屏幕居中位置
+
+人工核对截图：`docs/screenshots/v08_pos_00_center.png`、`01_mouse.png`、`02_mouse_clamped.png`、`03_left.png`、`04_right.png`、`05_settings_row.png`——四模式窗口均完整在工作区内、边缘留白一致；设置页「面板位置」四段居中/鼠标/左侧/右侧选中态正确。
+
 ## 三、造数据的方式
 
 脚本直接写系统剪贴板，轻贴通过 `WM_CLIPBOARDUPDATE` 自然捕获，不走任何内部接口：
@@ -195,7 +261,7 @@ x64 下 `INPUT` 必须 40 字节，union pad 用 32 字节。写成 24 字节时
 
 ### 4.4 布局常量同步
 
-脚本顶部常量区必须与 `src/ui.rs`、`src/settings.rs`、`src/preview.rs` 一致：`PANEL_W=560`、`LIST_TOP=96`、`ROW_H=60`、`CARD_H=56`、`FILTER_TOP=60`、`FILTER_H=28`、`FOOTER_H=40`、`EMPTY_H=126`、`ACTION_BTN=24`、`ACTION_GAP=2`、`ACTION_COUNT=4`；面板缩放（#6）还需同步 `PANEL_MIN_W=460`、`PANEL_MAX_W=1100`、`PANEL_MIN_H=220`、`DEFAULT_ROWS=7`、`MAX_ROWS=30`、`EXT_W=920`、`EXT_ROWS=20`，扩展按钮中心 `(w-114*sc, h-20*sc)`、设置按钮中心 `(w-44*sc, h-20*sc)`，拖拽边缘带 6 逻辑像素；预览窗口（#7）需同步 `WIN_W=740`、`WIN_H=560`、`MIN_H=240`、`CHROME_H=118`、`LINE_H=22`、`TEXT_PAD_H=16`、`UNITS_PER_LINE=92`、`BTN_W_PASTE=96`、`BTN_W_COPY=66`、`BTN_W_CLOSE=66`，底栏按钮统一 `bottom = h-14*sc`、高 `32*sc`、间距 `10*sc`，从右向左「关闭」→「仅复制」→「复制并粘贴」；设置窗口验收还要同步 `WIN_W=660`、`WIN_H=540`、`MIN_W=420`、`MIN_H=360`、`SIDEBAR_W=168`、`BREAKPOINT=600`、`HEADER_WIDE=78`、`HEADER_NARROW=144`、`FOOTER_H=62`、`ROW_H=44`、`RH52=52`、`GAP=10` 以及 `GROUP_H=[148,136,136,352,148]`；`CARD3_TOP=232`（危险操作卡片相对内容起点顶部），组 3 几何：卡片 1 `0..132`、卡片 2（存储位置）`142..194`、危险标题 `210..228`、危险卡片 `232..336`（清空行中心 `232+26`，恢复默认行中心 `232+52+26`），按钮中心 x：清空 `card_r-48`、恢复默认 `card_r-52`、打开文件夹 `card_r-62`（宽 96 高 30），热键行中心 `card_r-14-70`。导航/控件坐标由 `nav_center(w,i)`、`seg_x(w,i)`、`toggle_xy`、`hotkey_xy`、`row_cy(w,scroll,i)`、`clear_cy(w,scroll)`、`reset_cy(w,scroll)`、`reset_x(w)` 按宽高推导，不要写死某一尺寸的像素。改布局后不同步，点击会落在错误位置，失败信息会误导成"功能坏了"。
+脚本顶部常量区必须与 `src/ui.rs`、`src/settings.rs`、`src/preview.rs` 一致：`PANEL_W=560`、`LIST_TOP=96`、`ROW_H=60`、`CARD_H=56`、`FILTER_TOP=60`、`FILTER_H=28`、`FOOTER_H=40`、`EMPTY_H=126`、`ACTION_BTN=24`、`ACTION_GAP=2`、`ACTION_COUNT=4`；面板缩放（#6）还需同步 `PANEL_MIN_W=460`、`PANEL_MAX_W=1100`、`PANEL_MIN_H=220`、`DEFAULT_ROWS=7`、`MAX_ROWS=30`、`EXT_W=920`、`EXT_ROWS=20`，footer 按钮中心 `(w-114*sc, h-20*sc)`（扩展）、`(w-44*sc, h-20*sc)`（设置），拖拽边缘带 6 逻辑像素；v0.8.0 新增 `PANEL_MIN_W_COL2=760`、`COL_GAP=8`，双栏列宽 `(w-16*sc-8*sc)/2`、左列内边距 8 逻辑像素，分栏按钮在扩展按钮左侧（宽 64、间隙 6，中心 `(w-184*sc, h-20*sc)`，显示文字随当前栏数切换「单栏 / 双栏」），双栏行优先 `fi = scroll + j*2 + col`、行内操作区相对本列右边计算；预览窗口（#7）需同步 `WIN_W=740`、`WIN_H=560`、`MIN_H=240`、`CHROME_H=118`、`LINE_H=22`、`TEXT_PAD_H=16`、`UNITS_PER_LINE=92`、`BTN_W_PASTE=96`、`BTN_W_COPY=66`、`BTN_W_CLOSE=66`，底栏按钮统一 `bottom = h-14*sc`、高 `32*sc`、间距 `10*sc`，从右向左「关闭」→「仅复制」→「复制并粘贴」；设置窗口验收还要同步 `WIN_W=660`、`WIN_H=540`、`MIN_W=420`、`MIN_H=360`、`SIDEBAR_W=168`、`BREAKPOINT=600`、`HEADER_WIDE=78`、`HEADER_NARROW=144`、`FOOTER_H=62`、`ROW_H=44`、`RH52=52`、`GAP=10` 以及 `GROUP_H=[280,136,136,352,148]`（v0.8.0 通用组新增 3 行后 6×44+16=280）；通用组新控件坐标（逻辑）：快捷键框中心 `(552,100)`、快捷键方案行 `y=232` x `472/532/592`（每段宽 60）、面板位置行 `y=276` x `440/492/544/596`（每段宽 52）、列表分栏行 `y=320` x `526/590`（每段宽 64）；`CARD3_TOP=232`（危险操作卡片相对内容起点顶部），组 3 几何：卡片 1 `0..132`、卡片 2（存储位置）`142..194`、危险标题 `210..228`、危险卡片 `232..336`（清空行中心 `232+26`，恢复默认行中心 `232+52+26`），按钮中心 x：清空 `card_r-48`、恢复默认 `card_r-52`、打开文件夹 `card_r-62`（宽 96 高 30），热键行中心 `card_r-14-70`。导航/控件坐标由 `nav_center(w,i)`、`seg_x(w,i)`、`toggle_xy`、`hotkey_xy`、`row_cy(w,scroll,i)`、`clear_cy(w,scroll)`、`reset_cy(w,scroll)`、`reset_x(w)` 按宽高推导，不要写死某一尺寸的像素。改布局后不同步，点击会落在错误位置，失败信息会误导成"功能坏了"。
 
 行数推导（#6 起可变）：`test_panel_v06.py` 的 `rows_from_h` 按物理像素 `floor((avail_h + 2) / row_h)` 计算、与 Rust `ui::rows_for_height`（`(avail + 2) / px(ROW_H)`）一致，不再用逻辑像素 `round` 反推；`test_panel_v05.py` 清空 `data/config.json` 以保证默认尺寸下固定行数断言从 560×7 行开始。
 
@@ -213,7 +279,11 @@ x64 下 `INPUT` 必须 40 字节，union pad 用 32 字节。写成 24 字节时
 
 ### 4.7 时序
 
-剪贴板写入后需 350–500ms 让轻贴完成捕获与落盘；热键后 600–700ms 等窗口显示；粘贴后 900ms 等目标窗口处理。压缩这些等待会出现偶发失败。
+剪贴板写入后需 350–500ms 让轻贴完成捕获与落盘；热键后 600–700ms 等窗口显示；粘贴后 900ms 等目标窗口处理。压缩这些等待会出现偶发失败。连续跑多个脚本时，每个脚本结束后 `taskkill /IM qingtie.exe /F` 并等待 ≥1 秒再启动下一进程；本机曾出现前一个测试的焦点/快捷键状态未完全释放导致下一脚本首条粘贴检查偶发失败，单独重跑即通过。`QINGTIE_DEBUG=1` 会在 exe 同目录 `data/debug.log` 写入 `restore:` 焦点切换日志，可辅助判断 `SetForegroundWindow` 是否成功（注意打开该环境变量会引入额外毫秒级延迟，可能掩盖时序类问题）。
+
+### 4.8 系统输入法浮条遮挡
+
+本机桌面右下角存在系统输入法悬浮工具条（置顶窗口）。当面板位于鼠标位置靠近屏幕右下角、或呼出位置/宽度使其 footer 落在右下角时，浮条可能盖住「单栏 / 扩展 / 设置」按钮并拦截点击——这是外部窗口遮挡，不是轻贴按钮失效。自动化里需要从该面板打开设置时，先把指针移到屏幕中部（例如 `500,300` 逻辑像素）再呼出面板，或直接用 `Ctrl+,` 打开设置；测试选择位置时也避免让面板 footer 与右下角浮条重叠。
 
 ## 五、未覆盖的场景
 
@@ -228,6 +298,9 @@ x64 下 `INPUT` 必须 40 字节，union pad 用 32 字节。写成 24 字节时
 - 「恢复默认设置」对开机自启的影响：自启状态在系统注册表，恢复默认有意不修改它；测试未覆盖注册表，需人工核对
 - 真实小屏上扩展视图能否达到 20 行：本机 1440×852 逻辑工作区只够 11 行，20 行能力用 `QINGTIE_FORCE_WORK_AREA=1600x1700` 模拟验证
 - 屏幕阅读器（产品决策不做无障碍适配，ROADMAP 第 9 项已取消）
+- Win+V 与其他已占用该热键的软件（如第三方剪贴板工具）同时运行时的冲突场景：仅验证了本机系统剪贴板历史可被 `RegisterHotKey` 接管；若注册失败会按冲突提示回退（未单独模拟失败）
+- 面板呼出位置在真实多显示器/混合 DPI 下的跨屏行为：本机单屏 200% 通过工作区坐标断言；多屏场景用 `MonitorFromPoint`/`MonitorFromWindow` 逻辑实现，尚未实机覆盖
+- 双栏下窗口缩到小于 760 的极小屏（如工作区逻辑宽 < 776）：`panel_dimensions` 用 `max(min_w, work-16)` 兜底，未在真实极小屏验证
 
 ## 六、新增断言的要求
 

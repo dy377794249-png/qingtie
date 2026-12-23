@@ -25,7 +25,7 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateSolidBrush, DeleteObject, EndPaint, GetMonitorInfoW, InvalidateRect,
     MonitorFromPoint, MonitorFromWindow, ScreenToClient, SetBkColor, SetTextColor, UpdateWindow, HBRUSH, HDC,
-    HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    HGDIOBJ, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, GetClipboardSequenceNumber, RemoveClipboardFormatListener,
@@ -116,6 +116,21 @@ fn panel_resize_hit(app: &App, x: i32, y: i32) -> i32 {
     }
 }
 
+// ---------- Win+V 预设 ----------
+// Win+V 在 Windows 10/11 上可被 RegisterHotKey 注册成功，注册后由轻贴接管（系统剪贴板历史不弹出）；
+// 退出/切换热键时 UnregisterHotKey 即可恢复系统行为，无需全局键盘钩子。
+
+/// 设置页的三个预设快捷键：(mods, vk, 标签)。Alt+V 默认、Alt+Q、Win+V（接管系统）。
+pub const HOTKEY_PRESETS: [(u32, u32, &str); 3] = [
+    (MOD_ALT.0 as u32, b'V' as u32, "Alt+V"),
+    (MOD_ALT.0 as u32, b'Q' as u32, "Alt+Q"),
+    (MOD_WIN.0 as u32, b'V' as u32, "Win+V"),
+];
+
+pub fn is_win_v_preset(mods: u32, vk: u32) -> bool {
+    mods == MOD_WIN.0 as u32 && vk == b'V' as u32
+}
+
 fn dlog(app: &App, msg: &str) {
     if std::env::var_os("QINGTIE_DEBUG").is_some() {
         use std::io::Write;
@@ -200,7 +215,21 @@ fn forced_work_area() -> Option<(f32, f32)> {
 }
 
 impl App {
-    /// 当前面板实际宽度（物理像素）
+    /// 当前列表分栏数
+    pub fn grid_cols(&self) -> usize {
+        if self.config.panel_cols == 2 {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// 当前一屏可容纳的条目数 = 每个纵列行数 × 列数
+    fn capacity(&self) -> usize {
+        self.rows_visible * self.grid_cols()
+    }
+
+    /// 面板当前实际宽度（物理像素）
     pub fn panel_w(&self) -> i32 {
         if self.client_w > 0 {
             self.client_w
@@ -244,23 +273,25 @@ impl App {
     pub fn panel_dimensions(&self, count: usize) -> (i32, i32) {
         let sc = self.scale;
         let (wl, wh) = self.work_logical();
-        let max_w = (wl - 16.0).max(ui::PANEL_MIN_W).min(ui::PANEL_MAX_W);
+        let cols = self.grid_cols();
+        let min_w = if cols == 2 { ui::PANEL_MIN_W_COL2 } else { ui::PANEL_MIN_W };
+        let max_w = (wl - 16.0).max(min_w).min(ui::PANEL_MAX_W);
         let max_h = (wh - 24.0).max(ui::PANEL_MIN_H);
         let ext = self.config.panel_ext;
-        let def_w = if ext { ui::EXT_W } else { ui::PANEL_W };
+        let def_w = if ext || cols == 2 { ui::EXT_W } else { ui::PANEL_W };
         let lw = if self.config.panel_w != 0 {
             self.config.panel_w as f32
         } else {
             def_w
         };
-        let lw = lw.clamp(ui::PANEL_MIN_W.min(max_w), max_w);
+        let lw = lw.clamp(min_w.min(max_w), max_w);
         let raw_h = if self.config.panel_h != 0 {
             self.config.panel_h as f32
         } else if ext {
             // 扩展视图：目标显示 EXT_ROWS 行，超出工作区时收敛到工作区高度
             (ui::LIST_TOP + ui::EXT_ROWS as f32 * ui::ROW_H + ui::FOOTER_H).min(max_h)
         } else {
-            ui::panel_height(count, sc) as f32 / sc
+            ui::panel_height(count, cols, sc) as f32 / sc
         };
         let lh = raw_h.clamp(ui::PANEL_MIN_H, max_h);
         (ui::px(lw, sc), ui::px(lh, sc))
@@ -283,7 +314,7 @@ impl App {
         }
         self.rows_visible = self.compute_rows_visible(h);
         if !self.filtered.is_empty() {
-            let max_scroll = self.filtered.len().saturating_sub(self.rows_visible);
+            let max_scroll = self.filtered.len().saturating_sub(self.capacity());
             if self.scroll > max_scroll {
                 self.scroll = max_scroll;
             }
@@ -323,6 +354,25 @@ impl App {
             "已进入扩展视图 · 拖动边缘可调整大小"
         } else {
             "已回到标准视图"
+        };
+        self.set_status(msg);
+    }
+
+    /// 切换列表分栏（单栏 ↔ 双栏）：清空记忆尺寸并写回 panel_cols，随后按新布局刷新并重新定位
+    fn toggle_cols_view(&mut self) {
+        self.config.panel_cols = if self.config.panel_cols == 2 { 1 } else { 2 };
+        self.config.panel_w = 0;
+        self.config.panel_h = 0;
+        self.config.save(&self.store.data_dir);
+        self.hover = None;
+        self.hover_action = None;
+        self.refresh_list();
+        self.reposition();
+        self.invalidate();
+        let msg = if self.config.panel_cols == 2 {
+            "已切换为双栏视图 · 拖动边缘可调整大小"
+        } else {
+            "已切换为单栏视图"
         };
         self.set_status(msg);
     }
@@ -369,7 +419,7 @@ impl App {
             if self.selected >= self.filtered.len() {
                 self.selected = self.filtered.len() - 1;
             }
-            let max_scroll = self.filtered.len().saturating_sub(self.rows_visible);
+            let max_scroll = self.filtered.len().saturating_sub(self.capacity());
             if self.scroll > max_scroll {
                 self.scroll = max_scroll;
             }
@@ -385,9 +435,10 @@ impl App {
         if self.selected < self.scroll {
             self.scroll = self.selected;
         }
-        let bottom = self.scroll + self.rows_visible;
-        if self.selected >= bottom && self.rows_visible > 0 {
-            self.scroll = self.selected + 1 - self.rows_visible;
+        let cap = self.capacity();
+        let bottom = self.scroll + cap;
+        if self.selected >= bottom && cap > 0 {
+            self.scroll = self.selected + 1 - cap;
         }
     }
 
@@ -419,7 +470,7 @@ impl App {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
         if !self.filtered.is_empty() {
-            let max_scroll = self.filtered.len().saturating_sub(self.rows_visible);
+            let max_scroll = self.filtered.len().saturating_sub(self.capacity());
             if self.scroll > max_scroll {
                 self.scroll = max_scroll;
             }
@@ -484,6 +535,48 @@ impl App {
         self.invalidate();
     }
 
+    /// 方向键上下移动：双栏下保持在同一列（跨行步长 2），单栏等价 ±1
+    fn move_selection_vertical(&mut self, dir: i32) {
+        if self.filtered.is_empty() {
+            return;
+        }
+        let cols = self.grid_cols();
+        let delta = dir.signum() * cols as i32;
+        let cur = self.selected as i32;
+        let next = cur + delta;
+        if next >= 0 && (next as usize) < self.filtered.len() {
+            // 行优先排列下 ±cols 仍在同一列；若目标超出尾页半行则保持不动
+            let old_col = cur.rem_euclid(cols as i32);
+            if (next.rem_euclid(cols as i32)) == old_col {
+                self.selected = next as usize;
+            }
+        }
+        self.ensure_visible();
+        self.invalidate();
+    }
+
+    /// 双栏下左右切换列（仅同一视觉行内）；单栏不处理
+    fn move_selection_horizontal(&mut self, dir: i32) -> bool {
+        let cols = self.grid_cols();
+        if cols < 2 || self.filtered.is_empty() {
+            return false;
+        }
+        let offset = self.selected.saturating_sub(self.scroll);
+        let col = offset % cols;
+        let row = offset / cols;
+        let ncol = col as i32 + dir.signum();
+        if ncol < 0 || ncol >= cols as i32 {
+            return true;
+        }
+        let idx = self.scroll + row * cols + ncol as usize;
+        if idx < self.filtered.len() {
+            self.selected = idx;
+            self.ensure_visible();
+            self.invalidate();
+        }
+        true
+    }
+
     /// 切换过滤分段
     fn set_filter(&mut self, i: usize) {
         if self.filter == i {
@@ -541,14 +634,17 @@ impl App {
     }
 
     fn scroll_by(&mut self, delta: i32) {
-        if self.filtered.len() <= self.rows_visible {
+        let cap = self.capacity();
+        if cap == 0 || self.filtered.len() <= cap {
             return;
         }
-        let max_scroll = self.filtered.len() - self.rows_visible;
-        let next = (self.scroll as i32 + delta).clamp(0, max_scroll as i32) as usize;
+        let max_scroll = self.filtered.len() - cap;
+        let step = delta * self.grid_cols() as i32;
+        let next = (self.scroll as i32 + step).clamp(0, max_scroll as i32) as usize;
         if next != self.scroll {
             self.scroll = next;
             self.hover = None;
+            self.hover_action = None;
             self.invalidate();
         }
     }
@@ -580,14 +676,59 @@ impl App {
         settings::invalidate(self);
     }
 
+    /// 取某个显示器的工作区（物理像素）
+    fn work_rect_of_monitor(monitor: HMONITOR) -> (i32, i32, i32, i32) {
+        unsafe {
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+                (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom)
+            } else {
+                (0, 0, 1920, 1080)
+            }
+        }
+    }
+
     fn reposition(&self) {
         unsafe {
             let (w, h) = self.panel_dimensions(self.filtered.len());
-            let (left, top, right, bottom) = self.monitor_work_rect();
-            let x = left + ((right - left - w) / 2).max(0);
-            let max_y = bottom - h - ui::px(16.0, self.scale);
-            let preferred_y = top + ((bottom - top) as f32 * 0.18) as i32;
-            let y = preferred_y.min(max_y).max(top);
+            let sc = self.scale;
+            let (x, y) = match self.config.panel_pos {
+                1 => {
+                    // 鼠标指针位置：出现在指针右下方 12 逻辑像素，并完整钳制在指针所在显示器工作区内
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+                    let (l, t, r, b) = Self::work_rect_of_monitor(mon);
+                    let gap = ui::px(12.0, sc);
+                    let x = (pt.x + gap).min(r - w).max(l);
+                    let y = (pt.y + gap).min(b - h).max(t);
+                    (x, y)
+                }
+                2 | 3 => {
+                    // 左侧 / 右侧：贴近目标显示器工作区左右边缘 16 逻辑像素，垂直居中
+                    let (l, t, r, b) = self.monitor_work_rect();
+                    let pad = ui::px(16.0, sc);
+                    let x = if self.config.panel_pos == 2 {
+                        (l + pad).min(r - w).max(l)
+                    } else {
+                        (r - pad - w).max(l)
+                    };
+                    let y = t + ((b - t - h) / 2).max(0);
+                    (x, y)
+                }
+                _ => {
+                    // 屏幕居中（默认，保持原有水平居中 + 垂直 18% 行为）
+                    let (left, top, right, bottom) = self.monitor_work_rect();
+                    let x = left + ((right - left - w) / 2).max(0);
+                    let max_y = bottom - h - ui::px(16.0, sc);
+                    let preferred_y = top + ((bottom - top) as f32 * 0.18) as i32;
+                    let y = preferred_y.min(max_y).max(top);
+                    (x, y)
+                }
+            };
             let _ = SetWindowPos(
                 self.hwnd,
                 Some(HWND_TOPMOST),
@@ -1164,6 +1305,56 @@ impl App {
         parts.join("+")
     }
 
+    pub fn hotkey_preset_index(&self) -> Option<usize> {
+        HOTKEY_PRESETS
+            .iter()
+            .position(|(m, v, _)| *m == self.config.hotkey_mods && *v == self.config.hotkey_vk)
+    }
+
+    /// 设置页切换面板呼出位置：0 居中 / 1 鼠标 / 2 左侧 / 3 右侧
+    pub fn set_panel_pos(&mut self, pos: u32) {
+        if pos > 3 || self.config.panel_pos == pos {
+            return;
+        }
+        self.config.panel_pos = pos;
+        self.config.save(&self.store.data_dir);
+        unsafe {
+            if IsWindowVisible(self.hwnd).as_bool() {
+                self.reposition();
+            }
+        }
+        self.invalidate();
+    }
+
+    /// 设置页切换列表分栏：1 单栏 / 2 双栏
+    pub fn set_panel_cols(&mut self, cols: u32) {
+        if cols != 1 && cols != 2 {
+            return;
+        }
+        if self.config.panel_cols == cols {
+            return;
+        }
+        self.config.panel_cols = cols;
+        self.config.panel_w = 0;
+        self.config.panel_h = 0;
+        self.config.save(&self.store.data_dir);
+        self.hover = None;
+        self.hover_action = None;
+        self.refresh_list();
+        unsafe {
+            if IsWindowVisible(self.hwnd).as_bool() {
+                self.reposition();
+            }
+        }
+        self.invalidate();
+        let msg = if cols == 2 {
+            "已切换为双栏视图 · 拖动边缘可调整大小"
+        } else {
+            "已切换为单栏视图"
+        };
+        self.set_status(msg);
+    }
+
     pub fn suspend_hotkey(&mut self) {
         if self.hotkey_registered {
             unsafe {
@@ -1174,25 +1365,26 @@ impl App {
     }
 
     pub fn resume_hotkey(&mut self) {
-        if !self.hotkey_registered {
-            unsafe {
-                if RegisterHotKey(
-                    Some(self.hwnd),
-                    HOTKEY_ID,
-                    HOT_KEY_MODIFIERS(self.config.hotkey_mods),
-                    self.config.hotkey_vk,
-                )
-                .is_ok()
-                {
-                    self.hotkey_registered = true;
-                }
+        if self.hotkey_registered {
+            return;
+        }
+        unsafe {
+            if RegisterHotKey(
+                Some(self.hwnd),
+                HOTKEY_ID,
+                HOT_KEY_MODIFIERS(self.config.hotkey_mods),
+                self.config.hotkey_vk,
+            )
+            .is_ok()
+            {
+                self.hotkey_registered = true;
             }
         }
     }
 
     pub fn apply_hotkey(&mut self, mods: u32, vk: u32) -> Result<(), String> {
         if mods == 0 {
-            return Err("请至少按住 Alt / Ctrl / Shift 中的一键".into());
+            return Err("请至少按住 Alt / Ctrl / Shift / Win 中的一键".into());
         }
         if vk == 0 || vk == 0x1B {
             return Err("该按键不能作为快捷键".into());
@@ -1201,9 +1393,8 @@ impl App {
             self.resume_hotkey();
             return Ok(());
         }
-        let old_mods = self.config.hotkey_mods;
-        let old_vk = self.config.hotkey_vk;
         self.suspend_hotkey();
+        // Win+V 同样走 RegisterHotKey：注册成功后系统剪贴板历史的同名热键会被本程序接管
         let ok = unsafe {
             RegisterHotKey(Some(self.hwnd), HOTKEY_ID, HOT_KEY_MODIFIERS(mods), vk).is_ok()
         };
@@ -1214,18 +1405,8 @@ impl App {
             self.config.save(&self.store.data_dir);
             Ok(())
         } else {
-            unsafe {
-                if RegisterHotKey(
-                    Some(self.hwnd),
-                    HOTKEY_ID,
-                    HOT_KEY_MODIFIERS(old_mods),
-                    old_vk,
-                )
-                .is_ok()
-                {
-                    self.hotkey_registered = true;
-                }
-            }
+            // 恢复旧快捷键
+            self.resume_hotkey();
             Err("该快捷键已被其他程序占用，未更改".into())
         }
     }
@@ -1958,12 +2139,18 @@ unsafe extern "system" fn edit_proc(
                     return LRESULT(0);
                 }
             }
+            if app.grid_cols() > 1 && app.query.is_empty() && !ctrl && (vk == 0x25 || vk == 0x27) {
+                // 双栏且搜索框为空时：← / → 在同一视觉行内左右切换列
+                if app.move_selection_horizontal(if vk == 0x25 { -1 } else { 1 }) {
+                    return LRESULT(0);
+                }
+            }
             if vk == VK_UP.0 {
-                app.move_selection(-1);
+                app.move_selection_vertical(-1);
                 return LRESULT(0);
             }
             if vk == VK_DOWN.0 {
-                app.move_selection(1);
+                app.move_selection_vertical(1);
                 return LRESULT(0);
             }
             if ctrl && vk == 0x09 {
@@ -1984,12 +2171,13 @@ unsafe extern "system" fn edit_proc(
                 app.move_selection(if shift { -1 } else { 1 });
                 return LRESULT(0);
             }
+            let page = app.capacity().max(1) as i32;
             if vk == 0x21 {
-                app.move_selection_page(-(app.rows_visible.max(1) as i32));
+                app.move_selection_page(-page);
                 return LRESULT(0);
             }
             if vk == 0x22 {
-                app.move_selection_page(app.rows_visible.max(1) as i32);
+                app.move_selection_page(page);
                 return LRESULT(0);
             }
             if (vk == 0x24 || vk == 0x23) && app.query.is_empty() {
@@ -2108,6 +2296,8 @@ unsafe extern "system" fn wnd_proc(
                 Some((usize::MAX, 0))
             } else if ui::hit_ext(app, x, y, cr.bottom - cr.top) {
                 Some((usize::MAX, 1))
+            } else if ui::hit_cols(app, x, y, cr.bottom - cr.top) {
+                Some((usize::MAX, 2))
             } else {
                 None
             };
@@ -2147,6 +2337,8 @@ unsafe extern "system" fn wnd_proc(
                 let _ = SetFocus(Some(app.edit));
             } else if ui::hit_ext(app, x, y, ch) {
                 app.toggle_extended_view();
+            } else if ui::hit_cols(app, x, y, ch) {
+                app.toggle_cols_view();
             } else if ui::hit_settings(app, x, y, ch) {
                 app.open_settings();
             } else if let Some((row, a)) = ui::row_action_at(app, x, y) {
@@ -2206,9 +2398,10 @@ unsafe extern "system" fn wnd_proc(
             let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
             let sc = app.scale;
             let (wl, wh) = app.work_logical();
-            let max_w = (wl - 16.0).max(ui::PANEL_MIN_W).min(ui::PANEL_MAX_W);
+            let min_w = if app.grid_cols() == 2 { ui::PANEL_MIN_W_COL2 } else { ui::PANEL_MIN_W };
+            let max_w = (wl - 16.0).max(min_w).min(ui::PANEL_MAX_W);
             let max_h = (wh - 24.0).max(ui::PANEL_MIN_H);
-            mmi.ptMinTrackSize.x = ui::px(ui::PANEL_MIN_W, sc);
+            mmi.ptMinTrackSize.x = ui::px(min_w, sc);
             mmi.ptMinTrackSize.y = ui::px(ui::PANEL_MIN_H, sc);
             mmi.ptMaxTrackSize.x = ui::px(max_w, sc);
             mmi.ptMaxTrackSize.y = ui::px(max_h, sc);
@@ -2549,21 +2742,18 @@ fn main() {
         let app = &mut *boxed;
         add_tray_icon(app);
         let _ = AddClipboardFormatListener(app.hwnd);
-        let mut ok = RegisterHotKey(
-            Some(app.hwnd),
-            HOTKEY_ID,
-            HOT_KEY_MODIFIERS(app.config.hotkey_mods),
-            app.config.hotkey_vk,
-        )
-        .is_ok();
+        // 启动时应用配置中的热键：Win+V 走键盘钩子，其余走 RegisterHotKey
+        app.resume_hotkey();
+        let mut ok = app.hotkey_registered;
         if !ok {
             // 配置中的快捷键被占用：回退 Alt+V，再回退 Ctrl+Alt+V，并记录实际生效值
             for (m, v) in [
-                (MOD_ALT.0, b'V' as u32),
-                ((MOD_ALT | MOD_CONTROL).0, b'V' as u32),
+                (MOD_ALT.0 as u32, b'V' as u32),
+                ((MOD_ALT | MOD_CONTROL).0 as u32, b'V' as u32),
             ] {
                 if RegisterHotKey(Some(app.hwnd), HOTKEY_ID, HOT_KEY_MODIFIERS(m), v).is_ok() {
                     ok = true;
+                    app.hotkey_registered = true;
                     if app.config.hotkey_mods != m || app.config.hotkey_vk != v {
                         app.config.hotkey_mods = m;
                         app.config.hotkey_vk = v;

@@ -84,12 +84,17 @@ python tests/automation/test_panel_v05.py     # 主回归，14 项断言
 python tests/automation/test_settings_v06.py  # 设置窗口，68 项断言
 python tests/automation/test_panel_v06.py     # 面板缩放/扩展视图，14 项断言
 python tests/automation/test_preview_v06.py   # 预览窗口高度自适应与文案，9 项断言
+python tests/automation/test_hotkey_v08.py    # 快捷键预设与 Win+V 接管，14 项断言
+python tests/automation/test_columns_v08.py   # 面板单栏/双栏，16 项断言
+python tests/automation/test_position_v08.py  # 面板呼出位置，13 项断言
 python tests/automation/test_dark_theme.py    # 深色主题截图
 ```
 
+合计 148 项断言。脚本之间先结束 `qingtie.exe` 并等待 ≥1 秒再跑下一个，减少焦点/剪贴板竞态（见 `docs/TESTING.md` 4.7）。
+
 规则：
 
-- 改 UI 几何、命中判定、快捷键、粘贴链路，必须跑主回归并核对截图。
+- 改 UI 几何、命中判定、快捷键、粘贴链路，必须跑主回归并核对截图；改双栏布局必跑 `test_columns_v08.py`，改快捷键预设必跑 `test_hotkey_v08.py`，改呼出位置必跑 `test_position_v08.py`。
 - 改主题令牌，必须跑深色脚本，浅色深色都要看。
 - 新增交互必须补断言，不能只靠肉眼。
 - 脚本会真实操作剪贴板与前台窗口，运行期间不要动鼠标键盘。

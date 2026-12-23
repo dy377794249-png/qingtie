@@ -66,6 +66,16 @@ pub struct Config {
     /// 扩展视图（默认更宽、按工作区高度尽量多显示行，目标 20 行）
     #[serde(default)]
     pub panel_ext: bool,
+    /// 列表分栏：1 = 单栏竖排（默认），2 = 双栏竖排
+    #[serde(default = "default_panel_cols")]
+    pub panel_cols: u32,
+    /// 呼出位置：0 屏幕居中（默认）/ 1 鼠标指针 / 2 左侧 / 3 右侧
+    #[serde(default)]
+    pub panel_pos: u32,
+}
+
+fn default_panel_cols() -> u32 {
+    1
 }
 
 impl Default for Config {
@@ -85,6 +95,8 @@ impl Default for Config {
             panel_w: 0,
             panel_h: 0,
             panel_ext: false,
+            panel_cols: 1,
+            panel_pos: 0,
         }
     }
 }
@@ -123,6 +135,12 @@ impl Config {
         }
         if cfg.panel_h != 0 && !(180..=4000).contains(&cfg.panel_h) {
             cfg.panel_h = 0;
+        }
+        if cfg.panel_cols != 1 && cfg.panel_cols != 2 {
+            cfg.panel_cols = 1;
+        }
+        if cfg.panel_pos > 3 {
+            cfg.panel_pos = 0;
         }
         cfg
     }

@@ -51,10 +51,14 @@ AddClipboardFormatListener(panel)
 ### 3.2 呼出与直贴
 
 ```
-Alt+V → WM_HOTKEY(HOTKEY_ID=1)
+Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
   → 记录 target_hwnd = GetForegroundWindow()
   → 记录 target_focus（AttachThreadInput 后 GetFocus）
-  → show_panel：定位到光标所在显示器工作区，SetForegroundWindow(panel)
+  → show_panel：refresh_list 计算条目与面板尺寸 → reposition 按 config.panel_pos 定位
+      0 居中：当前显示器工作区水平居中、垂直约 18% 并钳制
+      1 鼠标指针：指针所在显示器工作区，指针右下方 12 逻辑像素并完整钳制
+      2/3 左侧/右侧：目标窗口所在显示器工作区，距左/右边缘 16 逻辑像素、垂直居中
+  → SetForegroundWindow(panel)
 
 选中条目 → paste_at
   → dismiss_panel（隐藏面板，清 hover）
@@ -69,6 +73,8 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 ```
 
 三个全局热键：`HOTKEY_ID=1` 呼出（可自定义）、`HOTKEY_QUEUE_PUSH=2`（Ctrl+Alt+C）、`HOTKEY_QUEUE_PASTE=3`（Ctrl+Alt+V）。自定义热键注册失败会回退默认并提示冲突。
+
+快捷键预设（v0.8.0 #18）：`HOTKEY_PRESETS` 定义三组 `(mods, vk, label)`——`Alt+V`（默认）、`Alt+Q`、`Win+V`；`App::hotkey_preset_index()` 把当前 `config.hotkey_mods/hotkey_vk` 映射到预设下标（自定义组合返回 `None`，设置页三段均不选中）。三预设与自定义录制走同一套 `suspend_hotkey()` / `apply_hotkey()` / `resume_hotkey()` 路径：先 `UnregisterHotKey` 旧热键，再 `RegisterHotKey(HOTKEY_ID=1, mods, vk)`，失败则保留旧值并提示。`Win+V` 在 Windows 10/11 上可直接由 `RegisterHotKey(MOD_WIN, 'V')` 注册成功，注册后按键直接进入轻贴 `WM_HOTKEY`，不弹系统剪贴板历史；退出或切回其他方案时注销即可恢复系统行为。不要改用 `WH_KEYBOARD_LL` 低级钩子：吞 Win 抬起会让系统 Win 键状态卡住（后续 Alt 组合键失效），实测已弃用并清理。
 
 `Ctrl+Enter` 与行内「仅复制」走 `copy_only_*`，只写剪贴板不还原焦点、不发 Ctrl+V。`Shift+Enter` 走纯文本路径。
 
@@ -101,6 +107,8 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 | `panel_w` | u32 | 0 | 面板记忆宽度（逻辑像素），0 = 按视图取默认（标准 560 / 扩展 920）；load 校验 0 或 420..=2000，否则归 0；「恢复默认设置」清回 0 |
 | `panel_h` | u32 | 0 | 面板记忆高度（逻辑像素），0 = 按条目数自动（7 行上限）或扩展 20 行；load 校验 0 或 180..=4000，否则归 0；「恢复默认设置」清回 0 |
 | `panel_ext` | bool | false | 是否处于扩展视图；「恢复默认设置」清回 false |
+| `panel_cols` | u32 | 1 | 列表分栏：1 单栏 / 2 双栏竖排；load 校验仅 1/2，其余归 1；「恢复默认设置」清回 1 |
+| `panel_pos` | u32 | 0 | 面板呼出位置：0 屏幕居中 / 1 鼠标指针位置 / 2 左侧 / 3 右侧；load 校验 >3 归 0；「恢复默认设置」清回 0 |
 
 全部字段带 `#[serde(default)]`，旧版本配置文件可直接升级读取。新增字段必须照此处理，否则老用户配置会解析失败。
 
@@ -120,8 +128,10 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 
 | 常量 | 值 | 说明 |
 | --- | --- | --- |
-| `PANEL_W` | 560 | 面板默认宽（标准视图；实际宽高由 `App::panel_dimensions` 按记忆与限制决定） |
-| `PANEL_MIN_W` / `PANEL_MAX_W` | 460 / 1100 | 面板宽约束 |
+| `PANEL_W` | 560 | 面板默认宽（标准单栏视图；双栏默认宽为 `EXT_W=920`；实际宽高由 `App::panel_dimensions` 按记忆与限制决定） |
+| `PANEL_MIN_W` / `PANEL_MAX_W` | 460 / 1100 | 单栏面板宽约束 |
+| `PANEL_MIN_W_COL2` | 760 | 双栏面板最小宽约束（`WM_GETMINMAXINFO` 与 `panel_dimensions` 同步） |
+| `COL_GAP` | 8 | 双栏两列之间间隙（左右内边距各 8，列宽 = (宽 - 16 - 8) / 2） |
 | `PANEL_MIN_H` | 220 | 面板最小高 |
 | `PAD` | 12 | 左右留白 |
 | `SEARCH_TOP` / `SEARCH_H` | 12 / 40 | 搜索框 |
@@ -136,17 +146,23 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 | `ACTION_COUNT` | 4 | 置顶 / 预览 / 仅复制 / 删除 |
 | `FILTERS` | 6 项 | 全部/文本/图片/文件/置顶/队列 |
 
-命中函数与绘制必须成对修改：`row_index_at`、`row_action_at`、`hit_filter`、`hit_clear`、`hit_settings`、`hit_ext`、`content_right`。只改绘制不改命中，会出现"看着按钮在 A 处、点 B 处才生效"。
+命中函数与绘制必须成对修改：`row_index_at`、`row_action_at`、`cell_at`、`action_rect_cell`、`hit_filter`、`hit_clear`、`hit_settings`、`hit_ext`、`hit_cols`、`content_right`。只改绘制不改命中，会出现"看着按钮在 A 处、点 B 处才生效"。
 
 行内元素排布：左侧 36×36 类型图标 → 标题（右端让位给状态胶囊）→ 元信息行（来源·时间·字数）→ 右端序号键帽，悬停时序号让位给四个操作按钮。
 
 面板缩放与扩展视图（v0.6.0 #6，`ui.rs` + `main.rs` + `model.rs`）：
 
-- `ui::panel_height(count, scale)`：自动高度——空态 `LIST_TOP + EMPTY_H + FOOTER_H`，非空 `min(count, DEFAULT_ROWS)` 行。`ui::rows_for_height(client_h, scale)`：`avail = h - px(LIST_TOP) - px(FOOTER_H)`，`rows = ((avail + 2) / px(ROW_H)).max(1).min(MAX_ROWS)`（`+2` 吸收取整，与自动化脚本的物理像素 floor 算法一致）。
-- `App::panel_dimensions(count)`（物理像素）：`max_w = (work_logical_w - 16).max(460).min(1100)`，`max_h = (work_logical_h - 24).max(220)`；宽度取 `config.panel_w` 否则 `panel_ext ? 920 : 560` 并钳制；高度取 `config.panel_h` 否则扩展为 `min(96 + 20*60 + 40, max_h)`、标准为 `panel_height(count)`；最终钳 `[220, max_h]`。`App::panel_w()` 在 `client_w > 0` 时返回实际客户区宽，否则默认 560。
-- 消息处理：`WM_GETMINMAXINFO` 设最小 460×220、最大 `max_w × max_h`；`WM_NCHITTEST` 经 `ScreenToClient` 后用 `panel_resize_hit`（6px 边缘带）返回缩放命中码，`WM_SETCURSOR` 切换对应 `IDC_SIZE*` 光标；`WM_ENTERSIZEMOVE` 记录起始尺寸，`WM_EXITSIZEMOVE` 若尺寸变化则把逻辑尺寸四舍五入写入 `config.panel_w/panel_h` 并 `save`；`WM_SIZE` 更新 `client_w/client_h` 并调 `App::on_client_resized()`（重算 `rows_visible`、钳制滚动与选中、清 hover、移动搜索编辑框、重绘）。搜索框仍由 `relayout` 定位；列表 hover/绘制按当前宽度实时重排，不缓存行坐标。
-- 扩展视图：footer 右下角「设置」左侧（间隙 6、宽 64、高 26）新增「扩展 / 标准」文字按钮（`ui::ext_btn_rect` / `hit_ext`，hover 动作码 `(usize::MAX, 1)`）；`App::toggle_extended_view` 翻转 `config.panel_ext`、清空 `panel_w/panel_h`、保存、刷新列表并重新居中，状态栏提示「已进入扩展视图 · 拖动边缘可调整大小」/「已回到标准视图」。footer 右侧快捷键提示的右边界改为让位给扩展按钮。
-- 工作区：`monitor_work_rect()` 取面板所在显示器工作区，`QINGTIE_FORCE_WORK_AREA=宽x高` 可覆盖（`forced_work_area`，设置窗口 `open_settings` 复用）。
+- `ui::panel_height(count, cols, scale)`：自动高度——空态 `LIST_TOP + EMPTY_H + FOOTER_H`，非空按 `ceil(count / cols).min(DEFAULT_ROWS)` 行计算（单栏 `cols=1` 即原 `min(count, DEFAULT_ROWS)`；双栏 `cols=2` 时 14 条占 7 行）。`ui::rows_for_height(client_h, scale)`：`avail = h - px(LIST_TOP) - px(FOOTER_H)`，`rows = ((avail + 2) / px(ROW_H)).max(1).min(MAX_ROWS)`（`+2` 吸收取整，与自动化脚本的物理像素 floor 算法一致）；`App::capacity() = rows_visible * grid_cols()`，是翻页与滚轮步长的基数。
+- `App::panel_dimensions(count)`（物理像素）：`cols = grid_cols()`，`min_w = cols==2 ? 760 : 460`，`max_w = (work_logical_w - 16).max(min_w).min(1100)`，`max_h = (work_logical_h - 24).max(220)`；宽度取 `config.panel_w` 否则 `(panel_ext || cols==2) ? 920 : 560` 并按 `[min_w, max_w]` 钳制；高度取 `config.panel_h` 否则扩展为 `min(96 + 20*60 + 40, max_h)`、标准为 `panel_height(count, cols, scale)`；最终钳 `[220, max_h]`。`App::panel_w()` 在 `client_w > 0` 时返回实际客户区宽，否则默认 560。
+- 消息处理：`WM_GETMINMAXINFO` 设最小宽按当前分栏取 `460`/`760`、最小高 220、最大 `max_w × max_h`；`WM_NCHITTEST` 经 `ScreenToClient` 后用 `panel_resize_hit`（6px 边缘带）返回缩放命中码，`WM_SETCURSOR` 切换对应 `IDC_SIZE*` 光标；`WM_ENTERSIZEMOVE` 记录起始尺寸，`WM_EXITSIZEMOVE` 若尺寸变化则把逻辑尺寸四舍五入写入 `config.panel_w/panel_h` 并 `save`；`WM_SIZE` 更新 `client_w/client_h` 并调 `App::on_client_resized()`（重算 `rows_visible`、钳制滚动与选中、清 hover、移动搜索编辑框、重绘）。搜索框仍由 `relayout` 定位；列表 hover/绘制按当前宽度实时重排，不缓存行坐标。
+- 扩展视图：footer 右下角「设置」左侧（间隙 6、宽 64、高 26）有「扩展 / 标准」按钮（`ui::ext_btn_rect` / `hit_ext`，hover 动作码 `(usize::MAX, 1)`）；`App::toggle_extended_view` 翻转 `config.panel_ext`、清空 `panel_w/panel_h`、保存、刷新列表并重新定位，状态栏提示「已进入扩展视图 · 拖动边缘可调整大小」/「已回到标准视图」。
+- 双栏视图（v0.8.0 #19）：
+  - 网格与几何：`App::grid_cols()` 读 `config.panel_cols`；`ui::cell_rect(j, col, cols, client_w, scale)` 返回第 `j` 视觉行第 `col` 列的卡片矩形（左右内边距 `PAD=8`、列间隙 `COL_GAP=8`、卡片高 `CARD_H=56`、行距 `ROW_H=60`）；`ui::cell_at` 返回命中的 `(fi, j, col)`，其中过滤后条目序号 `fi = scroll + j * cols + col`（行优先：同一视觉行左列序号小、右列序号大）；行内操作区按列用 `action_rect_cell` 与 `content_right(j, col, cols, …)` 计算，不跨列遮挡。`ui::paint_window` 按 `for j in 0..rows { for col in 0..cols }` 绘制，滚动条容量按 `rows * cols` 计算。`row_index_at`/`row_action_at` 对单栏双栏统一走 `cell_at`/`action_rect_cell`。
+  - footer 按钮：`ui::cols_btn_rect` / `hit_cols` 位于「扩展」左侧（宽 64、高 26、间隙 6，hover 动作码 `(usize::MAX, 2)`），文字随状态显示「单栏」（当前双栏，点回单栏）或「双栏」（当前单栏，切双栏）；`App::toggle_cols_view` / `set_panel_cols` 翻转或设置 `panel_cols`、清空 `panel_w/panel_h`、保存、`refresh_list` 并重新定位；「Esc 关闭」提示右边界让位给分栏按钮。设置 → 通用 → 列表分栏两段（单栏 / 双栏，每段宽 64）调用同一 `set_panel_cols`。
+  - 键盘与滚动：`move_selection_vertical(±1)` 按 `±cols` 在同列上下移动；`move_selection_horizontal(±1)` 在双栏且搜索框为空时按 `±1` 换到同视觉行另一列（`←`/`→` 在 `edit_proc` 拦截，单栏保持原光标行为）；`PageUp/PageDown` 按 `capacity()`（`rows*cols`）翻页，`scroll_by(delta)` 中 `delta` 为条目数、步长乘 `cols`，`ensure_visible` 按 `capacity()` 判断翻页。
+  - 约束：双栏切回单栏后若记忆宽小于 560 由 `panel_dimensions` 钳回 `PANEL_MIN_W`；进入双栏且无记忆宽时默认 920；手动尺寸记忆清空（`panel_w=0`），重新按双栏默认宽计算。
+- 呼出位置（v0.8.0 #20）：`App::reposition()` 在每次 `show_panel`（以及设置页修改 `panel_pos` 且面板可见）时执行，按 `config.panel_pos` 四分支：`0` 居中（`monitor_work_rect` 工作区水平居中；`y = top + 18% 工作区高`，上限 `bottom - h - 16`）；`1` 鼠标（`GetCursorPos` → `MonitorFromPoint` → `App::work_rect_of_monitor`，`x=(pt.x+12).min(r-w).max(l)`、`y=(pt.y+12).min(b-h).max(t)`）；`2/3` 左右侧（`monitor_work_rect` 目标窗口所在显示器，`pad=16`，左侧 `x=l+16`、右侧 `x=r-16-w`，`y=t+(工作区高-h)/2` 下限 0）。`monitor_work_rect` 优先取可用目标窗口 `MonitorFromWindow`，否则取指针 `MonitorFromPoint`；`work_rect_of_monitor` 统一读 `MONITORINFO.rcWork`。
+- 工作区：`monitor_work_rect()` 取目标/指针所在显示器工作区，`QINGTIE_FORCE_WORK_AREA=宽x高` 可覆盖（`forced_work_area`，设置窗口 `open_settings` 复用）。
 
 ### 设置窗口几何（`settings.rs` 常量，逻辑像素）
 
@@ -163,7 +179,7 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 | `WHEEL_STEP` | 56 | 滚轮一格滚动距离 |
 | `RESIZE_BORDER` | 6 | 边缘缩放命中带 |
 | `GROUP_COUNT` / `GROUP_NAMES` | 5 组 | 通用、内容处理、隐私、存储与清理、关于 |
-| `group_content_h(g)` | 148/136/136/352/148 | 各组内容总高（含脚注与底部留白 16），超出视口即可滚动；组 3 为 352 = 3×44 + 10 + 52 + 16 + 18 + 4 + 2×52 + 16 |
+| `group_content_h(g)` | 280/136/136/352/148 | 各组内容总高（含脚注与底部留白 16），超出视口即可滚动；组 0 自 v0.8.0 新增 3 行（快捷键方案 / 面板位置 / 列表分栏）为 6×44+16=280；组 3 为 352 = 3×44 + 10 + 52 + 16 + 18 + 4 + 2×52 + 16 |
 
 ### 预览 / 编辑窗口几何（`preview.rs` 常量，逻辑像素）
 
@@ -181,7 +197,9 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 - 文案与按钮（#7）：按钮固定为「仅复制」「复制并粘贴」「关闭」；底部提示按条目类型分别说明（文本「可直接修改文字，点「仅复制」或「复制并粘贴」后生效 · Esc 关闭」、文件「文件列表仅浏览，点「仅复制」或「复制并粘贴」使用原条目 · Esc 关闭」、图片等「点「复制并粘贴」立即贴回原窗口 · Esc 关闭」）。与 `test_preview_v06.py` 的静态核对一致。
 - 关闭语义保持：`Esc` / 「关闭」直接 `close(app, 0)` 不写回；「仅复制」`close(app, 1)` 写回历史并写剪贴板、不粘贴；「复制并粘贴」`close(app, 2)` 写回并 `restore_target(paste=true)`。编辑内容仅在 action != 0 时 `store.update_text` 写回。
 
-分组与收纳：0 通用（呼出快捷键、开机自启动、暂停监听）· 1 内容处理（自动规则、链接净化 + 内置规则脚注）· 2 隐私（敏感信息遮罩、敏感自动清除 + 明文存储脚注）· 3 存储与清理（常规卡片：历史上限 / 历史保留 / 容量上限 + 存储位置；危险操作区：清空全部历史 / 恢复默认设置）· 4 关于（版本、离线运行、开源许可）。`paint_body` 按 `settings_group` 只画当前组；未激活组的控件矩形保持 `RECT::default()`，命中用 `hits()`（空矩形直接 false），不能直接用 `contains`（默认 RECT 左上角 0..12 会误命中）。
+分组与收纳：0 通用（呼出快捷键、开机自启动、暂停监听、快捷键方案三预设、面板位置四选项、列表分栏两选项）· 1 内容处理（自动规则、链接净化 + 内置规则脚注）· 2 隐私（敏感信息遮罩、敏感自动清除 + 明文存储脚注）· 3 存储与清理（常规卡片：历史上限 / 历史保留 / 容量上限 + 存储位置；危险操作区：清空全部历史 / 恢复默认设置）· 4 关于（版本、离线运行、开源许可）。`paint_body` 按 `settings_group` 只画当前组；未激活组的控件矩形保持 `RECT::default()`，命中用 `hits()`（空矩形直接 false），不能直接用 `contains`（默认 RECT 左上角 0..12 会误命中）。
+
+通用组三段控件（v0.8.0）：`Layout` 新增 `row_preset`/`seg_preset[3]`（宽 60）、`row_pos`/`seg_pos[4]`（宽 52）、`row_cols`/`seg_cols[2]`（宽 64），均右对齐；`draw_segment(app, hdc, &[RECT], &[&str], selected, s)` 接收切片与选中下标（999 表示不高亮，如录制中或自定义快捷键在方案行）。行顺序保持 0 呼出快捷键、1 开机自启、2 暂停监听不变，新行追加在 3–5：点击预设调用 `apply_hotkey(mods, vk)`（Win+V 成功提示「呼出快捷键已切换为 Win+V（轻贴运行期间接管系统剪贴板历史）」）；点击位置调用 `set_panel_pos`；点击分栏调用 `set_panel_cols`（提示「列表已切换为双栏显示」/「列表已切换为单栏显示」）。物理坐标（逻辑，660×540）：快捷键框中心 `(552,100)`；方案行 `y=232`、`x=472/532/592`；位置行 `y=276`、`x=440/492/544/596`；分栏行 `y=320`、`x=526/590`。
 
 组 3 存储与清理：`Layout` 暴露 `cards: [RECT; 3]`、`danger_caption`、`row_clear`、`row_reset`、`clear`、`reset`；卡片 1（历史上限 / 历史保留 / 容量上限，3×44）→ 间距 10 → 卡片 2（存储位置 + 打开文件夹按钮，52）→ 间距 16 → 红色「危险操作」标题（18，`fonts.badge`，`th.danger_text`）→ 间距 4 → 卡片 3（`theme.danger_bg` 红底，清空全部历史 / 恢复默认设置，各 52）；两按钮均 `theme.danger_fill` 白字（「清空…」宽 68，「恢复默认」宽 76，右对齐 `card_r-14`）→ 底部留白 16。相对内容起点：卡片 1 `0..132`，卡片 2 `142..194`，危险标题 `210..228`，危险卡片 `232..336`。
 
@@ -246,4 +264,4 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 - 加一种剪贴板格式：改 `clipboard.rs` 的读写与 `Clip` 枚举，再在 `model.rs` 增加对应 kind 与存储，最后补 `ui.rs` 图标与 `preview.rs` 展示。
 - 加一条自动规则：改 `rules.rs`，注意 `looks_like_code` 是按内容识别、`app_tag` 是按来源识别，两者不要混。
 - 加一个设置项：`Config` 加字段（带 serde default）→ `main.rs` 加 `set_*` → `settings.rs` 加行与命中 → README 与 ROADMAP 同步。
-- 改面板布局：常量、绘制、命中三处同步，改完必跑 `tests/automation/test_panel_v05.py`（主回归）与 `tests/automation/test_panel_v06.py`（缩放/扩展视图）；改预览窗口文案或按钮几何必跑 `tests/automation/test_preview_v06.py`。
+- 改面板布局：常量、绘制、命中三处同步，改完必跑 `tests/automation/test_panel_v05.py`（主回归）、`test_panel_v06.py`（缩放/扩展视图）与 `test_columns_v08.py`（双栏网格/键盘/滚轮）；改呼出位置或热键预设必跑 `test_position_v08.py`、`test_hotkey_v08.py`；改预览窗口文案或按钮几何必跑 `tests/automation/test_preview_v06.py`。
