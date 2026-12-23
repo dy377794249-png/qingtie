@@ -1,0 +1,11 @@
+# Rust build output
+/target/
+
+# Runtime data (history, images, config, debug log)
+/data/
+/dist/data/
+*.log
+*.tmp
+
+# Local release artifacts (published via GitHub Releases)
+/dist/
