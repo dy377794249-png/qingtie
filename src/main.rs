@@ -139,6 +139,8 @@ pub struct App {
     pub settings_recording: bool,
     pub settings_note: Option<(String, bool)>,
     pub settings_prev: HWND,
+    /// 设置窗口当前分组下标（0 通用 / 1 内容处理 / 2 隐私 / 3 存储与清理 / 4 关于），重开时恢复上次查看
+    pub settings_group: usize,
     /// 设置窗口内容滚动偏移（物理像素）
     pub settings_scroll: i32,
     /// 拖拽滚动条滑块时，抓取点距滑块顶部的偏移；None 表示未拖拽
@@ -2202,6 +2204,7 @@ fn main() {
             settings_recording: false,
             settings_note: None,
             settings_prev: HWND(ptr::null_mut()),
+            settings_group: 0,
             settings_scroll: 0,
             settings_drag: None,
             thumbs: RefCell::new(HashMap::new()),

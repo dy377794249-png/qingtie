@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, DeleteObject,
     EndPaint, HBRUSH, HDC, HGDIOBJ, IntersectClipRect, InvalidateRect, PAINTSTRUCT, PS_SOLID,
     RestoreDC, SRCCOPY, SaveDC, ScreenToClient, SelectObject, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-    DT_VCENTER,
+    DT_RIGHT, DT_VCENTER,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -19,30 +19,30 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, LoadCursorW, RegisterClassW,
-    SetCursor, SetWindowLongPtrW, SetWindowPos, CS_DROPSHADOW,
-    GWLP_USERDATA, HICON, IDC_ARROW, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
-    MINMAXINFO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
-    WM_PAINT,
-    WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSW,
+    SetCursor, SetWindowLongPtrW, SetWindowPos, CS_DROPSHADOW, GWLP_USERDATA, HICON, IDC_ARROW,
+    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MINMAXINFO, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOZORDER, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE,
+    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR,
+    WM_SYSKEYDOWN, WNDCLASSW,
 };
 
-use crate::model::{
-    BURN_OPTIONS, HISTORY_LIMITS, MAX_MB_OPTIONS, RETENTION_DAYS,
-};
+use crate::model::{BURN_OPTIONS, HISTORY_LIMITS, MAX_MB_OPTIONS, RETENTION_DAYS};
 use crate::ui::{self, Scrollbar, Theme};
 use crate::App;
 
-pub const WIN_W: f32 = 500.0;
-pub const WIN_H: f32 = 720.0;
+pub const WIN_W: f32 = 660.0;
+pub const WIN_H: f32 = 540.0;
 pub const MIN_W: f32 = 420.0;
 pub const MIN_H: f32 = 360.0;
 
-/// 标题区高度，滚动内容从这里开始
-const CONTENT_TOP: f32 = 74.0;
-/// 内容总高（卡片区 + 底部留白），超出视口时滚动
-const CONTENT_H: f32 = 580.0;
+/// 左侧分组栏宽度；窗口逻辑宽低于断点时改用顶部标签导航，避免挤压内容区
+const SIDEBAR_W: f32 = 168.0;
+const SIDEBAR_BREAKPOINT: f32 = 600.0;
+/// 宽模式内容区标题高度（内容视口从 78 开始）
+const HEADER_WIDE_H: f32 = 78.0;
+/// 窄模式：标题 + 顶部标签 + 分组标题/说明，内容视口从 144 开始
+const HEADER_NARROW_H: f32 = 144.0;
 /// 固定底部操作条高度
 const FOOTER_H: f32 = 62.0;
 /// 滚轮一格滚动的距离
@@ -50,37 +50,70 @@ const WHEEL_STEP: f32 = 56.0;
 /// 边缘可拖拽缩放的宽度
 const RESIZE_BORDER: f32 = 6.0;
 
+const ROW_H: f32 = 44.0;
+const ROW_H2: f32 = 52.0;
+const GAP: f32 = 10.0;
+
+pub const GROUP_COUNT: usize = 5;
+pub const GROUP_NAMES: [&str; GROUP_COUNT] = ["通用", "内容处理", "隐私", "存储与清理", "关于"];
+pub const GROUP_DESCS: [&str; GROUP_COUNT] = [
+    "呼出方式、开机自启与监听状态",
+    "复制内容时自动做的整理与标记",
+    "敏感信息在面板里的显示与留存",
+    "历史保留多久、占用多少空间",
+    "版本、离线声明与开源许可",
+];
+const GROUP_1_FOOTNOTE: &str = "自动规则为内置规则，暂不支持自定义。";
+const GROUP_2_FOOTNOTE: &str = "遮罩只影响面板显示，history.json 仍为明文存储。";
+
 const WHITE: COLORREF = COLORREF(0x00FF_FFFF);
 
 pub struct Layout {
+    pub wide: bool,
+    pub sidebar: RECT,
+    pub nav: [RECT; GROUP_COUNT],
     pub close: RECT,
     pub footer: RECT,
     pub viewport: RECT,
-    pub cards: [RECT; 3],
+    pub title: RECT,
+    pub desc: RECT,
+    pub cards: [RECT; 2],
+    pub card_count: usize,
+    pub footnote: RECT,
+    // 通用
     pub row_hotkey: RECT,
-    pub row_limit: RECT,
-    pub row_auto: RECT,
-    pub row_rules: RECT,
-    pub row_pause: RECT,
-    pub row_clean: RECT,
-    pub row_mask: RECT,
-    pub row_burn: RECT,
-    pub row_retention: RECT,
-    pub row_maxmb: RECT,
-    pub row_clear: RECT,
-    pub row_dir: RECT,
     pub hotkey: RECT,
-    pub seg_limit: [RECT; 4],
-    pub seg_burn: [RECT; 4],
-    pub seg_retention: [RECT; 4],
-    pub seg_maxmb: [RECT; 4],
+    pub row_auto: RECT,
     pub toggle_auto: RECT,
-    pub toggle_rules: RECT,
+    pub row_pause: RECT,
     pub toggle_pause: RECT,
+    // 内容处理
+    pub row_rules: RECT,
+    pub toggle_rules: RECT,
+    pub row_clean: RECT,
     pub toggle_clean: RECT,
+    // 隐私
+    pub row_mask: RECT,
     pub toggle_mask: RECT,
+    pub row_burn: RECT,
+    pub seg_burn: [RECT; 4],
+    // 存储与清理
+    pub row_limit: RECT,
+    pub seg_limit: [RECT; 4],
+    pub row_retention: RECT,
+    pub seg_retention: [RECT; 4],
+    pub row_maxmb: RECT,
+    pub seg_maxmb: [RECT; 4],
+    pub row_clear: RECT,
     pub clear: RECT,
+    pub row_dir: RECT,
     pub open_dir: RECT,
+    // 关于
+    pub row_ver: RECT,
+    pub ver_value: RECT,
+    pub row_offline: RECT,
+    pub row_license: RECT,
+    // 底部
     pub done: RECT,
     pub status: RECT,
 }
@@ -89,12 +122,41 @@ fn contains(r: RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
+/// 未激活分组的控件矩形是空矩形，不能落进 contains（默认 RECT 的 0..12 角落会误命中）
+fn hits(r: RECT, x: i32, y: i32) -> bool {
+    r.right > r.left && r.bottom > r.top && contains(r, x, y)
+}
+
 fn inflate(r: RECT, d: i32) -> RECT {
     RECT {
         left: r.left - d,
         top: r.top - d,
         right: r.right + d,
         bottom: r.bottom + d,
+    }
+}
+
+fn wide_mode(w: i32, s: f32) -> bool {
+    w as f32 / s >= SIDEBAR_BREAKPOINT
+}
+
+fn header_bottom(w: i32, s: f32) -> i32 {
+    if wide_mode(w, s) {
+        ui::px(HEADER_WIDE_H, s)
+    } else {
+        ui::px(HEADER_NARROW_H, s)
+    }
+}
+
+/// 分组内容总高（逻辑像素，含底部留白与脚注），超出视口时滚动
+pub fn group_content_h(group: usize) -> f32 {
+    match group {
+        0 => 3.0 * ROW_H + 16.0,
+        1 => 2.0 * ROW_H + 12.0 + 20.0 + 16.0,
+        2 => 2.0 * ROW_H + 12.0 + 20.0 + 16.0,
+        3 => 3.0 * ROW_H + GAP + 2.0 * ROW_H2 + 16.0,
+        4 => 3.0 * ROW_H + 16.0,
+        _ => 0.0,
     }
 }
 
@@ -109,32 +171,34 @@ pub fn initial_size(work_w: f32, work_h: f32, saved_w: u32, saved_h: u32) -> (f3
     (req_w.clamp(lo_w, max_w.max(lo_w)), req_h.clamp(lo_h, max_h.max(lo_h)))
 }
 
-/// 当前窗口高度下可滚动的最大偏移（物理像素），0 表示无需滚动
-pub fn max_scroll(h: i32, s: f32) -> i32 {
-    let view_h = h - ui::px(FOOTER_H, s) - ui::px(CONTENT_TOP, s);
-    (ui::px(CONTENT_H, s) - view_h).max(0)
+/// 当前窗口尺寸与分组下可滚动的最大偏移（物理像素），0 表示无需滚动
+pub fn max_scroll(w: i32, h: i32, s: f32, group: usize) -> i32 {
+    let view_h = h - ui::px(FOOTER_H, s) - header_bottom(w, s);
+    (ui::px(group_content_h(group), s) - view_h).max(0)
 }
 
 /// 滚动条几何；内容不超出视口时返回 None
 pub fn scrollbar(app: &App, w: i32, h: i32) -> Option<Scrollbar> {
     let s = app.scale;
-    let view_h = h - ui::px(FOOTER_H, s) - ui::px(CONTENT_TOP, s);
-    let content_h = ui::px(CONTENT_H, s);
+    let group = app.settings_group.min(GROUP_COUNT - 1);
+    let view_h = h - ui::px(FOOTER_H, s) - header_bottom(w, s);
+    let content_h = ui::px(group_content_h(group), s);
     if content_h <= view_h {
         return None;
     }
     let track = RECT {
         left: w - ui::px(18.0, s),
-        top: ui::px(CONTENT_TOP + 4.0, s),
+        top: header_bottom(w, s) + ui::px(4.0, s),
         right: w - ui::px(4.0, s),
-        bottom: h - ui::px(FOOTER_H + 4.0, s),
+        bottom: h - ui::px(FOOTER_H, s) - ui::px(4.0, s),
     };
     ui::scrollbar_geom(track, content_h, view_h, app.settings_scroll, s)
 }
 
-/// 把滚动偏移限制在当前尺寸允许的范围内
-fn clamp_scroll(app: &mut App, h: i32) -> i32 {
-    let max = max_scroll(h, app.scale);
+/// 把滚动偏移限制在当前尺寸与分组允许的范围内
+fn clamp_scroll(app: &mut App, w: i32, h: i32) -> i32 {
+    let group = app.settings_group.min(GROUP_COUNT - 1);
+    let max = max_scroll(w, h, app.scale, group);
     if app.settings_scroll > max {
         app.settings_scroll = max;
     }
@@ -144,8 +208,9 @@ fn clamp_scroll(app: &mut App, h: i32) -> i32 {
     app.settings_scroll
 }
 
-fn scroll_to(app: &mut App, target: i32, h: i32) {
-    let max = max_scroll(h, app.scale);
+fn scroll_to(app: &mut App, target: i32, w: i32, h: i32) {
+    let group = app.settings_group.min(GROUP_COUNT - 1);
+    let max = max_scroll(w, h, app.scale, group);
     let target = target.clamp(0, max);
     if target != app.settings_scroll {
         app.settings_scroll = target;
@@ -153,41 +218,158 @@ fn scroll_to(app: &mut App, target: i32, h: i32) {
     }
 }
 
-fn scroll_by(app: &mut App, delta: i32, h: i32) {
+fn scroll_by(app: &mut App, delta: i32, w: i32, h: i32) {
     let cur = app.settings_scroll;
-    scroll_to(app, cur + delta, h);
+    scroll_to(app, cur + delta, w, h);
 }
 
-pub fn layout(w: i32, h: i32, s: f32, scroll: i32) -> Layout {
-    let card_l = ui::px(24.0, s);
+fn switch_group(app: &mut App, target: usize) {
+    let target = target % GROUP_COUNT;
+    if app.settings_recording {
+        app.settings_recording = false;
+        app.resume_hotkey();
+    }
+    if app.settings_group != target {
+        app.settings_group = target;
+        app.settings_scroll = 0;
+        app.settings_note = None;
+        invalidate(app);
+    }
+}
+
+pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
+    let group = group.min(GROUP_COUNT - 1);
+    let wide = wide_mode(w, s);
+    let side_w = if wide { ui::px(SIDEBAR_W, s) } else { 0 };
+    let card_l = side_w + ui::px(24.0, s);
     let card_r = w - ui::px(24.0, s);
-    let row_h = ui::px(44.0, s);
-    let rh52 = ui::px(52.0, s);
-    let gap = ui::px(10.0, s);
+    let label_left = card_l + ui::px(16.0, s);
+    let row_h = ui::px(ROW_H, s);
+    let rh52 = ui::px(ROW_H2, s);
+    let gap = ui::px(GAP, s);
 
     let footer_top = h - ui::px(FOOTER_H, s);
     let footer = RECT {
-        left: 0,
+        left: side_w,
         top: footer_top,
         right: w,
         bottom: h,
     };
     let viewport = RECT {
-        left: 0,
-        top: ui::px(CONTENT_TOP, s),
+        left: side_w,
+        top: header_bottom(w, s),
         right: w,
         bottom: footer_top,
     };
 
-    // 内容区按滚动偏移整体上移，绘制时裁剪到 viewport
-    let dy = -scroll;
-    let c1t = ui::px(CONTENT_TOP, s) + dy;
-    let c1b = c1t + 4 * row_h;
-    let c2t = c1b + gap;
-    let c2b = c2t + 4 * row_h;
-    let c3t = c2b + gap;
-    let c3b = c3t + 2 * row_h + 2 * rh52;
+    let sidebar;
+    let mut nav = [RECT::default(); GROUP_COUNT];
+    let title;
+    let desc;
+    let close;
+    if wide {
+        sidebar = RECT {
+            left: 0,
+            top: 0,
+            right: side_w,
+            bottom: h,
+        };
+        let nl = ui::px(12.0, s);
+        let nr = side_w - ui::px(12.0, s);
+        let nh = ui::px(32.0, s);
+        let n0 = ui::px(72.0, s);
+        let ngap = ui::px(4.0, s);
+        for (i, item) in nav.iter_mut().enumerate() {
+            let top = n0 + i as i32 * (nh + ngap);
+            *item = RECT {
+                left: nl,
+                top,
+                right: nr,
+                bottom: top + nh,
+            };
+        }
+        let cd = ui::px(28.0, s);
+        close = RECT {
+            left: w - ui::px(24.0, s) - cd,
+            top: ui::px(16.0, s),
+            right: w - ui::px(24.0, s),
+            bottom: ui::px(16.0, s) + cd,
+        };
+        title = RECT {
+            left: card_l,
+            top: ui::px(18.0, s),
+            right: card_r - ui::px(40.0, s),
+            bottom: ui::px(44.0, s),
+        };
+        desc = RECT {
+            left: card_l,
+            top: ui::px(42.0, s),
+            right: card_r,
+            bottom: ui::px(64.0, s),
+        };
+    } else {
+        sidebar = RECT::default();
+        let tabs_l = ui::px(24.0, s);
+        let tabs_r = w - ui::px(24.0, s);
+        let tabs_top = ui::px(48.0, s);
+        let tabs_h = ui::px(32.0, s);
+        let tgap = ui::px(2.0, s);
+        let tab_w = (tabs_r - tabs_l - tgap * (GROUP_COUNT as i32 - 1)) / GROUP_COUNT as i32;
+        for (i, item) in nav.iter_mut().enumerate() {
+            let left = tabs_l + i as i32 * (tab_w + tgap);
+            let right = if i + 1 == GROUP_COUNT {
+                tabs_r
+            } else {
+                left + tab_w
+            };
+            *item = RECT {
+                left,
+                top: tabs_top,
+                right,
+                bottom: tabs_top + tabs_h,
+            };
+        }
+        let cd = ui::px(28.0, s);
+        close = RECT {
+            left: w - ui::px(24.0, s) - cd,
+            top: ui::px(10.0, s),
+            right: w - ui::px(24.0, s),
+            bottom: ui::px(10.0, s) + cd,
+        };
+        title = RECT {
+            left: tabs_l,
+            top: ui::px(88.0, s),
+            right: tabs_r - ui::px(120.0, s),
+            bottom: ui::px(113.0, s),
+        };
+        desc = RECT {
+            left: tabs_l,
+            top: ui::px(111.0, s),
+            right: tabs_r,
+            bottom: ui::px(131.0, s),
+        };
+    }
 
+    // 底部操作条固定在窗口底边，不随内容滚动
+    let done_w = ui::px(72.0, s);
+    let done_h = ui::px(30.0, s);
+    let done_top = footer_top + ((h - footer_top) - done_h) / 2;
+    let done = RECT {
+        left: card_r - done_w,
+        top: done_top,
+        right: card_r,
+        bottom: done_top + done_h,
+    };
+    let status = RECT {
+        left: card_l,
+        top: footer_top,
+        right: done.left - ui::px(12.0, s),
+        bottom: h,
+    };
+
+    // 控件 helper：内容区按滚动偏移整体上移，绘制时裁剪到 viewport
+    let dy = -scroll;
+    let ct = viewport.top + dy;
     let row = |top: i32, i: i32| -> RECT {
         RECT {
             left: card_l,
@@ -196,43 +378,27 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32) -> Layout {
             bottom: top + (i + 1) * row_h,
         }
     };
-
-    let row_hotkey = row(c1t, 0);
-    let row_limit = row(c1t, 1);
-    let row_auto = row(c1t, 2);
-    let row_rules = row(c1t, 3);
-    let row_pause = row(c2t, 0);
-    let row_clean = row(c2t, 1);
-    let row_mask = row(c2t, 2);
-    let row_burn = row(c2t, 3);
-    let row_retention = row(c3t, 0);
-    let row_maxmb = row(c3t, 1);
-    let row_clear = RECT {
+    let card_top = RECT {
         left: card_l,
-        top: c3t + 2 * row_h,
+        top: ct,
         right: card_r,
-        bottom: c3t + 2 * row_h + rh52,
+        bottom: ct,
     };
-    let row_dir = RECT {
-        left: card_l,
-        top: row_clear.bottom,
-        right: card_r,
-        bottom: c3b,
+    let hotkey_for = |row: RECT| -> RECT {
+        let hk_w = ui::px(140.0, s);
+        let hk_h = ui::px(28.0, s);
+        let top = row.top + (row_h - hk_h) / 2;
+        RECT {
+            left: card_r - ui::px(14.0, s) - hk_w,
+            top,
+            right: card_r - ui::px(14.0, s),
+            bottom: top + hk_h,
+        }
     };
-
-    let hotkey_w = ui::px(140.0, s);
-    let hotkey_h = ui::px(28.0, s);
-    let hotkey = RECT {
-        left: card_r - ui::px(14.0, s) - hotkey_w,
-        top: row_hotkey.top + (row_h - hotkey_h) / 2,
-        right: card_r - ui::px(14.0, s),
-        bottom: row_hotkey.top + (row_h - hotkey_h) / 2 + hotkey_h,
-    };
-
-    let seg_w = ui::px(56.0, s);
-    let seg_h = ui::px(26.0, s);
-    let seg_right = card_r - ui::px(14.0, s);
     let segs = |row: RECT| -> [RECT; 4] {
+        let seg_w = ui::px(56.0, s);
+        let seg_h = ui::px(26.0, s);
+        let seg_right = card_r - ui::px(14.0, s);
         let seg_top = row.top + (row_h - seg_h) / 2;
         let mut out = [RECT::default(); 4];
         for (i, r) in out.iter_mut().enumerate() {
@@ -246,104 +412,192 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32) -> Layout {
         }
         out
     };
-    let seg_limit = segs(row_limit);
-    let seg_burn = segs(row_burn);
-    let seg_retention = segs(row_retention);
-    let seg_maxmb = segs(row_maxmb);
-
-    let tw = ui::px(44.0, s);
-    let th = ui::px(24.0, s);
     let toggle_for = |row: RECT| -> RECT {
+        let tw = ui::px(44.0, s);
+        let th = ui::px(24.0, s);
+        let top = row.top + (row_h - th) / 2;
         RECT {
             left: card_r - ui::px(14.0, s) - tw,
-            top: row.top + (row_h - th) / 2,
+            top,
             right: card_r - ui::px(14.0, s),
-            bottom: row.top + (row_h - th) / 2 + th,
+            bottom: top + th,
         }
     };
-    let toggle_auto = toggle_for(row_auto);
-    let toggle_rules = toggle_for(row_rules);
-    let toggle_pause = toggle_for(row_pause);
-    let toggle_clean = toggle_for(row_clean);
-    let toggle_mask = toggle_for(row_mask);
-
-    let clear_w = ui::px(68.0, s);
-    let clear_h = ui::px(28.0, s);
-    let clear = RECT {
-        left: card_r - ui::px(14.0, s) - clear_w,
-        top: row_clear.top + (rh52 - clear_h) / 2,
-        right: card_r - ui::px(14.0, s),
-        bottom: row_clear.top + (rh52 - clear_h) / 2 + clear_h,
+    let btn_for = |row: RECT, row_h_total: i32, bw: f32, bh: f32| -> RECT {
+        let w_ = ui::px(bw, s);
+        let h_ = ui::px(bh, s);
+        let top = row.top + (row_h_total - h_) / 2;
+        RECT {
+            left: card_r - ui::px(14.0, s) - w_,
+            top,
+            right: card_r - ui::px(14.0, s),
+            bottom: top + h_,
+        }
     };
 
-    let od_w = ui::px(96.0, s);
-    let od_h = ui::px(30.0, s);
-    let open_dir = RECT {
-        left: card_r - ui::px(14.0, s) - od_w,
-        top: row_dir.top + (rh52 - od_h) / 2,
-        right: card_r - ui::px(14.0, s),
-        bottom: row_dir.top + (rh52 - od_h) / 2 + od_h,
+    let mut cards = [RECT::default(); 2];
+    let mut card_count = 0usize;
+    let mut footnote = RECT::default();
+    let mut row_hotkey = RECT::default();
+    let mut hotkey = RECT::default();
+    let mut row_auto = RECT::default();
+    let mut toggle_auto = RECT::default();
+    let mut row_pause = RECT::default();
+    let mut toggle_pause = RECT::default();
+    let mut row_rules = RECT::default();
+    let mut toggle_rules = RECT::default();
+    let mut row_clean = RECT::default();
+    let mut toggle_clean = RECT::default();
+    let mut row_mask = RECT::default();
+    let mut toggle_mask = RECT::default();
+    let mut row_burn = RECT::default();
+    let mut seg_burn = [RECT::default(); 4];
+    let mut row_limit = RECT::default();
+    let mut seg_limit = [RECT::default(); 4];
+    let mut row_retention = RECT::default();
+    let mut seg_retention = [RECT::default(); 4];
+    let mut row_maxmb = RECT::default();
+    let mut seg_maxmb = [RECT::default(); 4];
+    let mut row_clear = RECT::default();
+    let mut clear = RECT::default();
+    let mut row_dir = RECT::default();
+    let mut open_dir = RECT::default();
+    let mut row_ver = RECT::default();
+    let mut ver_value = RECT::default();
+    let mut row_offline = RECT::default();
+    let mut row_license = RECT::default();
+
+    let note_rect = |card: RECT| -> RECT {
+        RECT {
+            left: label_left,
+            top: card.bottom + ui::px(12.0, s),
+            right: card_r,
+            bottom: card.bottom + ui::px(32.0, s),
+        }
     };
 
-    // 底部操作条固定在窗口底边，不随内容滚动
-    let done_w = ui::px(72.0, s);
-    let done_h = ui::px(30.0, s);
-    let done_top = footer_top + ((h - footer_top) - done_h) / 2;
-    let done = RECT {
-        left: card_r - done_w,
-        top: done_top,
-        right: card_r,
-        bottom: done_top + done_h,
-    };
-
-    let close_d = ui::px(28.0, s);
-    let close = RECT {
-        left: w - ui::px(24.0, s) - close_d,
-        top: ui::px(16.0, s),
-        right: w - ui::px(24.0, s),
-        bottom: ui::px(16.0, s) + close_d,
-    };
-
-    let status = RECT {
-        left: card_l,
-        top: footer_top,
-        right: done.left - ui::px(12.0, s),
-        bottom: h,
-    };
+    match group {
+        0 => {
+            let c1 = RECT { bottom: ct + 3 * row_h, ..card_top };
+            cards[0] = c1;
+            card_count = 1;
+            row_hotkey = row(ct, 0);
+            row_auto = row(ct, 1);
+            row_pause = row(ct, 2);
+            hotkey = hotkey_for(row_hotkey);
+            toggle_auto = toggle_for(row_auto);
+            toggle_pause = toggle_for(row_pause);
+        }
+        1 => {
+            let c1 = RECT { bottom: ct + 2 * row_h, ..card_top };
+            cards[0] = c1;
+            card_count = 1;
+            row_rules = row(ct, 0);
+            row_clean = row(ct, 1);
+            toggle_rules = toggle_for(row_rules);
+            toggle_clean = toggle_for(row_clean);
+            footnote = note_rect(c1);
+        }
+        2 => {
+            let c1 = RECT { bottom: ct + 2 * row_h, ..card_top };
+            cards[0] = c1;
+            card_count = 1;
+            row_mask = row(ct, 0);
+            row_burn = row(ct, 1);
+            toggle_mask = toggle_for(row_mask);
+            seg_burn = segs(row_burn);
+            footnote = note_rect(c1);
+        }
+        3 => {
+            let c1 = RECT { bottom: ct + 3 * row_h, ..card_top };
+            let c2t = ct + 3 * row_h + gap;
+            let c2 = RECT {
+                left: card_l,
+                top: c2t,
+                right: card_r,
+                bottom: c2t + 2 * rh52,
+            };
+            cards[0] = c1;
+            cards[1] = c2;
+            card_count = 2;
+            row_limit = row(ct, 0);
+            row_retention = row(ct, 1);
+            row_maxmb = row(ct, 2);
+            seg_limit = segs(row_limit);
+            seg_retention = segs(row_retention);
+            seg_maxmb = segs(row_maxmb);
+            row_clear = RECT {
+                left: card_l,
+                top: c2t,
+                right: card_r,
+                bottom: c2t + rh52,
+            };
+            row_dir = RECT {
+                left: card_l,
+                top: c2t + rh52,
+                right: card_r,
+                bottom: c2t + 2 * rh52,
+            };
+            clear = btn_for(row_clear, rh52, 68.0, 28.0);
+            open_dir = btn_for(row_dir, rh52, 96.0, 30.0);
+        }
+        4 => {
+            let c1 = RECT { bottom: ct + 3 * row_h, ..card_top };
+            cards[0] = c1;
+            card_count = 1;
+            row_ver = row(ct, 0);
+            row_offline = row(ct, 1);
+            row_license = row(ct, 2);
+            ver_value = RECT {
+                left: card_r - ui::px(160.0, s),
+                top: row_ver.top,
+                right: card_r - ui::px(14.0, s),
+                bottom: row_ver.bottom,
+            };
+        }
+        _ => {}
+    }
 
     Layout {
+        wide,
+        sidebar,
+        nav,
         close,
         footer,
         viewport,
-        cards: [
-            RECT { left: card_l, top: c1t, right: card_r, bottom: c1b },
-            RECT { left: card_l, top: c2t, right: card_r, bottom: c2b },
-            RECT { left: card_l, top: c3t, right: card_r, bottom: c3b },
-        ],
+        title,
+        desc,
+        cards,
+        card_count,
+        footnote,
         row_hotkey,
-        row_limit,
-        row_auto,
-        row_rules,
-        row_pause,
-        row_clean,
-        row_mask,
-        row_burn,
-        row_retention,
-        row_maxmb,
-        row_clear,
-        row_dir,
         hotkey,
-        seg_limit,
-        seg_burn,
-        seg_retention,
-        seg_maxmb,
+        row_auto,
         toggle_auto,
-        toggle_rules,
+        row_pause,
         toggle_pause,
+        row_rules,
+        toggle_rules,
+        row_clean,
         toggle_clean,
+        row_mask,
         toggle_mask,
+        row_burn,
+        seg_burn,
+        row_limit,
+        seg_limit,
+        row_retention,
+        seg_retention,
+        row_maxmb,
+        seg_maxmb,
+        row_clear,
         clear,
+        row_dir,
         open_dir,
+        row_ver,
+        ver_value,
+        row_offline,
+        row_license,
         done,
         status,
     }
@@ -418,7 +672,7 @@ unsafe fn draw_segment(
 }
 
 fn two_line(row: RECT, s: f32) -> (RECT, RECT) {
-    let left = ui::px(40.0, s);
+    let left = row.left + ui::px(16.0, s);
     (
         RECT {
             left,
@@ -435,277 +689,249 @@ fn two_line(row: RECT, s: f32) -> (RECT, RECT) {
     )
 }
 
-/// 卡片区与全部设置行；外层已按 viewport 裁剪
-unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32) {
+/// 卡片区与当前分组的全部设置行；外层已按 viewport 裁剪
+unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
     let th = &app.theme;
-    let label_left = ui::px(40.0, s);
-
-    for c in l.cards {
-        ui::fill_round(hdc, c, ui::px(12.0, s), th.field);
-    }
-
-    // 行分隔线
+    let label_left = l.cards[0].left + ui::px(16.0, s);
     let sep_h = ui::px(1.0, s).max(1);
-    let sep = |top: i32| RECT {
-        left: l.cards[0].left + ui::px(16.0, s),
-        top,
-        right: l.cards[0].right - ui::px(16.0, s),
-        bottom: top + sep_h,
-    };
-    let row_h = ui::px(44.0, s);
-    let rh52 = ui::px(52.0, s);
-    for i in 1..4 {
-        ui::fill_rect(hdc, sep(l.cards[0].top + i * row_h), th.separator);
-        ui::fill_rect(hdc, sep(l.cards[1].top + i * row_h), th.separator);
-    }
-    ui::fill_rect(hdc, sep(l.cards[2].top + row_h), th.separator);
-    ui::fill_rect(hdc, sep(l.cards[2].top + 2 * row_h), th.separator);
-    ui::fill_rect(hdc, sep(l.cards[2].top + 2 * row_h + rh52), th.separator);
 
-    // 行 1：呼出快捷键
-    ui::draw_text(
-        hdc,
-        "呼出快捷键",
-        RECT {
-            left: label_left,
-            top: l.row_hotkey.top,
-            right: l.hotkey.left - ui::px(12.0, s),
-            bottom: l.row_hotkey.bottom,
-        },
-        &app.fonts.body,
-        th.text,
-        DT_LEFT | DT_VCENTER,
-    );
-    ui::fill_round(hdc, l.hotkey, ui::px(8.0, s), th.bg);
-    if app.settings_recording {
-        ui::stroke_round(hdc, l.hotkey, ui::px(8.0, s), th.accent, ui::px(2.0, s).max(1));
+    for c in l.cards.iter().take(l.card_count) {
+        ui::fill_round(hdc, *c, ui::px(12.0, s), th.field);
+    }
+    // 行分隔线画在每一行底边内侧
+    let sep_at = |y: i32, card: RECT| {
+        ui::fill_rect(
+            hdc,
+            RECT {
+                left: card.left + ui::px(16.0, s),
+                top: y - sep_h,
+                right: card.right - ui::px(16.0, s),
+                bottom: y,
+            },
+            th.separator,
+        );
+    };
+
+    let draw_label = |text: &str, row: RECT, right: i32, font: &windows::Win32::Graphics::Gdi::HFONT| {
         ui::draw_text(
             hdc,
-            "请按下按键…",
-            l.hotkey,
-            &app.fonts.meta,
+            text,
+            RECT {
+                left: row.left + ui::px(16.0, s),
+                top: row.top,
+                right,
+                bottom: row.bottom,
+            },
+            font,
             th.text,
-            DT_CENTER | DT_VCENTER,
+            DT_LEFT | DT_VCENTER,
         );
-    } else {
-        ui::stroke_round(hdc, l.hotkey, ui::px(8.0, s), th.separator, 1);
-        let hk = app.hotkey_text();
-        ui::draw_text(hdc, &hk, l.hotkey, &app.fonts.body, th.text, DT_CENTER | DT_VCENTER);
+    };
+
+    match group {
+        0 => {
+            sep_at(l.row_auto.top, l.cards[0]);
+            sep_at(l.row_pause.top, l.cards[0]);
+            draw_label("呼出快捷键", l.row_hotkey, l.hotkey.left - ui::px(12.0, s), &app.fonts.body);
+            ui::fill_round(hdc, l.hotkey, ui::px(8.0, s), th.bg);
+            if app.settings_recording {
+                ui::stroke_round(hdc, l.hotkey, ui::px(8.0, s), th.accent, ui::px(2.0, s).max(1));
+                ui::draw_text(
+                    hdc,
+                    "请按下按键…",
+                    l.hotkey,
+                    &app.fonts.meta,
+                    th.text,
+                    DT_CENTER | DT_VCENTER,
+                );
+            } else {
+                ui::stroke_round(hdc, l.hotkey, ui::px(8.0, s), th.separator, 1);
+                let hk = app.hotkey_text();
+                ui::draw_text(hdc, &hk, l.hotkey, &app.fonts.body, th.text, DT_CENTER | DT_VCENTER);
+            }
+            let (t, d) = two_line(l.row_auto, s);
+            ui::draw_text(hdc, "开机自启动", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+            ui::draw_text(hdc, "登录 Windows 后自动运行", d, &app.fonts.small, th.secondary, DT_LEFT | DT_VCENTER);
+            draw_toggle(hdc, l.toggle_auto, app.autostart_enabled(), th, s);
+            let (t, d) = two_line(l.row_pause, s);
+            ui::draw_text(hdc, "暂停监听", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+            ui::draw_text(hdc, "开启后不再记录新的复制内容", d, &app.fonts.small, th.secondary, DT_LEFT | DT_VCENTER);
+            draw_toggle(hdc, l.toggle_pause, app.paused, th, s);
+        }
+        1 => {
+            sep_at(l.row_clean.top, l.cards[0]);
+            let (t, d) = two_line(l.row_rules, s);
+            ui::draw_text(hdc, "自动规则", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+            ui::draw_text(
+                hdc,
+                "按来源打标签，验证码自动置顶",
+                d,
+                &app.fonts.small,
+                th.secondary,
+                DT_LEFT | DT_VCENTER,
+            );
+            draw_toggle(hdc, l.toggle_rules, app.config.auto_rules, th, s);
+            let (t, d) = two_line(l.row_clean, s);
+            ui::draw_text(hdc, "链接净化", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+            ui::draw_text(
+                hdc,
+                "自动去掉 utm_*、spm 等追踪参数",
+                d,
+                &app.fonts.small,
+                th.secondary,
+                DT_LEFT | DT_VCENTER,
+            );
+            draw_toggle(hdc, l.toggle_clean, app.config.clean_links, th, s);
+            ui::draw_text(
+                hdc,
+                GROUP_1_FOOTNOTE,
+                l.footnote,
+                &app.fonts.small,
+                th.secondary,
+                DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+            );
+        }
+        2 => {
+            sep_at(l.row_burn.top, l.cards[0]);
+            let (t, d) = two_line(l.row_mask, s);
+            ui::draw_text(hdc, "敏感信息遮罩", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+            ui::draw_text(
+                hdc,
+                "手机号、证件、银行卡、密钥等打码",
+                d,
+                &app.fonts.small,
+                th.secondary,
+                DT_LEFT | DT_VCENTER,
+            );
+            draw_toggle(hdc, l.toggle_mask, app.config.mask_sensitive, th, s);
+            draw_label("敏感自动清除", l.row_burn, l.seg_burn[0].left - ui::px(10.0, s), &app.fonts.body);
+            let burn_selected = BURN_OPTIONS
+                .iter()
+                .position(|&n| n == app.config.burn_secs)
+                .unwrap_or(0);
+            draw_segment(app, hdc, &l.seg_burn, ["关闭", "30秒", "1分", "5分"], burn_selected, s);
+            ui::draw_text(
+                hdc,
+                GROUP_2_FOOTNOTE,
+                l.footnote,
+                &app.fonts.small,
+                th.secondary,
+                DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+            );
+        }
+        3 => {
+            sep_at(l.row_retention.top, l.cards[0]);
+            sep_at(l.row_maxmb.top, l.cards[0]);
+            sep_at(l.row_dir.top, l.cards[1]);
+            draw_label("历史上限", l.row_limit, l.seg_limit[0].left - ui::px(10.0, s), &app.fonts.body);
+            let limit_selected = HISTORY_LIMITS
+                .iter()
+                .position(|&n| n == app.config.history_limit)
+                .unwrap_or(1);
+            draw_segment(
+                app,
+                hdc,
+                &l.seg_limit,
+                [
+                    &HISTORY_LIMITS[0].to_string(),
+                    &HISTORY_LIMITS[1].to_string(),
+                    &HISTORY_LIMITS[2].to_string(),
+                    &HISTORY_LIMITS[3].to_string(),
+                ],
+                limit_selected,
+                s,
+            );
+            draw_label("历史保留", l.row_retention, l.seg_retention[0].left - ui::px(10.0, s), &app.fonts.body);
+            let ret_selected = RETENTION_DAYS
+                .iter()
+                .position(|&n| n == app.config.retention_days)
+                .unwrap_or(3);
+            draw_segment(app, hdc, &l.seg_retention, ["7天", "30天", "90天", "永久"], ret_selected, s);
+            draw_label("容量上限", l.row_maxmb, l.seg_maxmb[0].left - ui::px(10.0, s), &app.fonts.body);
+            let mb_selected = MAX_MB_OPTIONS
+                .iter()
+                .position(|&n| n == app.config.max_mb)
+                .unwrap_or(3);
+            draw_segment(app, hdc, &l.seg_maxmb, ["50M", "100M", "200M", "不限"], mb_selected, s);
+
+            let (t, d) = two_line(l.row_clear, s);
+            ui::draw_text(hdc, "清空全部历史", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+            ui::draw_text(
+                hdc,
+                "删除所有文字与图片记录，不可恢复",
+                d,
+                &app.fonts.small,
+                th.secondary,
+                DT_LEFT | DT_VCENTER,
+            );
+            draw_button(hdc, l.clear, "清空…", th.danger_fill, WHITE, None, app);
+
+            ui::draw_text(
+                hdc,
+                "存储位置",
+                RECT {
+                    left: label_left,
+                    top: l.row_dir.top + ui::px(4.0, s),
+                    right: l.open_dir.left - ui::px(10.0, s),
+                    bottom: l.row_dir.top + ui::px(24.0, s),
+                },
+                &app.fonts.body,
+                th.text,
+                DT_LEFT | DT_VCENTER,
+            );
+            let path = app.store.data_dir.to_string_lossy().to_string();
+            ui::draw_text(
+                hdc,
+                &path,
+                RECT {
+                    left: label_left,
+                    top: l.row_dir.top + ui::px(23.0, s),
+                    right: l.open_dir.left - ui::px(10.0, s),
+                    bottom: l.row_dir.bottom - ui::px(4.0, s),
+                },
+                &app.fonts.small,
+                th.secondary,
+                DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+            );
+            draw_button(hdc, l.open_dir, "打开文件夹", th.bg, th.text, Some(th.separator), app);
+        }
+        4 => {
+            sep_at(l.row_offline.top, l.cards[0]);
+            sep_at(l.row_license.top, l.cards[0]);
+            draw_label("版本", l.row_ver, l.ver_value.left - ui::px(10.0, s), &app.fonts.body);
+            let ver = format!("轻贴 v{}", env!("CARGO_PKG_VERSION"));
+            ui::draw_text(hdc, &ver, l.ver_value, &app.fonts.meta, th.secondary, DT_RIGHT | DT_VCENTER);
+            let (t, d) = two_line(l.row_offline, s);
+            ui::draw_text(hdc, "离线运行", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+            ui::draw_text(
+                hdc,
+                "不联网、无账号，剪贴板数据只保存在本机",
+                d,
+                &app.fonts.small,
+                th.secondary,
+                DT_LEFT | DT_VCENTER,
+            );
+            let (t, d) = two_line(l.row_license, s);
+            ui::draw_text(hdc, "开源许可", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+            ui::draw_text(
+                hdc,
+                "MIT License · 源码与问题反馈见 GitHub 仓库",
+                d,
+                &app.fonts.small,
+                th.secondary,
+                DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+            );
+        }
+        _ => {}
     }
-
-    // 行 2：历史上限
-    ui::draw_text(
-        hdc,
-        "历史上限",
-        RECT {
-            left: label_left,
-            top: l.row_limit.top,
-            right: l.seg_limit[0].left - ui::px(10.0, s),
-            bottom: l.row_limit.bottom,
-        },
-        &app.fonts.body,
-        th.text,
-        DT_LEFT | DT_VCENTER,
-    );
-    let limit_selected = HISTORY_LIMITS
-        .iter()
-        .position(|&n| n == app.config.history_limit)
-        .unwrap_or(1);
-    draw_segment(
-        app,
-        hdc,
-        &l.seg_limit,
-        [
-            &HISTORY_LIMITS[0].to_string(),
-            &HISTORY_LIMITS[1].to_string(),
-            &HISTORY_LIMITS[2].to_string(),
-            &HISTORY_LIMITS[3].to_string(),
-        ],
-        limit_selected,
-        s,
-    );
-
-    // 行 3：开机自启动
-    let (t, d) = two_line(l.row_auto, s);
-    ui::draw_text(hdc, "开机自启动", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
-    ui::draw_text(hdc, "登录 Windows 后自动运行", d, &app.fonts.small, th.secondary, DT_LEFT | DT_VCENTER);
-    draw_toggle(hdc, l.toggle_auto, app.autostart_enabled(), th, s);
-
-    // 行 4：自动规则
-    let (t, d) = two_line(l.row_rules, s);
-    ui::draw_text(hdc, "自动规则", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
-    ui::draw_text(
-        hdc,
-        "按来源打标签，验证码自动置顶",
-        d,
-        &app.fonts.small,
-        th.secondary,
-        DT_LEFT | DT_VCENTER,
-    );
-    draw_toggle(hdc, l.toggle_rules, app.config.auto_rules, th, s);
-
-    // 卡片 2 行 1：暂停监听
-    let (t, d) = two_line(l.row_pause, s);
-    ui::draw_text(hdc, "暂停监听", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
-    ui::draw_text(hdc, "开启后不再记录新的复制内容", d, &app.fonts.small, th.secondary, DT_LEFT | DT_VCENTER);
-    draw_toggle(hdc, l.toggle_pause, app.paused, th, s);
-
-    // 卡片 2 行 2：链接净化
-    let (t, d) = two_line(l.row_clean, s);
-    ui::draw_text(hdc, "链接净化", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
-    ui::draw_text(
-        hdc,
-        "自动去掉 utm_*、spm 等追踪参数",
-        d,
-        &app.fonts.small,
-        th.secondary,
-        DT_LEFT | DT_VCENTER,
-    );
-    draw_toggle(hdc, l.toggle_clean, app.config.clean_links, th, s);
-
-    // 卡片 2 行 3：敏感信息遮罩
-    let (t, d) = two_line(l.row_mask, s);
-    ui::draw_text(hdc, "敏感信息遮罩", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
-    ui::draw_text(
-        hdc,
-        "手机号、证件、银行卡、密钥等打码",
-        d,
-        &app.fonts.small,
-        th.secondary,
-        DT_LEFT | DT_VCENTER,
-    );
-    draw_toggle(hdc, l.toggle_mask, app.config.mask_sensitive, th, s);
-
-    // 卡片 2 行 4：敏感自动清除
-    ui::draw_text(
-        hdc,
-        "敏感自动清除",
-        RECT {
-            left: label_left,
-            top: l.row_burn.top,
-            right: l.seg_burn[0].left - ui::px(10.0, s),
-            bottom: l.row_burn.bottom,
-        },
-        &app.fonts.body,
-        th.text,
-        DT_LEFT | DT_VCENTER,
-    );
-    let burn_selected = BURN_OPTIONS
-        .iter()
-        .position(|&n| n == app.config.burn_secs)
-        .unwrap_or(0);
-    draw_segment(
-        app,
-        hdc,
-        &l.seg_burn,
-        ["关闭", "30秒", "1分", "5分"],
-        burn_selected,
-        s,
-    );
-
-    // 卡片 3 行 1：历史保留
-    ui::draw_text(
-        hdc,
-        "历史保留",
-        RECT {
-            left: label_left,
-            top: l.row_retention.top,
-            right: l.seg_retention[0].left - ui::px(10.0, s),
-            bottom: l.row_retention.bottom,
-        },
-        &app.fonts.body,
-        th.text,
-        DT_LEFT | DT_VCENTER,
-    );
-    let ret_selected = RETENTION_DAYS
-        .iter()
-        .position(|&n| n == app.config.retention_days)
-        .unwrap_or(3);
-    draw_segment(
-        app,
-        hdc,
-        &l.seg_retention,
-        ["7天", "30天", "90天", "永久"],
-        ret_selected,
-        s,
-    );
-
-    // 卡片 3 行 2：容量上限
-    ui::draw_text(
-        hdc,
-        "容量上限",
-        RECT {
-            left: label_left,
-            top: l.row_maxmb.top,
-            right: l.seg_maxmb[0].left - ui::px(10.0, s),
-            bottom: l.row_maxmb.bottom,
-        },
-        &app.fonts.body,
-        th.text,
-        DT_LEFT | DT_VCENTER,
-    );
-    let mb_selected = MAX_MB_OPTIONS
-        .iter()
-        .position(|&n| n == app.config.max_mb)
-        .unwrap_or(3);
-    draw_segment(
-        app,
-        hdc,
-        &l.seg_maxmb,
-        ["50M", "100M", "200M", "不限"],
-        mb_selected,
-        s,
-    );
-
-    // 卡片 3 行 3：清空全部历史
-    let (t, d) = two_line(l.row_clear, s);
-    ui::draw_text(hdc, "清空全部历史", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
-    ui::draw_text(
-        hdc,
-        "删除所有文字与图片记录，不可恢复",
-        d,
-        &app.fonts.small,
-        th.secondary,
-        DT_LEFT | DT_VCENTER,
-    );
-    draw_button(hdc, l.clear, "清空…", th.danger_fill, WHITE, None, app);
-
-    // 卡片 3 行 4：存储位置
-    ui::draw_text(
-        hdc,
-        "存储位置",
-        RECT {
-            left: label_left,
-            top: l.row_dir.top + ui::px(4.0, s),
-            right: l.open_dir.left - ui::px(10.0, s),
-            bottom: l.row_dir.top + ui::px(24.0, s),
-        },
-        &app.fonts.body,
-        th.text,
-        DT_LEFT | DT_VCENTER,
-    );
-    let path = app.store.data_dir.to_string_lossy().to_string();
-    ui::draw_text(
-        hdc,
-        &path,
-        RECT {
-            left: label_left,
-            top: l.row_dir.top + ui::px(23.0, s),
-            right: l.open_dir.left - ui::px(10.0, s),
-            bottom: l.row_dir.bottom - ui::px(4.0, s),
-        },
-        &app.fonts.small,
-        th.secondary,
-        DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
-    );
-    draw_button(hdc, l.open_dir, "打开文件夹", th.bg, th.text, Some(th.separator), app);
 }
 
 unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
     let th = &app.theme;
     let s = app.scale;
-    let scroll = app.settings_scroll.clamp(0, max_scroll(h, s));
-    let l = layout(w, h, s, scroll);
+    let group = app.settings_group.min(GROUP_COUNT - 1);
+    let scroll = app.settings_scroll.clamp(0, max_scroll(w, h, s, group));
+    let l = layout(w, h, s, scroll, group);
 
     let bg = RECT {
         left: 0,
@@ -714,31 +940,105 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         bottom: h,
     };
     ui::fill_rect(hdc, bg, th.bg);
-    ui::stroke_round(hdc, bg, ui::px(14.0, s), th.separator, 1);
 
-    // 标题区（固定）
+    // 导航：宽模式左侧分组栏，窄模式顶部标签
+    if l.wide {
+        ui::fill_rect(hdc, l.sidebar, th.field);
+        let sep_w = ui::px(1.0, s).max(1);
+        ui::fill_rect(
+            hdc,
+            RECT {
+                left: l.sidebar.right,
+                top: 0,
+                right: l.sidebar.right + sep_w,
+                bottom: h,
+            },
+            th.separator,
+        );
+        ui::draw_text(
+            hdc,
+            "设置",
+            RECT {
+                left: ui::px(22.0, s),
+                top: ui::px(22.0, s),
+                right: l.sidebar.right - ui::px(12.0, s),
+                bottom: ui::px(48.0, s),
+            },
+            &app.fonts.heading,
+            th.text,
+            DT_LEFT | DT_VCENTER,
+        );
+        for (i, item) in l.nav.iter().enumerate() {
+            let selected = i == group;
+            if selected {
+                ui::fill_round(hdc, *item, ui::px(8.0, s), th.selected);
+            }
+            let text_rect = RECT {
+                left: item.left + ui::px(12.0, s),
+                top: item.top,
+                right: item.right - ui::px(8.0, s),
+                bottom: item.bottom,
+            };
+            ui::draw_text(
+                hdc,
+                GROUP_NAMES[i],
+                text_rect,
+                if selected { &app.fonts.semibold } else { &app.fonts.body },
+                if selected { th.selected_text } else { th.text },
+                DT_LEFT | DT_VCENTER,
+            );
+        }
+    } else {
+        // 标题「设置」
+        ui::draw_text(
+            hdc,
+            "设置",
+            RECT {
+                left: ui::px(24.0, s),
+                top: ui::px(8.0, s),
+                right: l.close.left - ui::px(12.0, s),
+                bottom: ui::px(38.0, s),
+            },
+            &app.fonts.heading,
+            th.text,
+            DT_LEFT | DT_VCENTER,
+        );
+        // 顶部标签条：整条轨道 + 选中胶囊
+        let track = RECT {
+            left: l.nav[0].left,
+            top: l.nav[0].top,
+            right: l.nav[GROUP_COUNT - 1].right,
+            bottom: l.nav[0].bottom,
+        };
+        ui::fill_round(hdc, track, ui::px(10.0, s), th.field);
+        for (i, item) in l.nav.iter().enumerate() {
+            let selected = i == group;
+            if selected {
+                let inner = RECT {
+                    left: item.left + ui::px(2.0, s),
+                    top: item.top + ui::px(2.0, s),
+                    right: item.right - ui::px(2.0, s),
+                    bottom: item.bottom - ui::px(2.0, s),
+                };
+                ui::fill_round(hdc, inner, ui::px(8.0, s), th.selected);
+            }
+            ui::draw_text(
+                hdc,
+                GROUP_NAMES[i],
+                *item,
+                &app.fonts.badge,
+                if selected { th.selected_text } else { th.text },
+                DT_CENTER | DT_VCENTER,
+            );
+        }
+    }
+
+    // 当前分组标题与说明
+    ui::draw_text(hdc, GROUP_NAMES[group], l.title, &app.fonts.heading, th.text, DT_LEFT | DT_VCENTER);
     ui::draw_text(
         hdc,
-        "设置",
-        RECT {
-            left: ui::px(24.0, s),
-            top: ui::px(12.0, s),
-            right: ui::px(300.0, s),
-            bottom: ui::px(40.0, s),
-        },
-        &app.fonts.heading,
-        th.text,
-        DT_LEFT | DT_VCENTER,
-    );
-    ui::draw_text(
-        hdc,
-        "更改会立即生效，保存在本机",
-        RECT {
-            left: ui::px(24.0, s),
-            top: ui::px(38.0, s),
-            right: l.close.left - ui::px(12.0, s),
-            bottom: ui::px(58.0, s),
-        },
+        GROUP_DESCS[group],
+        l.desc,
         &app.fonts.meta,
         th.secondary,
         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
@@ -766,7 +1066,7 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         l.viewport.right,
         l.viewport.bottom,
     );
-    paint_body(app, hdc, &l, s);
+    paint_body(app, hdc, &l, s, group);
     let _ = RestoreDC(hdc, saved);
 
     // 底部操作条（固定）
@@ -774,7 +1074,7 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
     ui::fill_rect(
         hdc,
         RECT {
-            left: ui::px(24.0, s),
+            left: l.footer.left + ui::px(24.0, s),
             top: l.footer.top,
             right: w - ui::px(24.0, s),
             bottom: l.footer.top + sep_h,
@@ -807,6 +1107,9 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
     if let Some(sb) = scrollbar(app, w, h) {
         ui::draw_scrollbar(hdc, &sb, s, th.scroll_bar, app.settings_drag.is_some());
     }
+
+    // 外框描边最后画，避免被侧栏底色盖住
+    ui::stroke_round(hdc, bg, ui::px(14.0, s), th.separator, 1);
 }
 
 unsafe fn paint_window(app: &App, target: HDC) {
@@ -886,8 +1189,9 @@ fn client_size(hwnd: HWND) -> (i32, i32) {
 unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
     let s = app.scale;
     let (w, h) = client_size(app.settings_hwnd);
-    clamp_scroll(app, h);
-    let l = layout(w, h, s, app.settings_scroll);
+    clamp_scroll(app, w, h);
+    let group = app.settings_group.min(GROUP_COUNT - 1);
+    let l = layout(w, h, s, app.settings_scroll, group);
 
     // 滚动条：滑块拖拽 / 点击轨道翻页
     if let Some(sb) = scrollbar(app, w, h) {
@@ -899,10 +1203,18 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
         if contains(sb.track, x, y) {
             let page = ((l.viewport.bottom - l.viewport.top) - ui::px(40.0, s)).max(ui::px(44.0, s));
             if y < sb.thumb.top {
-                scroll_by(app, -page, h);
+                scroll_by(app, -page, w, h);
             } else if y >= sb.thumb.bottom {
-                scroll_by(app, page, h);
+                scroll_by(app, page, w, h);
             }
+            return;
+        }
+    }
+
+    // 分组导航（侧栏项或顶部标签）
+    for (i, item) in l.nav.iter().enumerate() {
+        if contains(*item, x, y) {
+            switch_group(app, i);
             return;
         }
     }
@@ -911,13 +1223,12 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
         app.close_settings();
         return;
     }
-    if y >= l.footer.top {
+    if y >= l.footer.top || y < l.viewport.top || x < l.viewport.left {
         return;
     }
-    if y < l.viewport.top {
-        return;
-    }
-    if contains(l.row_hotkey, x, y) || contains(l.hotkey, x, y) {
+
+    // 通用
+    if hits(l.row_hotkey, x, y) || hits(l.hotkey, x, y) {
         if !app.settings_recording {
             app.suspend_hotkey();
             app.settings_recording = true;
@@ -934,16 +1245,7 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
         app.resume_hotkey();
         app.settings_note = None;
     }
-    for (i, seg) in l.seg_limit.iter().enumerate() {
-        if contains(*seg, x, y) {
-            let n = HISTORY_LIMITS[i];
-            app.set_history_limit(n);
-            app.settings_note = Some((format!("历史上限已改为 {n} 条"), false));
-            invalidate(app);
-            return;
-        }
-    }
-    if contains(l.row_auto, x, y) || contains(inflate(l.toggle_auto, ui::px(6.0, s)), x, y) {
+    if hits(l.row_auto, x, y) || hits(inflate(l.toggle_auto, ui::px(6.0, s)), x, y) {
         let on = !app.autostart_enabled();
         app.settings_note = Some(match app.set_autostart(on) {
             Ok(()) => (
@@ -955,17 +1257,7 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
         invalidate(app);
         return;
     }
-    if contains(l.row_rules, x, y) || contains(inflate(l.toggle_rules, ui::px(6.0, s)), x, y) {
-        let on = !app.config.auto_rules;
-        app.set_auto_rules(on);
-        app.settings_note = Some((
-            if on { "已开启自动规则".into() } else { "已关闭自动规则".into() },
-            false,
-        ));
-        invalidate(app);
-        return;
-    }
-    if contains(l.row_pause, x, y) || contains(inflate(l.toggle_pause, ui::px(6.0, s)), x, y) {
+    if hits(l.row_pause, x, y) || hits(inflate(l.toggle_pause, ui::px(6.0, s)), x, y) {
         app.toggle_paused();
         app.settings_note = Some((
             if app.paused {
@@ -978,7 +1270,19 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
         invalidate(app);
         return;
     }
-    if contains(l.row_clean, x, y) || contains(inflate(l.toggle_clean, ui::px(6.0, s)), x, y) {
+
+    // 内容处理
+    if hits(l.row_rules, x, y) || hits(inflate(l.toggle_rules, ui::px(6.0, s)), x, y) {
+        let on = !app.config.auto_rules;
+        app.set_auto_rules(on);
+        app.settings_note = Some((
+            if on { "已开启自动规则".into() } else { "已关闭自动规则".into() },
+            false,
+        ));
+        invalidate(app);
+        return;
+    }
+    if hits(l.row_clean, x, y) || hits(inflate(l.toggle_clean, ui::px(6.0, s)), x, y) {
         let on = !app.config.clean_links;
         app.set_clean_links(on);
         app.settings_note = Some((
@@ -988,7 +1292,9 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
         invalidate(app);
         return;
     }
-    if contains(l.row_mask, x, y) || contains(inflate(l.toggle_mask, ui::px(6.0, s)), x, y) {
+
+    // 隐私
+    if hits(l.row_mask, x, y) || hits(inflate(l.toggle_mask, ui::px(6.0, s)), x, y) {
         let on = !app.config.mask_sensitive;
         app.set_mask_sensitive(on);
         app.settings_note = Some((
@@ -999,7 +1305,7 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
         return;
     }
     for (i, seg) in l.seg_burn.iter().enumerate() {
-        if contains(*seg, x, y) {
+        if hits(*seg, x, y) {
             let v = BURN_OPTIONS[i];
             app.set_burn_secs(v);
             app.settings_note = Some((
@@ -1014,8 +1320,19 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
             return;
         }
     }
+
+    // 存储与清理
+    for (i, seg) in l.seg_limit.iter().enumerate() {
+        if hits(*seg, x, y) {
+            let n = HISTORY_LIMITS[i];
+            app.set_history_limit(n);
+            app.settings_note = Some((format!("历史上限已改为 {n} 条"), false));
+            invalidate(app);
+            return;
+        }
+    }
     for (i, seg) in l.seg_retention.iter().enumerate() {
-        if contains(*seg, x, y) {
+        if hits(*seg, x, y) {
             let v = RETENTION_DAYS[i];
             app.set_retention_days(v);
             app.settings_note = Some((
@@ -1031,7 +1348,7 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
         }
     }
     for (i, seg) in l.seg_maxmb.iter().enumerate() {
-        if contains(*seg, x, y) {
+        if hits(*seg, x, y) {
             let v = MAX_MB_OPTIONS[i];
             app.set_max_mb(v);
             app.settings_note = Some((
@@ -1046,7 +1363,7 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
             return;
         }
     }
-    if contains(inflate(l.clear, ui::px(4.0, s)), x, y) {
+    if hits(inflate(l.clear, ui::px(4.0, s)), x, y) {
         let cleared = app.clear_all_with_confirm(app.settings_hwnd);
         if cleared {
             app.settings_note = Some(("已清空全部历史".into(), false));
@@ -1054,7 +1371,7 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
         invalidate(app);
         return;
     }
-    if contains(inflate(l.open_dir, ui::px(4.0, s)), x, y) {
+    if hits(inflate(l.open_dir, ui::px(4.0, s)), x, y) {
         app.open_data_dir();
         return;
     }
@@ -1093,19 +1410,42 @@ unsafe fn handle_keydown(app: &mut App, vk: u16) -> bool {
         return true;
     }
     let s = app.scale;
-    let (_, h) = client_size(app.settings_hwnd);
-    if max_scroll(h, s) == 0 {
+    let (w, h) = client_size(app.settings_hwnd);
+    let group = app.settings_group.min(GROUP_COUNT - 1);
+    // Tab / Shift+Tab、← / → 切换分组；设置即时生效，切换只重绘
+    match vk {
+        0x09 => {
+            let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+            let next = if shift {
+                (group + GROUP_COUNT - 1) % GROUP_COUNT
+            } else {
+                (group + 1) % GROUP_COUNT
+            };
+            switch_group(app, next);
+            return true;
+        }
+        0x25 => {
+            switch_group(app, (group + GROUP_COUNT - 1) % GROUP_COUNT);
+            return true;
+        }
+        0x27 => {
+            switch_group(app, (group + 1) % GROUP_COUNT);
+            return true;
+        }
+        _ => {}
+    }
+    if max_scroll(w, h, s, group) == 0 {
         return false;
     }
-    let view_h = h - ui::px(FOOTER_H, s) - ui::px(CONTENT_TOP, s);
+    let view_h = h - ui::px(FOOTER_H, s) - header_bottom(w, s);
     let page = (view_h - ui::px(40.0, s)).max(ui::px(44.0, s));
     match vk {
-        0x21 => scroll_by(app, -page, h),             // PageUp
-        0x22 => scroll_by(app, page, h),              // PageDown
-        0x24 => scroll_to(app, 0, h),                 // Home
-        0x23 => scroll_to(app, max_scroll(h, s), h),  // End
-        0x26 => scroll_by(app, -ui::px(44.0, s), h),  // Up
-        0x28 => scroll_by(app, ui::px(44.0, s), h),   // Down
+        0x21 => scroll_by(app, -page, w, h),             // PageUp
+        0x22 => scroll_by(app, page, w, h),              // PageDown
+        0x24 => scroll_to(app, 0, w, h),                 // Home
+        0x23 => scroll_to(app, max_scroll(w, h, s, group), w, h), // End
+        0x26 => scroll_by(app, -ui::px(44.0, s), w, h),  // Up
+        0x28 => scroll_by(app, ui::px(44.0, s), w, h),   // Down
         _ => return false,
     }
     true
@@ -1162,7 +1502,7 @@ pub unsafe extern "system" fn settings_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            crate::dlog(app, &format!("settings click x={x} y={y} scroll={}", app.settings_scroll));
+            crate::dlog(app, &format!("settings click x={x} y={y} group={} scroll={}", app.settings_group, app.settings_scroll));
             handle_click(app, x, y);
             LRESULT(0)
         }
@@ -1171,11 +1511,11 @@ pub unsafe extern "system" fn settings_proc(
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
                 let s = app.scale;
                 let (w, h) = client_size(hwnd);
+                let group = app.settings_group.min(GROUP_COUNT - 1);
                 if let Some(sb) = scrollbar(app, w, h) {
                     let thumb_top = y - grab;
-                    app.settings_scroll =
-                        ui::scroll_from_thumb_top(sb.track, sb.content_h, sb.view_h, thumb_top, s)
-                            .clamp(0, max_scroll(h, s));
+                    app.settings_scroll = ui::scroll_from_thumb_top(sb.track, sb.content_h, sb.view_h, thumb_top, s)
+                        .clamp(0, max_scroll(w, h, s, group));
                     invalidate(app);
                 }
             }
@@ -1194,9 +1534,9 @@ pub unsafe extern "system" fn settings_proc(
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let (_, h) = client_size(hwnd);
+            let (w, h) = client_size(hwnd);
             let step = ui::px(WHEEL_STEP, app.scale);
-            scroll_by(app, -(delta / 120) * step, h);
+            scroll_by(app, -(delta / 120) * step, w, h);
             LRESULT(0)
         }
         WM_SIZE => {
@@ -1216,7 +1556,7 @@ pub unsafe extern "system" fn settings_proc(
                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
-            clamp_scroll(app, h);
+            clamp_scroll(app, w, h);
             invalidate(app);
             LRESULT(0)
         }
@@ -1269,8 +1609,15 @@ pub unsafe extern "system" fn settings_proc(
             if let Some(ht) = resize_hit(x, y, w, h, s) {
                 return LRESULT(ht as isize);
             }
-            let l = layout(w, h, s, 0);
-            if y < ui::px(60.0, s) && !contains(l.close, x, y) {
+            let l = layout(w, h, s, 0, app.settings_group.min(GROUP_COUNT - 1));
+            // 仅标题条可拖动窗口：宽模式为内容区顶部的分组标题带，窄模式为「设置」标题行；
+            // 分组导航与内容区保持 HTCLIENT，否则控件收不到点击
+            let drag_band = if l.wide {
+                y < l.viewport.top && x >= l.sidebar.right && !contains(l.close, x, y)
+            } else {
+                !contains(l.close, x, y) && y < l.nav[0].top && y >= ui::px(6.0, s)
+            };
+            if drag_band {
                 return LRESULT(2); // HTCAPTION
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
