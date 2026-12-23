@@ -96,8 +96,8 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 | `retention_days` | u32 | 0 | 7/30/90/0（永久） |
 | `max_mb` | u32 | 0 | 50/100/200/0（不限） |
 | `auto_rules` | bool | true | 自动标签与验证码置顶 |
-| `settings_w` | u32 | 0 | 设置窗口记忆宽度（逻辑像素），0 = 默认 500；非法值读取时归零 |
-| `settings_h` | u32 | 0 | 设置窗口记忆高度（逻辑像素），0 = 默认 720；非法值读取时归零 |
+| `settings_w` | u32 | 0 | 设置窗口记忆宽度（逻辑像素），0 = 默认 660；非法值读取时归零 |
+| `settings_h` | u32 | 0 | 设置窗口记忆高度（逻辑像素），0 = 默认 540；非法值读取时归零 |
 
 全部字段带 `#[serde(default)]`，旧版本配置文件可直接升级读取。新增字段必须照此处理，否则老用户配置会解析失败。
 
@@ -138,19 +138,29 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 
 | 常量 | 值 | 说明 |
 | --- | --- | --- |
-| `WIN_W` / `WIN_H` | 500 / 720 | 默认尺寸（内容完整展示，不出现滚动条） |
+| `WIN_W` / `WIN_H` | 660 / 540 | 默认尺寸（宽模式，左侧栏 + 当前分组完整展示，不出现滚动条） |
 | `MIN_W` / `MIN_H` | 420 / 360 | 最小尺寸，`WM_GETMINMAXINFO` + `WM_SIZE` 兜底双保险 |
-| `CONTENT_TOP` | 74 | 标题区高，滚动视口从这里开始 |
-| `CONTENT_H` | 580 | 卡片区总高（逻辑 74 → 654） |
+| `SIDEBAR_W` | 168 | 宽模式左侧分组栏宽；内容列左缘 = 侧栏宽 + 24 |
+| `SIDEBAR_BREAKPOINT` | 600 | 逻辑宽 ≥ 600 用左侧栏，< 600 换顶部标签（导航永不挤压内容区） |
+| `HEADER_WIDE_H` | 78 | 宽模式标题区（分组标题 + 说明）高，内容视口从 78 开始 |
+| `HEADER_NARROW_H` | 144 | 窄模式：标题行 + 顶部标签条 + 分组标题 / 说明，视口从 144 开始 |
 | `FOOTER_H` | 62 | 固定底部操作条（分隔线 + 提示/版本 + 完成） |
+| `ROW_H` / `ROW_H2` / `GAP` | 44 / 52 / 10 | 单行高 / 两行高行 / 卡片间距 |
 | `WHEEL_STEP` | 56 | 滚轮一格滚动距离 |
 | `RESIZE_BORDER` | 6 | 边缘缩放命中带 |
+| `GROUP_COUNT` / `GROUP_NAMES` | 5 组 | 通用、内容处理、隐私、存储与清理、关于 |
+| `group_content_h(g)` | 148/136/136/262/148 | 各组内容总高（含脚注与底部留白 16），超出视口即可滚动 |
 
-- `layout(w, h, s, scroll)` 全部由当前客户区宽高推导：内容元素统一加 `-scroll` 偏移并裁剪到 `viewport`（`SaveDC` + `IntersectClipRect` + `RestoreDC`），标题区与底部操作条不参与滚动。命中判定与绘制共用同一个 `Layout`。
+分组与收纳：0 通用（呼出快捷键、开机自启动、暂停监听）· 1 内容处理（自动规则、链接净化 + 内置规则脚注）· 2 隐私（敏感信息遮罩、敏感自动清除 + 明文存储脚注）· 3 存储与清理（历史上限 / 历史保留 / 容量上限卡片 + 清空全部历史 / 存储位置卡片）· 4 关于（版本、离线运行、开源许可）。`paint_body` 按 `settings_group` 只画当前组；未激活组的控件矩形保持 `RECT::default()`，命中用 `hits()`（空矩形直接 false），不能直接用 `contains`（默认 RECT 左上角 0..12 会误命中）。
+
+- `layout(w, h, s, scroll, group)` 全部由当前客户区宽高推导：宽模式侧栏项 `y = 72 + i·36`、高 32、左右各 12；窄模式标签条 `x = 24..w-24`、`y = 48..80`，5 等分（段间 2px 间隙），选中项为 `theme.selected` 胶囊。内容元素统一加 `-scroll` 偏移并裁剪到 `viewport`（`SaveDC` + `IntersectClipRect` + `RestoreDC`），导航、分组标题与底部操作条不参与滚动。命中判定与绘制共用同一个 `Layout`。
+- 滚动偏移按分组钳制：`max_scroll(w, h, s, group) = max(0, px(group_content_h) - (h - FOOTER_H - 头部高))`；切换分组时 `settings_scroll = 0` 且清空提示条。
+- 分组状态：`App::settings_group`（`usize`，默认 0）。分组在进程内记忆，重开设置窗口恢复上次查看的组（对齐 HIG「重开回到上次的 pane」）；不写入 `config.json`。分组切换即时生效：所有控件本就直写 `Config`，无暂存态。
+- 键盘切换：`Tab` / `Shift+Tab` / `←` / `→` 循环切组（`handle_keydown` 最前处理）；`↑/↓/PageUp/PageDown/Home/End` 仅在当前组可滚动时滚动。
 - 初始尺寸：`initial_size(work_w, work_h, saved_w, saved_h)` 把记忆尺寸钳进工作区（各留 16 逻辑像素），小屏不会把「完成」顶到屏幕外。自动收敛后的尺寸不写入 `config.json`。
-- 拖拽缩放：`WM_NCHITTEST` 先把 lparam 经 `ScreenToClient` 转客户区坐标，再判 6px 边缘带返回 `HTLEFT/HTRIGHT/HTTOP/HTBOTTOM/HT*角`，标题区其余位置 `HTCAPTION`；`WM_SETCURSOR` 按命中码切换 `IDC_SIZE*` 光标；`WM_EXITSIZEMOVE` 把当前客户区尺寸（逻辑像素）写入 `settings_w/settings_h`。
-- 滚动：`WM_MOUSEWHEEL`、`PageUp/PageDown/Home/End/↑/↓`、自绘滚动条（拖滑块 `ui::scroll_from_thumb_top`，点轨道翻页 `ui::scrollbar_geom`，绘制 `ui::draw_scrollbar`）。状态在 `App::settings_scroll`（物理像素）与 `App::settings_drag`（抓取点偏移）。
-- `ui.rs` 的滚动条组件是通用实现，v0.7.0 的全局自绘滚动条（第 8 项）直接复用。
+- 拖拽缩放：`WM_NCHITTEST` 先把 lparam 经 `ScreenToClient` 转客户区坐标，再判 6px 边缘带返回 `HTLEFT/HTRIGHT/HTTOP/HTBOTTOM/HT*角`；仅标题带返回 `HTCAPTION`（宽模式 `y < viewport.top 且 x ≥ 侧栏右缘`，窄模式 `y < 顶部标签条上缘`，均排除关闭按钮）——**不能把内容区整体当标题区，否则所有控件收不到 `WM_LBUTTONDOWN`**（#3 调测踩过）。`WM_SETCURSOR` 按命中码切换 `IDC_SIZE*` 光标；`WM_EXITSIZEMOVE` 把当前客户区尺寸（逻辑像素）写入 `settings_w/settings_h`。
+- 滚动：`WM_MOUSEWHEEL`、`PageUp/PageDown/Home/End/↑/↓`、自绘滚动条（拖滑块 `ui::scroll_from_thumb_top`，点轨道翻页 `ui::scrollbar_geom`，绘制 `ui::draw_scrollbar`）。滚动条轨道 `x = w-18..w-4`，`y = 头部高+4 .. h-FOOTER_H-4`。状态在 `App::settings_scroll`（物理像素）与 `App::settings_drag`（抓取点偏移）。
+- `ui.rs` 的滚动条组件是通用实现，v0.7.0 的全局自绘滚动条（ROADMAP 第 8 项）直接复用。
 
 ## 六、主题
 

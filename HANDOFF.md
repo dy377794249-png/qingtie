@@ -65,10 +65,10 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 
 | 文件 | 行数 | 职责 | 改动频率 |
 | --- | --- | --- | --- |
-| `src/main.rs` | 2291 | App 状态、窗口过程、热键、托盘、菜单、粘贴链路、队列、计时清理 | 高 |
+| `src/main.rs` | 2334 | App 状态、窗口过程、热键、托盘、菜单、粘贴链路、队列、计时清理 | 高 |
 | `src/ui.rs` | 1381 | 主面板自绘、主题令牌、字体、几何命中、缩略图、遮罩显示 | 高 |
 | `src/model.rs` | 1073 | 历史存储、配置、去重、搜索解析、淘汰策略 | 中 |
-| `src/settings.rs` | 1021 | 设置窗口（第二批要重构的就是这里） | 中 |
+| `src/settings.rs` | 1689 | 设置窗口（#2 滚动/缩放、#3 五组导航：`layout`/`paint_body`/`paint_content`/`handle_click`/`handle_keydown`/`settings_proc`） | 中 |
 | `src/preview.rs` | 703 | 预览/编辑窗口 | 中 |
 | `src/clipboard.rs` | 376 | 剪贴板读写：文本 / CF_HDROP / DIB / PNG / JPEG | 低 |
 | `src/sensitive.rs` | 338 | 敏感信息识别与打码 | 低 |
@@ -88,7 +88,7 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 | `ui::paint_window` | ui.rs | 面板全部绘制 |
 | `ui::row_action_at` / `hit_filter` / `hit_settings` | ui.rs:339/311/371 | 鼠标命中判定，改布局必须同步改这里 |
 | `model::Store::visible_indices` | model.rs | 搜索语法解析与过滤排序 |
-| `settings::paint_window` / `settings::layout` | settings.rs | 设置窗口绘制与布局（按客户区宽高 + 滚动偏移推导，v0.6.0 #2 起不再固定 500×712） |
+| `settings::paint_window` / `settings::layout` | settings.rs | 设置窗口绘制与布局（`layout(w, h, s, scroll, group)`，按客户区宽高 + 滚动偏移 + 当前分组推导；v0.6.0 #2 起可滚动/可缩放，不再固定 500×712；#3 起五组导航，宽 ≥600 左侧栏、<600 顶部标签） |
 
 窗口类名（自动化测试靠它找窗口，改名会打断测试）：`QingTiePanel`、`QingTieSettings`、`QingTiePreview`。
 
@@ -99,7 +99,7 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 | `QINGTIE_DEBUG` | 在 exe 同目录写 `debug.log` |
 | `QINGTIE_FORCE_DARK` / `QINGTIE_FORCE_LIGHT` | 强制主题，不改系统设置，用于深色验收 |
 | `QINGTIE_SIMULATE_UIPI` | 模拟管理员窗口拒绝粘贴，验证托盘提示分支 |
-| `QINGTIE_FORCE_WORK_AREA` | `宽x高`（逻辑像素），覆盖显示器工作区尺寸，用于小屏/高缩放验收（如 `1092x582` 模拟 1366×768@125%），不影响真实屏幕 |
+| `QINGTIE_FORCE_WORK_AREA` | `宽x高`（逻辑像素），覆盖显示器工作区尺寸，用于小屏/高缩放验收（如 `560x420` 验证收敛与窄模式，`1092x582` 模拟 1366×768@125%），不影响真实屏幕 |
 
 ## 五、未完成的工作
 
@@ -108,8 +108,8 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 ### 第二批 · v0.6.0（窗口适配与设置重构）
 
 1. 面板宽高固定 560×7 行，不可拖拽调整，无扩展视图。300 条历史只能在 7 行小窗里滚。
-2. 设置窗口固定 500×712 且不可滚动。125% 缩放下实际约 890px 高，1366×768 笔记本底部「完成」按钮超出屏幕，点不到。这是当前最严重的可用性缺陷。
-3. 设置为单页 12 行平铺，无分组标题与导航；「呼出快捷键 + 历史上限 + 开机自启 + 自动规则」四个不同维度硬凑在同一张卡片。
+2. ~~设置窗口固定 500×712 且不可滚动~~ —— 已完成（#2）：高度随工作区收敛、内容可滚动、可拖拽缩放并记忆尺寸（默认 500×720，最小 420×360）。
+3. ~~设置为单页 12 行平铺，无分组标题与导航~~ —— 已完成（#3）：五组导航（通用 / 内容处理 / 隐私 / 存储与清理 / 关于），默认 660×540，宽模式左侧栏、窄于 600 顶部标签，`Tab`/`←`/`→` 切换并记住上次分组。
 4. 危险操作「清空全部历史」与「存储位置」同卡片，无隔离；无「恢复默认设置」。
 5. 设置副标题写「更改会立即生效」却配「完成」按钮，语义冲突。
 6. 预览窗口固定 740×560，4 个字也给满高编辑区；提示文案写「点『复制』」但按钮实际叫「仅复制」。

@@ -7,8 +7,10 @@
 | `panel-light.png` | 浅色面板整体：搜索框、分类分段、类型图标列、状态胶囊、footer |
 | `panel-light-hover.png` | 悬停第二行，右端出现置顶/预览/仅复制/删除四个按钮 |
 | `panel-dark-hover.png` | 深色面板悬停态，用于对比度核对 |
-| `settings-current.png` | v0.5.0 设置窗口：单页平铺、无分组标题、固定 500×712（ROADMAP 第 1、2 项的改版对象） |
-| `settings-v06-scroll.png` | v0.6.0 #2 后：窗口缩到 500×360 滚到底，右侧自绘滚动条、底部「完成」操作条固定，最后一张卡片无截断 |
-| `settings-v06-small-workarea.png` | v0.6.0 #2 后：模拟 1366×768@125% 工作区（`QINGTIE_FORCE_WORK_AREA=1092x582`），窗口高度收敛到 566，出现滚动区 |
+| `settings-current.png` | v0.5.0 设置窗口：单页平铺、无分组标题、固定 500×712（历史对照） |
+| `settings-v06-groups-wide.png` | v0.6.0 #3 后：宽模式 660×540，左侧栏五组导航（当前「存储与清理」），右侧组标题 + 说明 + 卡片，底部「完成」固定 |
+| `settings-v06-groups-narrow.png` | v0.6.0 #3 后：窗口拖到 560×420（低于 600 断点），导航改为顶部五标签，内容区不变窄；分组 3 内容超出时右侧出现自绘滚动条 |
+| `settings-v06-groups-min.png` | v0.6.0 #3 后：最小尺寸 420×360，五个标签等宽不挤压内容，最右段「1000」仍完整可点；底部状态条显示即时生效提示 |
+| `settings-v06-groups-dark.png` | v0.6.0 #3 后：深色模式宽窗口（左栏 `theme.field` 底、选中项蓝胶囊） |
 
 截图整体偏暖是拍摄机器的系统色彩设置所致，对比度判定以 `src/ui.rs` 的 `Theme` 令牌 hex 为准。
