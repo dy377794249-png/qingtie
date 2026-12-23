@@ -53,6 +53,11 @@ pub struct Config {
     pub max_mb: u32,
     #[serde(default = "default_true")]
     pub auto_rules: bool,
+    /// 设置窗口记忆尺寸（逻辑像素）；0 表示使用默认尺寸
+    #[serde(default)]
+    pub settings_w: u32,
+    #[serde(default)]
+    pub settings_h: u32,
 }
 
 impl Default for Config {
@@ -67,6 +72,8 @@ impl Default for Config {
             retention_days: 0,
             max_mb: 0,
             auto_rules: true,
+            settings_w: 0,
+            settings_h: 0,
         }
     }
 }
@@ -92,6 +99,13 @@ impl Config {
         }
         if !MAX_MB_OPTIONS.contains(&cfg.max_mb) {
             cfg.max_mb = 0;
+        }
+        // 记忆尺寸超出合理范围时退回默认，交给打开时的工作区约束重新计算
+        if cfg.settings_w != 0 && !(420..=4000).contains(&cfg.settings_w) {
+            cfg.settings_w = 0;
+        }
+        if cfg.settings_h != 0 && !(360..=4000).contains(&cfg.settings_h) {
+            cfg.settings_h = 0;
         }
         cfg
     }

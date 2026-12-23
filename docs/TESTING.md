@@ -7,17 +7,21 @@
 | 脚本 | 作用 | 断言 |
 | --- | --- | --- |
 | `tests/automation/test_panel_v05.py` | 主回归：过滤、行内按钮、仅复制、预览、设置入口、键盘导航、Enter 直贴 | 14 项，退出码非 0 即失败 |
+| `tests/automation/test_settings_v06.py` | 设置窗口验收（Issue #2）：默认尺寸、拖拽缩放与尺寸记忆、最小尺寸、滚轮/键盘/滚动条滚动、小工作区收敛 | 27 项，退出码非 0 即失败 |
 | `tests/automation/test_dark_theme.py` | 深色主题截图（`QINGTIE_FORCE_DARK`，不改系统设置） | 无断言，人工核对 4 张截图 |
 
-依赖：Python 3.13+、Pillow（`pip install pillow`）。
+依赖：Python 3.12+（3.12.10 与 3.13 均实测）、Pillow（`pip install pillow`）。
 
 运行：
 
 ```bash
 # 先构建并把产物拷到 dist/qingtie.exe
 python tests/automation/test_panel_v05.py
+python tests/automation/test_settings_v06.py
 python tests/automation/test_dark_theme.py
 ```
+
+`test_settings_v06.py` 会在真实屏幕内：拖拽窗口右/下边缘改尺寸、拖滚动条滑块、发滚轮消息、点「清空…」后在确认框点「否」，并读取 `dist/data/config.json`、`history.json` 校验落盘；其中小工作区场景通过 `QINGTIE_FORCE_WORK_AREA=1092x582`（逻辑像素，约等于 1366×768@125%）在不改系统显示设置的情况下模拟 1366×768 笔记本，验证窗口高度收敛到 566、「完成」与滚动到底后的「清空…」均可点击。
 
 路径默认相对仓库根，可用 `QINGTIE_EXE`、`QINGTIE_OUT` 覆盖。截图落在 `tests/automation/_out/`（已 gitignore）。
 
@@ -41,6 +45,38 @@ python tests/automation/test_dark_theme.py
 14. 粘贴后面板已隐藏
 
 键盘导航（Tab/Shift+Tab、Home/End、Ctrl+Tab/Ctrl+Shift+Tab、PageUp/PageDown、F1）由脚本触发并截图，需人工核对 `v05_10_end`、`v05_11_tab2`、`v05_12_ctrlshifttab`、`v05_13_f1_help`。
+
+## 二之二、设置窗口验收的 27 项（test_settings_v06.py）
+
+1. 设置窗口打开并可见
+2. 默认尺寸 500×720
+3. 默认窗口完整位于工作区内
+4. 默认尺寸下「完成」可点击并关闭设置
+5. 拖拽右边缘可调整宽度（500→460）
+6. 拖拽下边缘可调整高度（720→460）
+7. 拖拽后尺寸写入 `config.json`
+8. 调整大小后「完成」仍在窗口底部可点击
+9. 重新打开恢复上次尺寸（460×460）
+10. 最小尺寸约束 420×360（程序化改成 300×200 会被钳回）
+11. 程序化调整到 500×360 生效
+12. 回顶后行内控件命中正确（历史上限→500）
+13. End 滚到底后「清空…」可点击（弹出确认框）
+14. 取消确认框可关闭
+15. 取消确认不影响历史（仍 3 条）
+16. 取消确认后设置窗口仍打开
+17. 滚轮下滚 5 格后「清空…」可点击（弹出确认框）
+18. 拖拽滚动条到底后「清空…」可点击（弹出确认框）
+19. 滚出视口的控件不再响应点击
+20. 点击滚动条轨道可翻页（两次到底后清空按钮可点）
+21. 小窗口下底部「完成」可点击关闭
+22. 小工作区下设置窗口打开
+23. 高度按工作区收敛（720→566）
+24. 收敛后的窗口底边不超出真实屏幕
+25. 小工作区下「完成」可点击关闭
+26. 自动收敛的尺寸不写入记忆
+27. 小工作区下滚到底「清空…」可点击（弹出确认框）
+
+人工核对截图：`v06_01_settings_default`（默认全貌）、`v06_02_settings_resized_460x460`（拖拽后重排+滚动条）、`v06_04_settings_360_bottom`（滚到底，最后一张卡片完整无截断、底栏固定）、`v06_07_settings_small_workarea`（小工作区收敛）、`v06_08/v06_09` 可另用 `QINGTIE_FORCE_WORK_AREA` 的手动脚本截最小尺寸 420×360 顶/底。
 
 ## 三、造数据的方式
 
@@ -68,9 +104,13 @@ x64 下 `INPUT` 必须 40 字节，union pad 用 32 字节。写成 24 字节时
 
 ### 4.4 布局常量同步
 
-脚本顶部常量区必须与 `src/ui.rs` 一致：`PANEL_W=560`、`LIST_TOP=96`、`ROW_H=60`、`CARD_H=56`、`FILTER_TOP=60`、`FILTER_H=28`、`FOOTER_H=40`、`EMPTY_H=126`、`ACTION_BTN=24`、`ACTION_GAP=2`、`ACTION_COUNT=4`。改布局后不同步，点击会落在错误位置，失败信息会误导成"功能坏了"。
+脚本顶部常量区必须与 `src/ui.rs`、`src/settings.rs` 一致：`PANEL_W=560`、`LIST_TOP=96`、`ROW_H=60`、`CARD_H=56`、`FILTER_TOP=60`、`FILTER_H=28`、`FOOTER_H=40`、`EMPTY_H=126`、`ACTION_BTN=24`、`ACTION_GAP=2`、`ACTION_COUNT=4`；设置窗口验收还要同步 `WIN_W=500`、`WIN_H=720`、`MIN_W=420`、`MIN_H=360`、`CONTENT_TOP=74`、`CONTENT_H=580`、`FOOTER_H=62`、`ROW_H=44`、`RH52=52`、`GAP=10`。改布局后不同步，点击会落在错误位置，失败信息会误导成"功能坏了"。
 
 行数断言用窗口高度反推：`rows = round((h/scale - LIST_TOP - FOOTER_H) / ROW_H)`。第二批改成可变行数后，这套推断要重写。
+
+### 4.4.1 ctypes 句柄 restype
+
+脚本里所有返回句柄的 Win32 函数都必须声明 `restype`/`argtypes`：`GlobalAlloc`→`HGLOBAL`、`GlobalLock`→`c_void_p`、`GetClipboardData`/`SetClipboardData`→`HANDLE`、`GetModuleHandleW`→`HMODULE`、`CreateWindowExW`→`HWND`。不声明时 ctypes 默认按 `c_int` 截断 64 位返回值：本机 Python 3.12 下 `GlobalAlloc` 返回的高位被截掉，`GlobalLock` 拿到空指针直接崩溃；`CreateWindowExW` 的 hInstance 参数溢出报 `ArgumentError: int too long to convert`。只声明 `restype` 还不够，`CreateWindowExW` 这类多参函数要连同 `argtypes` 一起声明。
 
 ### 4.5 DPI
 
@@ -88,6 +128,7 @@ x64 下 `INPUT` 必须 40 字节，union pad 用 32 字节。写成 24 字节时
 
 以下尚未自动化，改动相关代码时需人工验证：
 
+- 设置窗口在「真实 1366×768@125% 显示器」上的表现：本机为 2880×1800@200%，小屏场景用 `QINGTIE_FORCE_WORK_AREA` 模拟工作区收敛；真实小屏还叠加系统位置/任务栏差异，换到小屏机器时跑一次 `test_settings_v06.py` 复核
 - 真实资源管理器复制文件后贴到微信/邮件客户端
 - 真实管理员权限窗口（当前只用 `QINGTIE_SIMULATE_UIPI` 验证提示分支，未以提权进程实测 `window_process_elevated`）
 - JPEG 捕获路径（未单独构造样本）

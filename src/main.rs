@@ -139,6 +139,10 @@ pub struct App {
     pub settings_recording: bool,
     pub settings_note: Option<(String, bool)>,
     pub settings_prev: HWND,
+    /// 设置窗口内容滚动偏移（物理像素）
+    pub settings_scroll: i32,
+    /// 拖拽滚动条滑块时，抓取点距滑块顶部的偏移；None 表示未拖拽
+    pub settings_drag: Option<i32>,
     pub thumbs: RefCell<HashMap<u64, ui::Thumb>>,
     pub queue: VecDeque<Entry>,
     pub revealed: HashSet<u64>,
@@ -1391,6 +1395,8 @@ impl App {
             }
             self.settings_recording = false;
             self.settings_note = None;
+            self.settings_scroll = 0;
+            self.settings_drag = None;
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
@@ -1405,8 +1411,31 @@ impl App {
                 r = mi.rcWork.right;
                 b = mi.rcWork.bottom;
             }
-            let w = ui::px(settings::WIN_W, self.scale);
-            let h = ui::px(settings::WIN_H, self.scale);
+            // 高度随工作区收敛，避免 125%/200% 缩放下底部「完成」落到屏幕外
+            let scale = self.scale;
+            let mut work_w = (r - l) as f32 / scale;
+            let mut work_h = (b - t) as f32 / scale;
+            // 验收用：QINGTIE_FORCE_WORK_AREA=宽x高（逻辑像素）模拟小屏/高缩放工作区
+            if let Some((ow, oh)) = std::env::var("QINGTIE_FORCE_WORK_AREA")
+                .ok()
+                .and_then(|v| {
+                    let (a, b) = v.split_once('x')?;
+                    Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?))
+                })
+            {
+                if ow > 0.0 && oh > 0.0 {
+                    work_w = ow;
+                    work_h = oh;
+                }
+            }
+            let (lw, lh) = settings::initial_size(
+                work_w,
+                work_h,
+                self.config.settings_w,
+                self.config.settings_h,
+            );
+            let w = ui::px(lw, scale);
+            let h = ui::px(lh, scale);
             let x = l + ((r - l - w) / 2).max(0);
             let y = t + ((b - t - h) / 2).max(0);
             let _ = SetWindowPos(
@@ -1421,6 +1450,13 @@ impl App {
             let _ = ShowWindow(self.settings_hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.settings_hwnd);
             let _ = InvalidateRect(Some(self.settings_hwnd), None, false);
+            dlog(
+                self,
+                &format!(
+                    "open_settings work={:.0}x{:.0} -> {:.0}x{:.0} at ({},{}) px={}x{} scale={}",
+                    work_w, work_h, lw, lh, x, y, w, h, scale
+                ),
+            );
         }
     }
 
@@ -1431,6 +1467,8 @@ impl App {
         }
         self.settings_note = None;
         if !self.settings_hwnd.0.is_null() {
+            self.settings_scroll = 0;
+            self.settings_drag = None;
             unsafe {
                 let _ = ShowWindow(self.settings_hwnd, SW_HIDE);
             }
@@ -2164,6 +2202,8 @@ fn main() {
             settings_recording: false,
             settings_note: None,
             settings_prev: HWND(ptr::null_mut()),
+            settings_scroll: 0,
+            settings_drag: None,
             thumbs: RefCell::new(HashMap::new()),
             queue: VecDeque::new(),
             revealed: HashSet::new(),

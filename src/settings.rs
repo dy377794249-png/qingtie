@@ -8,33 +8,54 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, DeleteObject,
-    EndPaint, HBRUSH, HDC, HGDIOBJ, InvalidateRect, PAINTSTRUCT, PS_SOLID, SRCCOPY, SelectObject,
-    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_VCENTER,
+    EndPaint, HBRUSH, HDC, HGDIOBJ, IntersectClipRect, InvalidateRect, PAINTSTRUCT, PS_SOLID,
+    RestoreDC, SRCCOPY, SaveDC, ScreenToClient, SelectObject, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_VCENTER,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_CONTROL, VK_MENU, VK_SHIFT,
+    GetKeyState, ReleaseCapture, SetCapture, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_CONTROL,
+    VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, LoadCursorW, RegisterClassW,
-    SetWindowLongPtrW, CS_DROPSHADOW, GWLP_USERDATA, HICON, IDC_ARROW, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_ACTIVATE, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT,
-    WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSW,
+    SetCursor, SetWindowLongPtrW, SetWindowPos, CS_DROPSHADOW,
+    GWLP_USERDATA, HICON, IDC_ARROW, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
+    MINMAXINFO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_PAINT,
+    WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSW,
 };
 
 use crate::model::{
     BURN_OPTIONS, HISTORY_LIMITS, MAX_MB_OPTIONS, RETENTION_DAYS,
 };
-use crate::ui::{self, Theme};
+use crate::ui::{self, Scrollbar, Theme};
 use crate::App;
 
 pub const WIN_W: f32 = 500.0;
-pub const WIN_H: f32 = 712.0;
+pub const WIN_H: f32 = 720.0;
+pub const MIN_W: f32 = 420.0;
+pub const MIN_H: f32 = 360.0;
+
+/// 标题区高度，滚动内容从这里开始
+const CONTENT_TOP: f32 = 74.0;
+/// 内容总高（卡片区 + 底部留白），超出视口时滚动
+const CONTENT_H: f32 = 580.0;
+/// 固定底部操作条高度
+const FOOTER_H: f32 = 62.0;
+/// 滚轮一格滚动的距离
+const WHEEL_STEP: f32 = 56.0;
+/// 边缘可拖拽缩放的宽度
+const RESIZE_BORDER: f32 = 6.0;
 
 const WHITE: COLORREF = COLORREF(0x00FF_FFFF);
 
 pub struct Layout {
     pub close: RECT,
+    pub footer: RECT,
+    pub viewport: RECT,
     pub cards: [RECT; 3],
     pub row_hotkey: RECT,
     pub row_limit: RECT,
@@ -77,16 +98,90 @@ fn inflate(r: RECT, d: i32) -> RECT {
     }
 }
 
-pub fn layout(s: f32) -> Layout {
-    let w = ui::px(WIN_W, s);
-    let h = ui::px(WIN_H, s);
+/// 窗口初始尺寸（逻辑像素）：记忆尺寸与工作区可用高度取小，保证小屏也能完整落在屏幕内
+pub fn initial_size(work_w: f32, work_h: f32, saved_w: u32, saved_h: u32) -> (f32, f32) {
+    let max_w = (work_w - 16.0).max(200.0);
+    let max_h = (work_h - 16.0).max(200.0);
+    let req_w = if saved_w >= MIN_W as u32 { saved_w as f32 } else { WIN_W };
+    let req_h = if saved_h >= MIN_H as u32 { saved_h as f32 } else { WIN_H };
+    let lo_w = MIN_W.min(max_w);
+    let lo_h = MIN_H.min(max_h);
+    (req_w.clamp(lo_w, max_w.max(lo_w)), req_h.clamp(lo_h, max_h.max(lo_h)))
+}
+
+/// 当前窗口高度下可滚动的最大偏移（物理像素），0 表示无需滚动
+pub fn max_scroll(h: i32, s: f32) -> i32 {
+    let view_h = h - ui::px(FOOTER_H, s) - ui::px(CONTENT_TOP, s);
+    (ui::px(CONTENT_H, s) - view_h).max(0)
+}
+
+/// 滚动条几何；内容不超出视口时返回 None
+pub fn scrollbar(app: &App, w: i32, h: i32) -> Option<Scrollbar> {
+    let s = app.scale;
+    let view_h = h - ui::px(FOOTER_H, s) - ui::px(CONTENT_TOP, s);
+    let content_h = ui::px(CONTENT_H, s);
+    if content_h <= view_h {
+        return None;
+    }
+    let track = RECT {
+        left: w - ui::px(18.0, s),
+        top: ui::px(CONTENT_TOP + 4.0, s),
+        right: w - ui::px(4.0, s),
+        bottom: h - ui::px(FOOTER_H + 4.0, s),
+    };
+    ui::scrollbar_geom(track, content_h, view_h, app.settings_scroll, s)
+}
+
+/// 把滚动偏移限制在当前尺寸允许的范围内
+fn clamp_scroll(app: &mut App, h: i32) -> i32 {
+    let max = max_scroll(h, app.scale);
+    if app.settings_scroll > max {
+        app.settings_scroll = max;
+    }
+    if app.settings_scroll < 0 {
+        app.settings_scroll = 0;
+    }
+    app.settings_scroll
+}
+
+fn scroll_to(app: &mut App, target: i32, h: i32) {
+    let max = max_scroll(h, app.scale);
+    let target = target.clamp(0, max);
+    if target != app.settings_scroll {
+        app.settings_scroll = target;
+        invalidate(app);
+    }
+}
+
+fn scroll_by(app: &mut App, delta: i32, h: i32) {
+    let cur = app.settings_scroll;
+    scroll_to(app, cur + delta, h);
+}
+
+pub fn layout(w: i32, h: i32, s: f32, scroll: i32) -> Layout {
     let card_l = ui::px(24.0, s);
     let card_r = w - ui::px(24.0, s);
     let row_h = ui::px(44.0, s);
     let rh52 = ui::px(52.0, s);
     let gap = ui::px(10.0, s);
 
-    let c1t = ui::px(74.0, s);
+    let footer_top = h - ui::px(FOOTER_H, s);
+    let footer = RECT {
+        left: 0,
+        top: footer_top,
+        right: w,
+        bottom: h,
+    };
+    let viewport = RECT {
+        left: 0,
+        top: ui::px(CONTENT_TOP, s),
+        right: w,
+        bottom: footer_top,
+    };
+
+    // 内容区按滚动偏移整体上移，绘制时裁剪到 viewport
+    let dy = -scroll;
+    let c1t = ui::px(CONTENT_TOP, s) + dy;
     let c1b = c1t + 4 * row_h;
     let c2t = c1b + gap;
     let c2b = c2t + 4 * row_h;
@@ -190,13 +285,15 @@ pub fn layout(s: f32) -> Layout {
         bottom: row_dir.top + (rh52 - od_h) / 2 + od_h,
     };
 
+    // 底部操作条固定在窗口底边，不随内容滚动
+    let done_w = ui::px(72.0, s);
     let done_h = ui::px(30.0, s);
-    let done_b = h - ui::px(14.0, s);
+    let done_top = footer_top + ((h - footer_top) - done_h) / 2;
     let done = RECT {
-        left: card_r - ui::px(72.0, s),
-        top: done_b - done_h,
+        left: card_r - done_w,
+        top: done_top,
         right: card_r,
-        bottom: done_b,
+        bottom: done_top + done_h,
     };
 
     let close_d = ui::px(28.0, s);
@@ -209,13 +306,15 @@ pub fn layout(s: f32) -> Layout {
 
     let status = RECT {
         left: card_l,
-        top: c3b + ui::px(2.0, s),
-        right: card_r,
-        bottom: done.top - ui::px(2.0, s),
+        top: footer_top,
+        right: done.left - ui::px(12.0, s),
+        bottom: h,
     };
 
     Layout {
         close,
+        footer,
+        viewport,
         cards: [
             RECT { left: card_l, top: c1t, right: card_r, bottom: c1b },
             RECT { left: card_l, top: c2t, right: card_r, bottom: c2b },
@@ -336,60 +435,10 @@ fn two_line(row: RECT, s: f32) -> (RECT, RECT) {
     )
 }
 
-unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
+/// 卡片区与全部设置行；外层已按 viewport 裁剪
+unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32) {
     let th = &app.theme;
-    let s = app.scale;
-    let l = layout(s);
     let label_left = ui::px(40.0, s);
-
-    let bg = RECT {
-        left: 0,
-        top: 0,
-        right: w,
-        bottom: h,
-    };
-    ui::fill_rect(hdc, bg, th.bg);
-    ui::stroke_round(hdc, bg, ui::px(14.0, s), th.separator, 1);
-
-    ui::draw_text(
-        hdc,
-        "设置",
-        RECT {
-            left: ui::px(24.0, s),
-            top: ui::px(12.0, s),
-            right: ui::px(300.0, s),
-            bottom: ui::px(40.0, s),
-        },
-        &app.fonts.heading,
-        th.text,
-        DT_LEFT | DT_VCENTER,
-    );
-    ui::draw_text(
-        hdc,
-        "更改会立即生效，保存在本机",
-        RECT {
-            left: ui::px(24.0, s),
-            top: ui::px(38.0, s),
-            right: ui::px(400.0, s),
-            bottom: ui::px(58.0, s),
-        },
-        &app.fonts.meta,
-        th.secondary,
-        DT_LEFT | DT_VCENTER,
-    );
-
-    // 关闭按钮 ×
-    let ccx = (l.close.left + l.close.right) / 2;
-    let ccy = (l.close.top + l.close.bottom) / 2;
-    let arm = ui::px(4.5, s);
-    let pen = CreatePen(PS_SOLID, ui::px(1.7, s).max(1), th.secondary);
-    let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
-    let _ = windows::Win32::Graphics::Gdi::MoveToEx(hdc, ccx - arm, ccy - arm, None);
-    let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, ccx + arm, ccy + arm);
-    let _ = windows::Win32::Graphics::Gdi::MoveToEx(hdc, ccx + arm, ccy - arm, None);
-    let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, ccx - arm, ccy + arm);
-    SelectObject(hdc, old_p);
-    let _ = DeleteObject(HGDIOBJ(pen.0));
 
     for c in l.cards {
         ui::fill_round(hdc, c, ui::px(12.0, s), th.field);
@@ -650,8 +699,88 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
     );
     draw_button(hdc, l.open_dir, "打开文件夹", th.bg, th.text, Some(th.separator), app);
+}
 
-    // 状态/提示
+unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
+    let th = &app.theme;
+    let s = app.scale;
+    let scroll = app.settings_scroll.clamp(0, max_scroll(h, s));
+    let l = layout(w, h, s, scroll);
+
+    let bg = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    ui::fill_rect(hdc, bg, th.bg);
+    ui::stroke_round(hdc, bg, ui::px(14.0, s), th.separator, 1);
+
+    // 标题区（固定）
+    ui::draw_text(
+        hdc,
+        "设置",
+        RECT {
+            left: ui::px(24.0, s),
+            top: ui::px(12.0, s),
+            right: ui::px(300.0, s),
+            bottom: ui::px(40.0, s),
+        },
+        &app.fonts.heading,
+        th.text,
+        DT_LEFT | DT_VCENTER,
+    );
+    ui::draw_text(
+        hdc,
+        "更改会立即生效，保存在本机",
+        RECT {
+            left: ui::px(24.0, s),
+            top: ui::px(38.0, s),
+            right: l.close.left - ui::px(12.0, s),
+            bottom: ui::px(58.0, s),
+        },
+        &app.fonts.meta,
+        th.secondary,
+        DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+    );
+
+    // 关闭按钮 ×
+    let ccx = (l.close.left + l.close.right) / 2;
+    let ccy = (l.close.top + l.close.bottom) / 2;
+    let arm = ui::px(4.5, s);
+    let pen = CreatePen(PS_SOLID, ui::px(1.7, s).max(1), th.secondary);
+    let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
+    let _ = windows::Win32::Graphics::Gdi::MoveToEx(hdc, ccx - arm, ccy - arm, None);
+    let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, ccx + arm, ccy + arm);
+    let _ = windows::Win32::Graphics::Gdi::MoveToEx(hdc, ccx + arm, ccy - arm, None);
+    let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, ccx - arm, ccy + arm);
+    SelectObject(hdc, old_p);
+    let _ = DeleteObject(HGDIOBJ(pen.0));
+
+    // 内容区：裁剪到 viewport，滚出部分不绘制
+    let saved = SaveDC(hdc);
+    let _ = IntersectClipRect(
+        hdc,
+        l.viewport.left,
+        l.viewport.top,
+        l.viewport.right,
+        l.viewport.bottom,
+    );
+    paint_body(app, hdc, &l, s);
+    let _ = RestoreDC(hdc, saved);
+
+    // 底部操作条（固定）
+    let sep_h = ui::px(1.0, s).max(1);
+    ui::fill_rect(
+        hdc,
+        RECT {
+            left: ui::px(24.0, s),
+            top: l.footer.top,
+            right: w - ui::px(24.0, s),
+            bottom: l.footer.top + sep_h,
+        },
+        th.separator,
+    );
     if let Some((note, is_err)) = &app.settings_note {
         ui::draw_text(
             hdc,
@@ -661,24 +790,23 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
             if *is_err { th.danger_text } else { th.secondary },
             DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
         );
+    } else {
+        let ver = format!("轻贴 v{} · 本地离线，不联网", env!("CARGO_PKG_VERSION"));
+        ui::draw_text(
+            hdc,
+            &ver,
+            l.status,
+            &app.fonts.small,
+            th.secondary,
+            DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+        );
     }
-
-    // 页脚
-    let ver = format!("轻贴 v{} · 本地离线，不联网", env!("CARGO_PKG_VERSION"));
-    ui::draw_text(
-        hdc,
-        &ver,
-        RECT {
-            left: ui::px(24.0, s),
-            top: l.done.top,
-            right: l.done.left - ui::px(12.0, s),
-            bottom: l.done.bottom,
-        },
-        &app.fonts.small,
-        th.secondary,
-        DT_LEFT | DT_VCENTER,
-    );
     draw_button(hdc, l.done, "完成", th.selected, th.selected_text, None, app);
+
+    // 自绘滚动条：仅在内容超出视口时出现
+    if let Some(sb) = scrollbar(app, w, h) {
+        ui::draw_scrollbar(hdc, &sb, s, th.scroll_bar, app.settings_drag.is_some());
+    }
 }
 
 unsafe fn paint_window(app: &App, target: HDC) {
@@ -704,6 +832,29 @@ pub fn invalidate(app: &App) {
     }
 }
 
+/// 把当前窗口尺寸（逻辑像素）记入 config.json，供下次打开恢复
+pub fn save_size(app: &mut App) {
+    if app.settings_hwnd.0.is_null() {
+        return;
+    }
+    let mut cr = RECT::default();
+    if unsafe { GetClientRect(app.settings_hwnd, &mut cr) }.is_err() {
+        return;
+    }
+    let w = ((cr.right - cr.left) as f32 / app.scale).round() as u32;
+    let h = ((cr.bottom - cr.top) as f32 / app.scale).round() as u32;
+    if w == 0 || h == 0 {
+        return;
+    }
+    let w = w.max(MIN_W as u32);
+    let h = h.max(MIN_H as u32);
+    if app.config.settings_w != w || app.config.settings_h != h {
+        app.config.settings_w = w;
+        app.config.settings_h = h;
+        app.config.save(&app.store.data_dir);
+    }
+}
+
 fn is_modifier_vk(vk: u16) -> bool {
     matches!(vk, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
 }
@@ -726,11 +877,44 @@ fn current_mods() -> u32 {
     m
 }
 
+fn client_size(hwnd: HWND) -> (i32, i32) {
+    let mut cr = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut cr) };
+    ((cr.right - cr.left).max(1), (cr.bottom - cr.top).max(1))
+}
+
 unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
-    let l = layout(app.scale);
     let s = app.scale;
+    let (w, h) = client_size(app.settings_hwnd);
+    clamp_scroll(app, h);
+    let l = layout(w, h, s, app.settings_scroll);
+
+    // 滚动条：滑块拖拽 / 点击轨道翻页
+    if let Some(sb) = scrollbar(app, w, h) {
+        if contains(sb.thumb, x, y) {
+            app.settings_drag = Some(y - sb.thumb.top);
+            SetCapture(app.settings_hwnd);
+            return;
+        }
+        if contains(sb.track, x, y) {
+            let page = ((l.viewport.bottom - l.viewport.top) - ui::px(40.0, s)).max(ui::px(44.0, s));
+            if y < sb.thumb.top {
+                scroll_by(app, -page, h);
+            } else if y >= sb.thumb.bottom {
+                scroll_by(app, page, h);
+            }
+            return;
+        }
+    }
+
     if contains(l.close, x, y) || contains(l.done, x, y) {
         app.close_settings();
+        return;
+    }
+    if y >= l.footer.top {
+        return;
+    }
+    if y < l.viewport.top {
         return;
     }
     if contains(l.row_hotkey, x, y) || contains(l.hotkey, x, y) {
@@ -908,7 +1092,51 @@ unsafe fn handle_keydown(app: &mut App, vk: u16) -> bool {
         app.close_settings();
         return true;
     }
-    false
+    let s = app.scale;
+    let (_, h) = client_size(app.settings_hwnd);
+    if max_scroll(h, s) == 0 {
+        return false;
+    }
+    let view_h = h - ui::px(FOOTER_H, s) - ui::px(CONTENT_TOP, s);
+    let page = (view_h - ui::px(40.0, s)).max(ui::px(44.0, s));
+    match vk {
+        0x21 => scroll_by(app, -page, h),             // PageUp
+        0x22 => scroll_by(app, page, h),              // PageDown
+        0x24 => scroll_to(app, 0, h),                 // Home
+        0x23 => scroll_to(app, max_scroll(h, s), h),  // End
+        0x26 => scroll_by(app, -ui::px(44.0, s), h),  // Up
+        0x28 => scroll_by(app, ui::px(44.0, s), h),   // Down
+        _ => return false,
+    }
+    true
+}
+
+/// 命中窗口边缘时返回对应的 HT* 码（用于拖拽缩放）
+fn resize_hit(x: i32, y: i32, w: i32, h: i32, s: f32) -> Option<i32> {
+    let b = ui::px(RESIZE_BORDER, s);
+    let left = x < b;
+    let right = x >= w - b;
+    let top = y < b;
+    let bottom = y >= h - b;
+    if top && left {
+        Some(13) // HTTOPLEFT
+    } else if top && right {
+        Some(14) // HTTOPRIGHT
+    } else if bottom && left {
+        Some(16) // HTBOTTOMLEFT
+    } else if bottom && right {
+        Some(17) // HTBOTTOMRIGHT
+    } else if left {
+        Some(10) // HTLEFT
+    } else if right {
+        Some(11) // HTRIGHT
+    } else if top {
+        Some(12) // HTTOP
+    } else if bottom {
+        Some(15) // HTBOTTOM
+    } else {
+        None
+    }
 }
 
 pub unsafe extern "system" fn settings_proc(
@@ -934,8 +1162,91 @@ pub unsafe extern "system" fn settings_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            crate::dlog(app, &format!("settings click x={x} y={y} scroll={}", app.settings_scroll));
             handle_click(app, x, y);
             LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            if let Some(grab) = app.settings_drag {
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let s = app.scale;
+                let (w, h) = client_size(hwnd);
+                if let Some(sb) = scrollbar(app, w, h) {
+                    let thumb_top = y - grab;
+                    app.settings_scroll =
+                        ui::scroll_from_thumb_top(sb.track, sb.content_h, sb.view_h, thumb_top, s)
+                            .clamp(0, max_scroll(h, s));
+                    invalidate(app);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            if app.settings_drag.take().is_some() {
+                let _ = ReleaseCapture();
+                invalidate(app);
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            app.settings_drag = None;
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let (_, h) = client_size(hwnd);
+            let step = ui::px(WHEEL_STEP, app.scale);
+            scroll_by(app, -(delta / 120) * step, h);
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            let (w, h) = client_size(hwnd);
+            let s = app.scale;
+            let min_w = ui::px(MIN_W, s);
+            let min_h = ui::px(MIN_H, s);
+            if w < min_w || h < min_h {
+                // 系统拖拽本应被 WM_GETMINMAXINFO 拦住，这里兜底程序化 SetWindowPos
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    w.max(min_w),
+                    h.max(min_h),
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            clamp_scroll(app, h);
+            invalidate(app);
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+            mmi.ptMinTrackSize.x = ui::px(MIN_W, app.scale);
+            mmi.ptMinTrackSize.y = ui::px(MIN_H, app.scale);
+            LRESULT(0)
+        }
+        WM_EXITSIZEMOVE => {
+            save_size(app);
+            invalidate(app);
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let hit = (lparam.0 & 0xFFFF) as i32;
+            let cur = match hit {
+                10 | 11 => Some(IDC_SIZEWE),
+                12 | 15 => Some(IDC_SIZENS),
+                13 | 17 => Some(IDC_SIZENWSE),
+                14 | 16 => Some(IDC_SIZENESW),
+                _ => None,
+            };
+            if let Some(c) = cur {
+                if let Ok(hc) = LoadCursorW(None, c) {
+                    SetCursor(Some(hc));
+                    return LRESULT(1);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if handle_keydown(app, wparam.0 as u16) {
@@ -946,10 +1257,20 @@ pub unsafe extern "system" fn settings_proc(
         }
         WM_SYSCHAR => LRESULT(0),
         WM_NCHITTEST => {
-            let x = (lparam.0 & 0xFFFF) as i16 as i32;
-            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let l = layout(app.scale);
-            if y < ui::px(60.0, app.scale) && !contains(l.close, x, y) {
+            // WM_NCHITTEST 的 lparam 是屏幕坐标，先转成客户区坐标再判边缘/标题区
+            let mut pt = windows::Win32::Foundation::POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let (x, y) = (pt.x, pt.y);
+            let s = app.scale;
+            let (w, h) = client_size(hwnd);
+            if let Some(ht) = resize_hit(x, y, w, h, s) {
+                return LRESULT(ht as isize);
+            }
+            let l = layout(w, h, s, 0);
+            if y < ui::px(60.0, s) && !contains(l.close, x, y) {
                 return LRESULT(2); // HTCAPTION
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)

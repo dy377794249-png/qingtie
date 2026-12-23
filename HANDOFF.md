@@ -88,7 +88,7 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 | `ui::paint_window` | ui.rs | 面板全部绘制 |
 | `ui::row_action_at` / `hit_filter` / `hit_settings` | ui.rs:339/311/371 | 鼠标命中判定，改布局必须同步改这里 |
 | `model::Store::visible_indices` | model.rs | 搜索语法解析与过滤排序 |
-| `settings::paint` | settings.rs | 设置窗口绘制（固定 500×712，无滚动） |
+| `settings::paint_window` / `settings::layout` | settings.rs | 设置窗口绘制与布局（按客户区宽高 + 滚动偏移推导，v0.6.0 #2 起不再固定 500×712） |
 
 窗口类名（自动化测试靠它找窗口，改名会打断测试）：`QingTiePanel`、`QingTieSettings`、`QingTiePreview`。
 
@@ -99,6 +99,7 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 | `QINGTIE_DEBUG` | 在 exe 同目录写 `debug.log` |
 | `QINGTIE_FORCE_DARK` / `QINGTIE_FORCE_LIGHT` | 强制主题，不改系统设置，用于深色验收 |
 | `QINGTIE_SIMULATE_UIPI` | 模拟管理员窗口拒绝粘贴，验证托盘提示分支 |
+| `QINGTIE_FORCE_WORK_AREA` | `宽x高`（逻辑像素），覆盖显示器工作区尺寸，用于小屏/高缩放验收（如 `1092x582` 模拟 1366×768@125%），不影响真实屏幕 |
 
 ## 五、未完成的工作
 

@@ -96,6 +96,8 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 | `retention_days` | u32 | 0 | 7/30/90/0（永久） |
 | `max_mb` | u32 | 0 | 50/100/200/0（不限） |
 | `auto_rules` | bool | true | 自动标签与验证码置顶 |
+| `settings_w` | u32 | 0 | 设置窗口记忆宽度（逻辑像素），0 = 默认 500；非法值读取时归零 |
+| `settings_h` | u32 | 0 | 设置窗口记忆高度（逻辑像素），0 = 默认 720；非法值读取时归零 |
 
 全部字段带 `#[serde(default)]`，旧版本配置文件可直接升级读取。新增字段必须照此处理，否则老用户配置会解析失败。
 
@@ -132,6 +134,24 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 
 行内元素排布：左侧 36×36 类型图标 → 标题（右端让位给状态胶囊）→ 元信息行（来源·时间·字数）→ 右端序号键帽，悬停时序号让位给四个操作按钮。
 
+### 设置窗口几何（`settings.rs` 常量，逻辑像素）
+
+| 常量 | 值 | 说明 |
+| --- | --- | --- |
+| `WIN_W` / `WIN_H` | 500 / 720 | 默认尺寸（内容完整展示，不出现滚动条） |
+| `MIN_W` / `MIN_H` | 420 / 360 | 最小尺寸，`WM_GETMINMAXINFO` + `WM_SIZE` 兜底双保险 |
+| `CONTENT_TOP` | 74 | 标题区高，滚动视口从这里开始 |
+| `CONTENT_H` | 580 | 卡片区总高（逻辑 74 → 654） |
+| `FOOTER_H` | 62 | 固定底部操作条（分隔线 + 提示/版本 + 完成） |
+| `WHEEL_STEP` | 56 | 滚轮一格滚动距离 |
+| `RESIZE_BORDER` | 6 | 边缘缩放命中带 |
+
+- `layout(w, h, s, scroll)` 全部由当前客户区宽高推导：内容元素统一加 `-scroll` 偏移并裁剪到 `viewport`（`SaveDC` + `IntersectClipRect` + `RestoreDC`），标题区与底部操作条不参与滚动。命中判定与绘制共用同一个 `Layout`。
+- 初始尺寸：`initial_size(work_w, work_h, saved_w, saved_h)` 把记忆尺寸钳进工作区（各留 16 逻辑像素），小屏不会把「完成」顶到屏幕外。自动收敛后的尺寸不写入 `config.json`。
+- 拖拽缩放：`WM_NCHITTEST` 先把 lparam 经 `ScreenToClient` 转客户区坐标，再判 6px 边缘带返回 `HTLEFT/HTRIGHT/HTTOP/HTBOTTOM/HT*角`，标题区其余位置 `HTCAPTION`；`WM_SETCURSOR` 按命中码切换 `IDC_SIZE*` 光标；`WM_EXITSIZEMOVE` 把当前客户区尺寸（逻辑像素）写入 `settings_w/settings_h`。
+- 滚动：`WM_MOUSEWHEEL`、`PageUp/PageDown/Home/End/↑/↓`、自绘滚动条（拖滑块 `ui::scroll_from_thumb_top`，点轨道翻页 `ui::scrollbar_geom`，绘制 `ui::draw_scrollbar`）。状态在 `App::settings_scroll`（物理像素）与 `App::settings_drag`（抓取点偏移）。
+- `ui.rs` 的滚动条组件是通用实现，v0.7.0 的全局自绘滚动条（第 8 项）直接复用。
+
 ## 六、主题
 
 `ui::Theme::light()` / `dark()` 集中定义全部令牌：`bg`、`field`、`hover`、`selected`、`selected_text`、`text`、`secondary`、`separator`、`accent`、`pill_bg`/`pill_text`、`badge_bg`/`badge_text`、`thumb_bg`、`scroll_bar`、`danger_fill`/`danger_text`、`switch_off`/`switch_border`、`segment_track`/`segment_selected`。
@@ -162,19 +182,21 @@ Alt+V → WM_HOTKEY(HOTKEY_ID=1)
 9. 自绘搜索框必须自己画 placeholder，否则深色下出现白色条带。
 10. `WM_MOUSELEAVE` 需要 `TrackMouseEvent` 才会收到。
 11. 注册表 Run 键写入的路径要正确转义引号与反斜杠。
+12. `WM_NCHITTEST` 的 lparam 是**屏幕坐标**，必须先 `ScreenToClient` 再判边缘/标题区；当成客户区坐标会把客户区的普通点击误判成窗口边缘（HTBOTTOMRIGHT 等），点击被系统当成拖拽缩放吞掉。`WM_NCLBUTTONDOWN` 的 lparam 同样是屏幕坐标。
 
 ### 行为边界
 
-12. 管理员窗口受 UIPI 限制无法自动粘贴，走托盘提示，不是 bug。
-13. 预览/设置窗口关闭时必须还原原前台窗口，否则后续直贴目标错乱（`dismiss_panel` 的作用）。
-14. 队列项是副本，删除历史不影响队列，这是设计不是 bug。
-15. 敏感遮罩只影响显示，`history.json` 仍明文。
+13. 管理员窗口受 UIPI 限制无法自动粘贴，走托盘提示，不是 bug。
+14. 预览/设置窗口关闭时必须还原原前台窗口，否则后续直贴目标错乱（`dismiss_panel` 的作用）。
+15. 队列项是副本，删除历史不影响队列，这是设计不是 bug。
+16. 敏感遮罩只影响显示，`history.json` 仍明文。
 
 ### 测试
 
-16. 跨进程 `GetWindowTextW` 读 Notepad 编辑区返回空，用自建带消息泵的 EDIT + `WM_GETTEXT`。
-17. x64 `INPUT` 必须 40 字节（pad 32），写错 SendInput 静默失败。
-18. 截图偏暖可能是系统色彩滤镜，对比度以源码 hex 核算。
+17. 跨进程 `GetWindowTextW` 读 Notepad 编辑区返回空，用自建带消息泵的 EDIT + `WM_GETTEXT`。
+18. x64 `INPUT` 必须 40 字节（pad 32），写错 SendInput 静默失败。
+19. 截图偏暖可能是系统色彩滤镜，对比度以源码 hex 核算。
+20. ctypes 调用返回句柄的 Win32 函数（`GlobalAlloc`、`GlobalLock`、`GetClipboardData`、`CreateWindowExW`、`GetModuleHandleW`）必须显式声明 `restype`；默认 `c_int` 会把 64 位句柄截断，表现为 `GlobalLock` 返回空指针或 `CreateWindowExW` 参数溢出（Python 3.12 x64 实测）。
 
 ## 九、扩展指引
 

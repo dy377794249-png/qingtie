@@ -373,6 +373,80 @@ pub fn hit_settings(app: &App, x: i32, y: i32, client_h: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
+// ---------- 滚动条（设置窗口先用，v0.7.0 面板/预览复用） ----------
+
+#[derive(Clone, Copy)]
+pub struct Scrollbar {
+    pub track: RECT,
+    pub thumb: RECT,
+    pub content_h: i32,
+    pub view_h: i32,
+}
+
+/// 计算滑块几何；内容不超出视口或轨道无效时返回 None
+pub fn scrollbar_geom(track: RECT, content_h: i32, view_h: i32, scroll: i32, scale: f32) -> Option<Scrollbar> {
+    let track_h = track.bottom - track.top;
+    if content_h <= view_h || track_h <= 0 || view_h <= 0 {
+        return None;
+    }
+    let min_thumb = px(24.0, scale).min(track_h);
+    let thumb_h = (((view_h as f32 / content_h as f32) * track_h as f32).round() as i32)
+        .clamp(min_thumb.max(1), track_h);
+    let max_scroll = (content_h - view_h).max(1);
+    let max_top = (track_h - thumb_h).max(0);
+    let top = track.top
+        + ((scroll.clamp(0, max_scroll) as f32 / max_scroll as f32) * max_top as f32).round() as i32;
+    Some(Scrollbar {
+        track,
+        thumb: RECT {
+            left: track.left,
+            top,
+            right: track.right,
+            bottom: top + thumb_h,
+        },
+        content_h,
+        view_h,
+    })
+}
+
+/// 由滑块顶部位置反推滚动偏移（拖拽滑块用），结果未钳制，由调用方按 max_scroll 收敛
+pub fn scroll_from_thumb_top(
+    track: RECT,
+    content_h: i32,
+    view_h: i32,
+    thumb_top: i32,
+    scale: f32,
+) -> i32 {
+    let track_h = (track.bottom - track.top).max(1);
+    let min_thumb = px(24.0, scale).min(track_h);
+    let thumb_h = (((view_h.max(1) as f32 / content_h.max(1) as f32) * track_h as f32).round() as i32)
+        .clamp(min_thumb.max(1), track_h);
+    let max_top = (track_h - thumb_h).max(1);
+    let max_scroll = (content_h - view_h).max(1);
+    let rel = (thumb_top - track.top).clamp(0, max_top) as f32 / max_top as f32;
+    (rel * max_scroll as f32).round() as i32
+}
+
+/// 自绘细滑块：常态 6px，拖动/悬停时加宽到 8px
+pub unsafe fn draw_scrollbar(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    sb: &Scrollbar,
+    scale: f32,
+    color: COLORREF,
+    active: bool,
+) {
+    let w = px(if active { 8.0 } else { 6.0 }, scale).max(2);
+    let cx = (sb.track.left + sb.track.right) / 2;
+    let left = cx - w / 2;
+    let r = RECT {
+        left,
+        top: sb.thumb.top,
+        right: left + w,
+        bottom: sb.thumb.bottom,
+    };
+    fill_round(hdc, r, w / 2, color);
+}
+
 // ---------- 绘图工具 ----------
 
 pub unsafe fn fill_round(hdc: windows::Win32::Graphics::Gdi::HDC, r: RECT, radius: i32, color: COLORREF) {
