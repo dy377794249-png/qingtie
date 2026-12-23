@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fs;
 
 use windows::core::PCWSTR;
@@ -394,7 +395,7 @@ pub unsafe fn paint_edit_placeholder(
     let brush = CreateSolidBrush(app.theme.field);
     FillRect(hdc, &r, brush);
     let _ = DeleteObject(HGDIOBJ(brush.0));
-    let mut w: Vec<u16> = "搜索剪贴板内容".encode_utf16().collect();
+    let mut w: Vec<u16> = "搜索内容：@来源  type:image  /正则/  #标签".encode_utf16().collect();
     let old = SelectObject(hdc, HGDIOBJ(app.fonts.body.0));
     SetTextColor(hdc, app.theme.secondary);
     SetBkMode(hdc, TRANSPARENT);
@@ -406,6 +407,18 @@ pub unsafe fn paint_edit_placeholder(
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
     );
     SelectObject(hdc, old);
+}
+
+/// 敏感条目的遮罩文本（按条目缓存，避免每次重绘重复扫描长文本）
+pub fn cached_mask(app: &App, entry: &Entry) -> String {
+    {
+        if let Some(m) = app.masks.borrow().get(&entry.id) {
+            return m.clone();
+        }
+    }
+    let m = crate::sensitive::mask_text(&entry.text);
+    app.masks.borrow_mut().insert(entry.id, m.clone());
+    m
 }
 
 // ---------- 主绘制 ----------
@@ -479,10 +492,13 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         let (title, sub) = if app.query.trim().is_empty() {
             (
                 "还没有剪贴板记录",
-                "复制一段文字或图片，它会自动出现在这里",
+                "复制一段文字、图片或文件，它会自动出现在这里",
             )
         } else {
-            ("没有找到相关内容", "换个关键词试试，或按 Esc 清空搜索")
+            (
+                "没有找到相关内容",
+                "试试 @微信、type:image、#标签、/正则/，或按 Esc 清空",
+            )
         };
         let title_rect = RECT {
             left: px(PAD, sc),
@@ -568,13 +584,21 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 );
             }
 
+            let sensitive_active = !entry.sensitive.is_empty()
+                && app.config.mask_sensitive
+                && !app.revealed.contains(&entry.id);
+            let shown: Cow<str> = if sensitive_active {
+                Cow::Owned(cached_mask(app, entry))
+            } else {
+                Cow::Borrowed(entry.text.as_str())
+            };
             let mut content_x = rect.left + px(42.0, sc);
             let title = if entry.is_image() {
                 format!("图片  {} × {}", entry.width, entry.height)
             } else if entry.is_file() {
                 file_title(entry)
             } else {
-                preview_line(&entry.text)
+                preview_line(&shown)
             };
             let mut meta_parts: Vec<String> = Vec::new();
             if !entry.app.is_empty() {
@@ -590,8 +614,25 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                     "文件".to_string()
                 });
             } else {
-                let n = entry.text.chars().count();
-                meta_parts.push(format!("{n} 字"));
+                let mut s = format!("{} 字", entry.text.chars().count());
+                if entry.truncated {
+                    s.push_str(" · 已截断");
+                }
+                meta_parts.push(s);
+            }
+            if !entry.tags.is_empty() {
+                let tags: Vec<String> = entry.tags.iter().map(|t| format!("#{t}")).collect();
+                meta_parts.push(tags.join(" "));
+            }
+            if !entry.sensitive.is_empty() {
+                if sensitive_active {
+                    meta_parts.push(format!("已遮罩({})", entry.sensitive.join("/")));
+                } else {
+                    meta_parts.push(format!("敏感({})", entry.sensitive.join("/")));
+                }
+            }
+            if let Some(qpos) = app.queue.iter().position(|q| q.id == entry.id) {
+                meta_parts.push(format!("队列#{}", qpos + 1));
             }
             let meta = meta_parts.join(" · ");
 
@@ -713,23 +754,34 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             .as_ref()
             .filter(|(_, until)| *until > now)
             .map(|(s, _)| s.as_str());
-        let (hint, hint_color) = if let Some(s) = status {
-            (s, theme.text)
+        let (hint, hint_color): (String, COLORREF) = if let Some(s) = status {
+            (s.to_string(), theme.text)
         } else if app.paused {
-            ("剪贴板监听已暂停 · 托盘右键恢复", theme.danger_text)
+            (
+                "剪贴板监听已暂停 · 托盘右键恢复".to_string(),
+                theme.danger_text,
+            )
+        } else if !app.queue.is_empty() {
+            (
+                format!(
+                    "粘贴队列 {} 条 · Ctrl+Alt+V 贴下一条",
+                    app.queue.len()
+                ),
+                theme.text,
+            )
         } else {
             (
-                "↑↓ 选择   Enter 粘贴   Ctrl+Enter 仅复制   Ctrl+1–9 快贴",
+                "↑↓ 选择  Enter 粘贴  Ctrl+E 预览  Ctrl+R 遮罩  Ctrl+Q 队列".to_string(),
                 theme.secondary,
             )
         };
         draw_text(
             hdc,
-            hint,
+            &hint,
             RECT {
                 left: fr.left,
                 top: fr.top,
-                right: w - px(70.0, sc),
+                right: w - px(62.0, sc),
                 bottom: fr.bottom - px(2.0, sc),
             },
             &app.fonts.small,

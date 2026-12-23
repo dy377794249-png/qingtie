@@ -1,6 +1,6 @@
 [package]
 name = "qingtie"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "轻贴 - 面向中文 Windows 用户的轻量剪贴板工具"
 license = "MIT"
@@ -31,6 +31,7 @@ serde_json = "1"
 pinyin = "0.11"
 winreg = "0.56"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+regex = "1"
 
 [profile.release]
 opt-level = "z"

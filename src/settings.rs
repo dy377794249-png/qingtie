@@ -22,29 +22,42 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSW,
 };
 
-use crate::model::HISTORY_LIMITS;
+use crate::model::{
+    BURN_OPTIONS, HISTORY_LIMITS, MAX_MB_OPTIONS, RETENTION_DAYS,
+};
 use crate::ui::{self, Theme};
 use crate::App;
 
 pub const WIN_W: f32 = 500.0;
-pub const WIN_H: f32 = 548.0;
+pub const WIN_H: f32 = 712.0;
 
 const WHITE: COLORREF = COLORREF(0x00FF_FFFF);
 
 pub struct Layout {
     pub close: RECT,
-    pub card1: RECT,
-    pub card2: RECT,
-    pub card3: RECT,
-    pub row1: RECT,
-    pub row2: RECT,
-    pub row3: RECT,
-    pub row4: RECT,
-    pub row5: RECT,
+    pub cards: [RECT; 3],
+    pub row_hotkey: RECT,
+    pub row_limit: RECT,
+    pub row_auto: RECT,
+    pub row_rules: RECT,
+    pub row_pause: RECT,
+    pub row_clean: RECT,
+    pub row_mask: RECT,
+    pub row_burn: RECT,
+    pub row_retention: RECT,
+    pub row_maxmb: RECT,
+    pub row_clear: RECT,
+    pub row_dir: RECT,
     pub hotkey: RECT,
-    pub seg: [RECT; 4],
+    pub seg_limit: [RECT; 4],
+    pub seg_burn: [RECT; 4],
+    pub seg_retention: [RECT; 4],
+    pub seg_maxmb: [RECT; 4],
     pub toggle_auto: RECT,
+    pub toggle_rules: RECT,
     pub toggle_pause: RECT,
+    pub toggle_clean: RECT,
+    pub toggle_mask: RECT,
     pub clear: RECT,
     pub open_dir: RECT,
     pub done: RECT,
@@ -69,13 +82,17 @@ pub fn layout(s: f32) -> Layout {
     let h = ui::px(WIN_H, s);
     let card_l = ui::px(24.0, s);
     let card_r = w - ui::px(24.0, s);
-    let row_h = ui::px(52.0, s);
-    let c1t = ui::px(84.0, s);
-    let c1b = c1t + 3 * row_h;
-    let c2t = c1b + ui::px(14.0, s);
-    let c2b = c2t + 2 * row_h;
-    let c3t = c2b + ui::px(14.0, s);
-    let c3b = c3t + ui::px(58.0, s);
+    let row_h = ui::px(44.0, s);
+    let rh52 = ui::px(52.0, s);
+    let gap = ui::px(10.0, s);
+
+    let c1t = ui::px(74.0, s);
+    let c1b = c1t + 4 * row_h;
+    let c2t = c1b + gap;
+    let c2b = c2t + 4 * row_h;
+    let c3t = c2b + gap;
+    let c3b = c3t + 2 * row_h + 2 * rh52;
+
     let row = |top: i32, i: i32| -> RECT {
         RECT {
             left: card_l,
@@ -84,69 +101,96 @@ pub fn layout(s: f32) -> Layout {
             bottom: top + (i + 1) * row_h,
         }
     };
-    let row1 = row(c1t, 0);
-    let row2 = row(c1t, 1);
-    let row3 = row(c1t, 2);
-    let row4 = row(c2t, 0);
-    let row5 = row(c2t, 1);
+
+    let row_hotkey = row(c1t, 0);
+    let row_limit = row(c1t, 1);
+    let row_auto = row(c1t, 2);
+    let row_rules = row(c1t, 3);
+    let row_pause = row(c2t, 0);
+    let row_clean = row(c2t, 1);
+    let row_mask = row(c2t, 2);
+    let row_burn = row(c2t, 3);
+    let row_retention = row(c3t, 0);
+    let row_maxmb = row(c3t, 1);
+    let row_clear = RECT {
+        left: card_l,
+        top: c3t + 2 * row_h,
+        right: card_r,
+        bottom: c3t + 2 * row_h + rh52,
+    };
+    let row_dir = RECT {
+        left: card_l,
+        top: row_clear.bottom,
+        right: card_r,
+        bottom: c3b,
+    };
+
     let hotkey_w = ui::px(140.0, s);
-    let hotkey_h = ui::px(30.0, s);
+    let hotkey_h = ui::px(28.0, s);
     let hotkey = RECT {
-        left: card_r - ui::px(16.0, s) - hotkey_w,
-        top: row1.top + (row_h - hotkey_h) / 2,
-        right: card_r - ui::px(16.0, s),
-        bottom: row1.top + (row_h - hotkey_h) / 2 + hotkey_h,
+        left: card_r - ui::px(14.0, s) - hotkey_w,
+        top: row_hotkey.top + (row_h - hotkey_h) / 2,
+        right: card_r - ui::px(14.0, s),
+        bottom: row_hotkey.top + (row_h - hotkey_h) / 2 + hotkey_h,
     };
 
     let seg_w = ui::px(56.0, s);
-    let seg_h = ui::px(28.0, s);
-    let seg_top = row2.top + (row_h - seg_h) / 2;
-    let seg_right = card_r - ui::px(16.0, s);
-    let mut seg = [RECT::default(); 4];
-    for (i, r) in seg.iter_mut().enumerate() {
-        let right = seg_right - (3 - i as i32) * seg_w;
-        *r = RECT {
-            left: right - seg_w,
-            top: seg_top,
-            right,
-            bottom: seg_top + seg_h,
-        };
-    }
+    let seg_h = ui::px(26.0, s);
+    let seg_right = card_r - ui::px(14.0, s);
+    let segs = |row: RECT| -> [RECT; 4] {
+        let seg_top = row.top + (row_h - seg_h) / 2;
+        let mut out = [RECT::default(); 4];
+        for (i, r) in out.iter_mut().enumerate() {
+            let right = seg_right - (3 - i as i32) * seg_w;
+            *r = RECT {
+                left: right - seg_w,
+                top: seg_top,
+                right,
+                bottom: seg_top + seg_h,
+            };
+        }
+        out
+    };
+    let seg_limit = segs(row_limit);
+    let seg_burn = segs(row_burn);
+    let seg_retention = segs(row_retention);
+    let seg_maxmb = segs(row_maxmb);
 
     let tw = ui::px(44.0, s);
     let th = ui::px(24.0, s);
-    let toggle_auto = RECT {
-        left: card_r - ui::px(16.0, s) - tw,
-        top: row3.top + (row_h - th) / 2,
-        right: card_r - ui::px(16.0, s),
-        bottom: row3.top + (row_h - th) / 2 + th,
+    let toggle_for = |row: RECT| -> RECT {
+        RECT {
+            left: card_r - ui::px(14.0, s) - tw,
+            top: row.top + (row_h - th) / 2,
+            right: card_r - ui::px(14.0, s),
+            bottom: row.top + (row_h - th) / 2 + th,
+        }
     };
-    let toggle_pause = RECT {
-        left: card_r - ui::px(16.0, s) - tw,
-        top: row4.top + (row_h - th) / 2,
-        right: card_r - ui::px(16.0, s),
-        bottom: row4.top + (row_h - th) / 2 + th,
-    };
+    let toggle_auto = toggle_for(row_auto);
+    let toggle_rules = toggle_for(row_rules);
+    let toggle_pause = toggle_for(row_pause);
+    let toggle_clean = toggle_for(row_clean);
+    let toggle_mask = toggle_for(row_mask);
 
     let clear_w = ui::px(68.0, s);
-    let clear_h = ui::px(30.0, s);
+    let clear_h = ui::px(28.0, s);
     let clear = RECT {
-        left: card_r - ui::px(16.0, s) - clear_w,
-        top: row5.top + (row_h - clear_h) / 2,
-        right: card_r - ui::px(16.0, s),
-        bottom: row5.top + (row_h - clear_h) / 2 + clear_h,
+        left: card_r - ui::px(14.0, s) - clear_w,
+        top: row_clear.top + (rh52 - clear_h) / 2,
+        right: card_r - ui::px(14.0, s),
+        bottom: row_clear.top + (rh52 - clear_h) / 2 + clear_h,
     };
 
-    let od_w = ui::px(100.0, s);
+    let od_w = ui::px(96.0, s);
     let od_h = ui::px(30.0, s);
     let open_dir = RECT {
-        left: card_r - ui::px(16.0, s) - od_w,
-        top: c3t + (c3b - c3t - od_h) / 2,
-        right: card_r - ui::px(16.0, s),
-        bottom: c3t + (c3b - c3t - od_h) / 2 + od_h,
+        left: card_r - ui::px(14.0, s) - od_w,
+        top: row_dir.top + (rh52 - od_h) / 2,
+        right: card_r - ui::px(14.0, s),
+        bottom: row_dir.top + (rh52 - od_h) / 2 + od_h,
     };
 
-    let done_h = ui::px(32.0, s);
+    let done_h = ui::px(30.0, s);
     let done_b = h - ui::px(14.0, s);
     let done = RECT {
         left: card_r - ui::px(72.0, s),
@@ -165,40 +209,40 @@ pub fn layout(s: f32) -> Layout {
 
     let status = RECT {
         left: card_l,
-        top: c3b + ui::px(8.0, s),
+        top: c3b + ui::px(2.0, s),
         right: card_r,
-        bottom: h - ui::px(54.0, s),
+        bottom: done.top - ui::px(2.0, s),
     };
 
     Layout {
         close,
-        card1: RECT {
-            left: card_l,
-            top: c1t,
-            right: card_r,
-            bottom: c1b,
-        },
-        card2: RECT {
-            left: card_l,
-            top: c2t,
-            right: card_r,
-            bottom: c2b,
-        },
-        card3: RECT {
-            left: card_l,
-            top: c3t,
-            right: card_r,
-            bottom: c3b,
-        },
-        row1,
-        row2,
-        row3,
-        row4,
-        row5,
+        cards: [
+            RECT { left: card_l, top: c1t, right: card_r, bottom: c1b },
+            RECT { left: card_l, top: c2t, right: card_r, bottom: c2b },
+            RECT { left: card_l, top: c3t, right: card_r, bottom: c3b },
+        ],
+        row_hotkey,
+        row_limit,
+        row_auto,
+        row_rules,
+        row_pause,
+        row_clean,
+        row_mask,
+        row_burn,
+        row_retention,
+        row_maxmb,
+        row_clear,
+        row_dir,
         hotkey,
-        seg,
+        seg_limit,
+        seg_burn,
+        seg_retention,
+        seg_maxmb,
         toggle_auto,
+        toggle_rules,
         toggle_pause,
+        toggle_clean,
+        toggle_mask,
         clear,
         open_dir,
         done,
@@ -219,24 +263,12 @@ unsafe fn draw_button(
     if let Some(b) = border {
         ui::stroke_round(hdc, r, ui::px(8.0, app.scale), b, 1);
     }
-    ui::draw_text(
-        hdc,
-        text,
-        r,
-        &app.fonts.badge,
-        fg,
-        DT_CENTER | DT_VCENTER,
-    );
+    ui::draw_text(hdc, text, r, &app.fonts.badge, fg, DT_CENTER | DT_VCENTER);
 }
 
 unsafe fn draw_toggle(hdc: HDC, r: RECT, on: bool, theme: &Theme, s: f32) {
     let rad = ((r.bottom - r.top) / 2).max(1);
-    ui::fill_round(
-        hdc,
-        r,
-        rad,
-        if on { theme.accent } else { theme.switch_off },
-    );
+    ui::fill_round(hdc, r, rad, if on { theme.accent } else { theme.switch_off });
     if !on {
         ui::stroke_round(hdc, r, rad, theme.switch_border, 1);
     }
@@ -256,10 +288,59 @@ unsafe fn draw_toggle(hdc: HDC, r: RECT, on: bool, theme: &Theme, s: f32) {
     }
 }
 
+unsafe fn draw_segment(
+    app: &App,
+    hdc: HDC,
+    segs: &[RECT; 4],
+    labels: [&str; 4],
+    selected: usize,
+    s: f32,
+) {
+    let th = &app.theme;
+    let track = RECT {
+        left: segs[0].left,
+        top: segs[0].top,
+        right: segs[3].right,
+        bottom: segs[0].bottom,
+    };
+    ui::fill_round(hdc, track, ui::px(8.0, s), th.segment_track);
+    for (i, seg) in segs.iter().enumerate() {
+        if i == selected {
+            let inner = RECT {
+                left: seg.left + ui::px(2.0, s),
+                top: seg.top + ui::px(2.0, s),
+                right: seg.right - ui::px(2.0, s),
+                bottom: seg.bottom - ui::px(2.0, s),
+            };
+            ui::fill_round(hdc, inner, ui::px(6.0, s), th.segment_selected);
+        }
+        ui::draw_text(hdc, labels[i], *seg, &app.fonts.badge, th.text, DT_CENTER | DT_VCENTER);
+    }
+}
+
+fn two_line(row: RECT, s: f32) -> (RECT, RECT) {
+    let left = ui::px(40.0, s);
+    (
+        RECT {
+            left,
+            top: row.top + ui::px(4.0, s),
+            right: row.right - ui::px(70.0, s),
+            bottom: row.top + ui::px(23.0, s),
+        },
+        RECT {
+            left,
+            top: row.top + ui::px(21.0, s),
+            right: row.right - ui::px(70.0, s),
+            bottom: row.top + ui::px(40.0, s),
+        },
+    )
+}
+
 unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
     let th = &app.theme;
     let s = app.scale;
     let l = layout(s);
+    let label_left = ui::px(40.0, s);
 
     let bg = RECT {
         left: 0,
@@ -270,15 +351,14 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
     ui::fill_rect(hdc, bg, th.bg);
     ui::stroke_round(hdc, bg, ui::px(14.0, s), th.separator, 1);
 
-    // 标题
     ui::draw_text(
         hdc,
         "设置",
         RECT {
             left: ui::px(24.0, s),
-            top: ui::px(16.0, s),
+            top: ui::px(12.0, s),
             right: ui::px(300.0, s),
-            bottom: ui::px(46.0, s),
+            bottom: ui::px(40.0, s),
         },
         &app.fonts.heading,
         th.text,
@@ -289,9 +369,9 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         "更改会立即生效，保存在本机",
         RECT {
             left: ui::px(24.0, s),
-            top: ui::px(48.0, s),
+            top: ui::px(38.0, s),
             right: ui::px(400.0, s),
-            bottom: ui::px(68.0, s),
+            bottom: ui::px(58.0, s),
         },
         &app.fonts.meta,
         th.secondary,
@@ -311,29 +391,27 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
     SelectObject(hdc, old_p);
     let _ = DeleteObject(HGDIOBJ(pen.0));
 
-    // 卡片底
-    for c in [l.card1, l.card2, l.card3] {
+    for c in l.cards {
         ui::fill_round(hdc, c, ui::px(12.0, s), th.field);
     }
+
     // 行分隔线
     let sep_h = ui::px(1.0, s).max(1);
-    for (top, n) in [(l.card1.top, 3), (l.card2.top, 2)] {
-        for i in 1..n {
-            let y = top + i * ui::px(52.0, s);
-            ui::fill_rect(
-                hdc,
-                RECT {
-                    left: l.card1.left + ui::px(16.0, s),
-                    top: y,
-                    right: l.card1.right - ui::px(16.0, s),
-                    bottom: y + sep_h,
-                },
-                th.separator,
-            );
-        }
+    let sep = |top: i32| RECT {
+        left: l.cards[0].left + ui::px(16.0, s),
+        top,
+        right: l.cards[0].right - ui::px(16.0, s),
+        bottom: top + sep_h,
+    };
+    let row_h = ui::px(44.0, s);
+    let rh52 = ui::px(52.0, s);
+    for i in 1..4 {
+        ui::fill_rect(hdc, sep(l.cards[0].top + i * row_h), th.separator);
+        ui::fill_rect(hdc, sep(l.cards[1].top + i * row_h), th.separator);
     }
-
-    let label_left = ui::px(40.0, s);
+    ui::fill_rect(hdc, sep(l.cards[2].top + row_h), th.separator);
+    ui::fill_rect(hdc, sep(l.cards[2].top + 2 * row_h), th.separator);
+    ui::fill_rect(hdc, sep(l.cards[2].top + 2 * row_h + rh52), th.separator);
 
     // 行 1：呼出快捷键
     ui::draw_text(
@@ -341,9 +419,9 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         "呼出快捷键",
         RECT {
             left: label_left,
-            top: l.row1.top,
+            top: l.row_hotkey.top,
             right: l.hotkey.left - ui::px(12.0, s),
-            bottom: l.row1.bottom,
+            bottom: l.row_hotkey.bottom,
         },
         &app.fonts.body,
         th.text,
@@ -363,14 +441,7 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
     } else {
         ui::stroke_round(hdc, l.hotkey, ui::px(8.0, s), th.separator, 1);
         let hk = app.hotkey_text();
-        ui::draw_text(
-            hdc,
-            &hk,
-            l.hotkey,
-            &app.fonts.body,
-            th.text,
-            DT_CENTER | DT_VCENTER,
-        );
+        ui::draw_text(hdc, &hk, l.hotkey, &app.fonts.body, th.text, DT_CENTER | DT_VCENTER);
     }
 
     // 行 2：历史上限
@@ -379,117 +450,186 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         "历史上限",
         RECT {
             left: label_left,
-            top: l.row2.top,
-            right: l.seg[0].left - ui::px(12.0, s),
-            bottom: l.row2.bottom,
+            top: l.row_limit.top,
+            right: l.seg_limit[0].left - ui::px(10.0, s),
+            bottom: l.row_limit.bottom,
         },
         &app.fonts.body,
         th.text,
         DT_LEFT | DT_VCENTER,
     );
-    let track = RECT {
-        left: l.seg[0].left,
-        top: l.seg[0].top,
-        right: l.seg[3].right,
-        bottom: l.seg[3].bottom,
-    };
-    ui::fill_round(hdc, track, ui::px(8.0, s), th.segment_track);
-    for (i, seg) in l.seg.iter().enumerate() {
-        let selected = HISTORY_LIMITS[i] == app.config.history_limit;
-        if selected {
-            let inner = RECT {
-                left: seg.left + ui::px(2.0, s),
-                top: seg.top + ui::px(2.0, s),
-                right: seg.right - ui::px(2.0, s),
-                bottom: seg.bottom - ui::px(2.0, s),
-            };
-            ui::fill_round(hdc, inner, ui::px(6.0, s), th.segment_selected);
-        }
-        ui::draw_text(
-            hdc,
-            &HISTORY_LIMITS[i].to_string(),
-            *seg,
-            &app.fonts.badge,
-            th.text,
-            DT_CENTER | DT_VCENTER,
-        );
-    }
+    let limit_selected = HISTORY_LIMITS
+        .iter()
+        .position(|&n| n == app.config.history_limit)
+        .unwrap_or(1);
+    draw_segment(
+        app,
+        hdc,
+        &l.seg_limit,
+        [
+            &HISTORY_LIMITS[0].to_string(),
+            &HISTORY_LIMITS[1].to_string(),
+            &HISTORY_LIMITS[2].to_string(),
+            &HISTORY_LIMITS[3].to_string(),
+        ],
+        limit_selected,
+        s,
+    );
 
     // 行 3：开机自启动
-    ui::draw_text(
-        hdc,
-        "开机自启动",
-        RECT {
-            left: label_left,
-            top: l.row3.top,
-            right: l.toggle_auto.left - ui::px(12.0, s),
-            bottom: l.row3.bottom,
-        },
-        &app.fonts.body,
-        th.text,
-        DT_LEFT | DT_VCENTER,
-    );
+    let (t, d) = two_line(l.row_auto, s);
+    ui::draw_text(hdc, "开机自启动", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+    ui::draw_text(hdc, "登录 Windows 后自动运行", d, &app.fonts.small, th.secondary, DT_LEFT | DT_VCENTER);
     draw_toggle(hdc, l.toggle_auto, app.autostart_enabled(), th, s);
 
-    // 行 4：暂停监听
-    let two_line = |row_top: i32| {
-        (
-            RECT {
-                left: label_left,
-                top: row_top + ui::px(6.0, s),
-                right: l.toggle_pause.left - ui::px(12.0, s),
-                bottom: row_top + ui::px(28.0, s),
-            },
-            RECT {
-                left: label_left,
-                top: row_top + ui::px(27.0, s),
-                right: l.toggle_pause.left - ui::px(12.0, s),
-                bottom: row_top + ui::px(46.0, s),
-            },
-        )
-    };
-    let (t4, s4) = two_line(l.row4.top);
-    ui::draw_text(hdc, "暂停监听", t4, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+    // 行 4：自动规则
+    let (t, d) = two_line(l.row_rules, s);
+    ui::draw_text(hdc, "自动规则", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
     ui::draw_text(
         hdc,
-        "开启后不再记录新的复制内容",
-        s4,
+        "按来源打标签，验证码自动置顶",
+        d,
         &app.fonts.small,
         th.secondary,
         DT_LEFT | DT_VCENTER,
     );
+    draw_toggle(hdc, l.toggle_rules, app.config.auto_rules, th, s);
+
+    // 卡片 2 行 1：暂停监听
+    let (t, d) = two_line(l.row_pause, s);
+    ui::draw_text(hdc, "暂停监听", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+    ui::draw_text(hdc, "开启后不再记录新的复制内容", d, &app.fonts.small, th.secondary, DT_LEFT | DT_VCENTER);
     draw_toggle(hdc, l.toggle_pause, app.paused, th, s);
 
-    // 行 5：清空全部历史
-    let (t5, s5) = two_line(l.row5.top);
+    // 卡片 2 行 2：链接净化
+    let (t, d) = two_line(l.row_clean, s);
+    ui::draw_text(hdc, "链接净化", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
     ui::draw_text(
         hdc,
-        "清空全部历史",
-        t5,
+        "自动去掉 utm_*、spm 等追踪参数",
+        d,
+        &app.fonts.small,
+        th.secondary,
+        DT_LEFT | DT_VCENTER,
+    );
+    draw_toggle(hdc, l.toggle_clean, app.config.clean_links, th, s);
+
+    // 卡片 2 行 3：敏感信息遮罩
+    let (t, d) = two_line(l.row_mask, s);
+    ui::draw_text(hdc, "敏感信息遮罩", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+    ui::draw_text(
+        hdc,
+        "手机号、证件、银行卡、密钥等打码",
+        d,
+        &app.fonts.small,
+        th.secondary,
+        DT_LEFT | DT_VCENTER,
+    );
+    draw_toggle(hdc, l.toggle_mask, app.config.mask_sensitive, th, s);
+
+    // 卡片 2 行 4：敏感自动清除
+    ui::draw_text(
+        hdc,
+        "敏感自动清除",
+        RECT {
+            left: label_left,
+            top: l.row_burn.top,
+            right: l.seg_burn[0].left - ui::px(10.0, s),
+            bottom: l.row_burn.bottom,
+        },
         &app.fonts.body,
         th.text,
         DT_LEFT | DT_VCENTER,
     );
+    let burn_selected = BURN_OPTIONS
+        .iter()
+        .position(|&n| n == app.config.burn_secs)
+        .unwrap_or(0);
+    draw_segment(
+        app,
+        hdc,
+        &l.seg_burn,
+        ["关闭", "30秒", "1分", "5分"],
+        burn_selected,
+        s,
+    );
+
+    // 卡片 3 行 1：历史保留
+    ui::draw_text(
+        hdc,
+        "历史保留",
+        RECT {
+            left: label_left,
+            top: l.row_retention.top,
+            right: l.seg_retention[0].left - ui::px(10.0, s),
+            bottom: l.row_retention.bottom,
+        },
+        &app.fonts.body,
+        th.text,
+        DT_LEFT | DT_VCENTER,
+    );
+    let ret_selected = RETENTION_DAYS
+        .iter()
+        .position(|&n| n == app.config.retention_days)
+        .unwrap_or(3);
+    draw_segment(
+        app,
+        hdc,
+        &l.seg_retention,
+        ["7天", "30天", "90天", "永久"],
+        ret_selected,
+        s,
+    );
+
+    // 卡片 3 行 2：容量上限
+    ui::draw_text(
+        hdc,
+        "容量上限",
+        RECT {
+            left: label_left,
+            top: l.row_maxmb.top,
+            right: l.seg_maxmb[0].left - ui::px(10.0, s),
+            bottom: l.row_maxmb.bottom,
+        },
+        &app.fonts.body,
+        th.text,
+        DT_LEFT | DT_VCENTER,
+    );
+    let mb_selected = MAX_MB_OPTIONS
+        .iter()
+        .position(|&n| n == app.config.max_mb)
+        .unwrap_or(3);
+    draw_segment(
+        app,
+        hdc,
+        &l.seg_maxmb,
+        ["50M", "100M", "200M", "不限"],
+        mb_selected,
+        s,
+    );
+
+    // 卡片 3 行 3：清空全部历史
+    let (t, d) = two_line(l.row_clear, s);
+    ui::draw_text(hdc, "清空全部历史", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
     ui::draw_text(
         hdc,
         "删除所有文字与图片记录，不可恢复",
-        s5,
+        d,
         &app.fonts.small,
         th.secondary,
         DT_LEFT | DT_VCENTER,
     );
     draw_button(hdc, l.clear, "清空…", th.danger_fill, WHITE, None, app);
 
-    // 行 6：存储位置
-    let row6_mid = l.card3.top + (l.card3.bottom - l.card3.top) / 2;
+    // 卡片 3 行 4：存储位置
     ui::draw_text(
         hdc,
         "存储位置",
         RECT {
             left: label_left,
-            top: l.card3.top + ui::px(4.0, s),
-            right: l.open_dir.left - ui::px(12.0, s),
-            bottom: row6_mid + ui::px(3.0, s),
+            top: l.row_dir.top + ui::px(4.0, s),
+            right: l.open_dir.left - ui::px(10.0, s),
+            bottom: l.row_dir.top + ui::px(24.0, s),
         },
         &app.fonts.body,
         th.text,
@@ -501,23 +641,15 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         &path,
         RECT {
             left: label_left,
-            top: row6_mid - ui::px(1.0, s),
-            right: l.open_dir.left - ui::px(12.0, s),
-            bottom: l.card3.bottom - ui::px(4.0, s),
+            top: l.row_dir.top + ui::px(23.0, s),
+            right: l.open_dir.left - ui::px(10.0, s),
+            bottom: l.row_dir.bottom - ui::px(4.0, s),
         },
         &app.fonts.small,
         th.secondary,
         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
     );
-    draw_button(
-        hdc,
-        l.open_dir,
-        "打开文件夹",
-        th.bg,
-        th.text,
-        Some(th.separator),
-        app,
-    );
+    draw_button(hdc, l.open_dir, "打开文件夹", th.bg, th.text, Some(th.separator), app);
 
     // 状态/提示
     if let Some((note, is_err)) = &app.settings_note {
@@ -525,7 +657,7 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
             hdc,
             note,
             l.status,
-            &app.fonts.meta,
+            &app.fonts.small,
             if *is_err { th.danger_text } else { th.secondary },
             DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
         );
@@ -596,11 +728,12 @@ fn current_mods() -> u32 {
 
 unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
     let l = layout(app.scale);
+    let s = app.scale;
     if contains(l.close, x, y) || contains(l.done, x, y) {
         app.close_settings();
         return;
     }
-    if contains(l.row1, x, y) {
+    if contains(l.row_hotkey, x, y) || contains(l.hotkey, x, y) {
         if !app.settings_recording {
             app.suspend_hotkey();
             app.settings_recording = true;
@@ -617,7 +750,7 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
         app.resume_hotkey();
         app.settings_note = None;
     }
-    for (i, seg) in l.seg.iter().enumerate() {
+    for (i, seg) in l.seg_limit.iter().enumerate() {
         if contains(*seg, x, y) {
             let n = HISTORY_LIMITS[i];
             app.set_history_limit(n);
@@ -626,15 +759,11 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
             return;
         }
     }
-    if contains(l.row3, x, y) || contains(inflate(l.toggle_auto, ui::px(6.0, app.scale)), x, y) {
+    if contains(l.row_auto, x, y) || contains(inflate(l.toggle_auto, ui::px(6.0, s)), x, y) {
         let on = !app.autostart_enabled();
         app.settings_note = Some(match app.set_autostart(on) {
             Ok(()) => (
-                if on {
-                    "已开启开机自启动".into()
-                } else {
-                    "已关闭开机自启动".into()
-                },
+                if on { "已开启开机自启动".into() } else { "已关闭开机自启动".into() },
                 false,
             ),
             Err(e) => (e, true),
@@ -642,7 +771,17 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
         invalidate(app);
         return;
     }
-    if contains(l.row4, x, y) || contains(inflate(l.toggle_pause, ui::px(6.0, app.scale)), x, y) {
+    if contains(l.row_rules, x, y) || contains(inflate(l.toggle_rules, ui::px(6.0, s)), x, y) {
+        let on = !app.config.auto_rules;
+        app.set_auto_rules(on);
+        app.settings_note = Some((
+            if on { "已开启自动规则".into() } else { "已关闭自动规则".into() },
+            false,
+        ));
+        invalidate(app);
+        return;
+    }
+    if contains(l.row_pause, x, y) || contains(inflate(l.toggle_pause, ui::px(6.0, s)), x, y) {
         app.toggle_paused();
         app.settings_note = Some((
             if app.paused {
@@ -655,7 +794,75 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
         invalidate(app);
         return;
     }
-    if contains(inflate(l.clear, ui::px(4.0, app.scale)), x, y) {
+    if contains(l.row_clean, x, y) || contains(inflate(l.toggle_clean, ui::px(6.0, s)), x, y) {
+        let on = !app.config.clean_links;
+        app.set_clean_links(on);
+        app.settings_note = Some((
+            if on { "已开启链接净化".into() } else { "已关闭链接净化".into() },
+            false,
+        ));
+        invalidate(app);
+        return;
+    }
+    if contains(l.row_mask, x, y) || contains(inflate(l.toggle_mask, ui::px(6.0, s)), x, y) {
+        let on = !app.config.mask_sensitive;
+        app.set_mask_sensitive(on);
+        app.settings_note = Some((
+            if on { "已开启敏感信息遮罩".into() } else { "已关闭敏感信息遮罩".into() },
+            false,
+        ));
+        invalidate(app);
+        return;
+    }
+    for (i, seg) in l.seg_burn.iter().enumerate() {
+        if contains(*seg, x, y) {
+            let v = BURN_OPTIONS[i];
+            app.set_burn_secs(v);
+            app.settings_note = Some((
+                if v == 0 {
+                    "敏感内容不再自动清除".into()
+                } else {
+                    format!("敏感内容 {v} 秒后自动清除")
+                },
+                false,
+            ));
+            invalidate(app);
+            return;
+        }
+    }
+    for (i, seg) in l.seg_retention.iter().enumerate() {
+        if contains(*seg, x, y) {
+            let v = RETENTION_DAYS[i];
+            app.set_retention_days(v);
+            app.settings_note = Some((
+                if v == 0 {
+                    "历史记录不再按天清理".into()
+                } else {
+                    format!("历史记录保留 {v} 天，超期条目已清理")
+                },
+                false,
+            ));
+            invalidate(app);
+            return;
+        }
+    }
+    for (i, seg) in l.seg_maxmb.iter().enumerate() {
+        if contains(*seg, x, y) {
+            let v = MAX_MB_OPTIONS[i];
+            app.set_max_mb(v);
+            app.settings_note = Some((
+                if v == 0 {
+                    "已取消容量上限".into()
+                } else {
+                    format!("容量上限 {v} MB，超出部分已按最旧优先清理")
+                },
+                false,
+            ));
+            invalidate(app);
+            return;
+        }
+    }
+    if contains(inflate(l.clear, ui::px(4.0, s)), x, y) {
         let cleared = app.clear_all_with_confirm(app.settings_hwnd);
         if cleared {
             app.settings_note = Some(("已清空全部历史".into(), false));
@@ -663,7 +870,7 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
         invalidate(app);
         return;
     }
-    if contains(inflate(l.open_dir, ui::px(4.0, app.scale)), x, y) {
+    if contains(inflate(l.open_dir, ui::px(4.0, s)), x, y) {
         app.open_data_dir();
         return;
     }
@@ -786,10 +993,10 @@ pub unsafe fn create_window(app_ptr: *mut App) -> HWND {
     let w = ui::px(WIN_W, app.scale);
     let h = ui::px(WIN_H, app.scale);
     let hwnd = match CreateWindowExW(
-        WINDOW_EX_STYLE(0x0000_0080), // WS_EX_TOOLWINDOW
+        WINDOW_EX_STYLE(0x0000_0080),
         class_name,
         w!("轻贴设置"),
-        WINDOW_STYLE(0x8000_0000), // WS_POPUP
+        WINDOW_STYLE(0x8000_0000),
         0,
         0,
         w,

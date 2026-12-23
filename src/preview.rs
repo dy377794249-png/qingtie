@@ -1,0 +1,703 @@
+//! 预览 / 编辑窗口：大图查看，长文本与文件列表可编辑后复制或贴回原窗口
+
+use std::fs;
+use std::mem::size_of;
+use std::ptr;
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateRoundRectRgn, DeleteObject,
+    EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow, SelectClipRgn,
+    SelectObject, SetBkColor, SetTextColor, StretchDIBits, BITMAPINFO, DIB_RGB_COLORS, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_VCENTER, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    PAINTSTRUCT, SRCCOPY,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
+    GetForegroundWindow, GetWindowLongPtrW, IsWindow, LoadCursorW, PostMessageW, RegisterClassW,
+    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    CS_DROPSHADOW, GWLP_USERDATA, GWLP_WNDPROC, HICON, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR,
+    WM_CLOSE, WM_CTLCOLOREDIT, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT,
+    WM_SETFONT, WNDCLASSW, WNDPROC,
+};
+use windows::Win32::Foundation::POINT;
+
+use crate::model::Entry;
+use crate::ui;
+use crate::App;
+
+pub const WIN_W: f32 = 740.0;
+pub const WIN_H: f32 = 560.0;
+const PREVIEW_CLOSE: u32 = WM_APP + 11;
+
+const EM_SETLIMITTEXT: u32 = 0x00C5;
+const WM_GETTEXTLENGTH: u32 = 0x000E;
+const WM_GETTEXT: u32 = 0x000D;
+
+#[derive(Clone)]
+pub struct Frame {
+    pub w: i32,
+    pub h: i32,
+    pub bgra: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Layout {
+    pub content: RECT,
+    pub close: RECT,
+    pub copy: RECT,
+    pub paste: RECT,
+    pub title: RECT,
+    pub sub: RECT,
+    pub hint: RECT,
+}
+
+pub fn layout(w: i32, h: i32, s: f32) -> Layout {
+    let pad = ui::px(18.0, s);
+    let content = RECT {
+        left: pad,
+        top: ui::px(56.0, s),
+        right: w - pad,
+        bottom: h - ui::px(62.0, s),
+    };
+    let bh = ui::px(32.0, s);
+    let bottom = h - ui::px(14.0, s);
+    let gap = ui::px(10.0, s);
+    let bw_close = ui::px(66.0, s);
+    let bw_copy = ui::px(66.0, s);
+    let bw_paste = ui::px(78.0, s);
+    let right = w - pad;
+    let close = RECT {
+        left: right - bw_close,
+        top: bottom - bh,
+        right,
+        bottom,
+    };
+    let copy = RECT {
+        left: close.left - gap - bw_copy,
+        top: bottom - bh,
+        right: close.left - gap,
+        bottom,
+    };
+    let paste = RECT {
+        left: copy.left - gap - bw_paste,
+        top: bottom - bh,
+        right: copy.left - gap,
+        bottom,
+    };
+    Layout {
+        content,
+        close,
+        copy,
+        paste,
+        title: RECT {
+            left: pad,
+            top: ui::px(10.0, s),
+            right: w - pad,
+            bottom: ui::px(34.0, s),
+        },
+        sub: RECT {
+            left: pad,
+            top: ui::px(32.0, s),
+            right: w - pad,
+            bottom: ui::px(52.0, s),
+        },
+        hint: RECT {
+            left: pad,
+            top: bottom - bh,
+            right: paste.left - gap,
+            bottom,
+        },
+    }
+}
+
+fn contains(r: RECT, x: i32, y: i32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+fn rgb_parts(c: COLORREF) -> (u8, u8, u8) {
+    (
+        (c.0 & 0xFF) as u8,
+        ((c.0 >> 8) & 0xFF) as u8,
+        ((c.0 >> 16) & 0xFF) as u8,
+    )
+}
+
+fn build_frame(app: &App, entry: &Entry, bw: i32, bh: i32) -> Option<Frame> {
+    if bw <= 0 || bh <= 0 || entry.image.is_empty() {
+        return None;
+    }
+    let bytes = fs::read(app.store.image_path(entry)).ok()?;
+    let lower = entry.image.to_ascii_lowercase();
+    let (rgba, w, h) = if lower.ends_with(".png") {
+        crate::img::decode_to_rgba(&bytes)?
+    } else {
+        crate::img::dib_to_rgba(&bytes)?
+    };
+    // 小于内容区时按原始像素显示，不放大，避免发糊与锯齿
+    let (tr, tw, th) = if w as i32 <= bw && h as i32 <= bh {
+        (rgba, w, h)
+    } else {
+        crate::img::thumbnail_rgba(&rgba, w, h, bw as u32, bh as u32)?
+    };
+    let (br, bg, bb) = rgb_parts(app.theme.thumb_bg);
+    let mut buf = vec![0u8; (bw * bh * 4) as usize];
+    for px in buf.chunks_exact_mut(4) {
+        px[0] = bb;
+        px[1] = bg;
+        px[2] = br;
+        px[3] = 255;
+    }
+    let ox = (bw - tw as i32) / 2;
+    let oy = (bh - th as i32) / 2;
+    for y in 0..th as i32 {
+        for x in 0..tw as i32 {
+            let si = ((y * tw as i32 + x) * 4) as usize;
+            let a = tr[si + 3] as u32;
+            if a == 0 {
+                continue;
+            }
+            let inv = 255 - a;
+            let r = ((tr[si] as u32 * a + br as u32 * inv + 127) / 255) as u8;
+            let g = ((tr[si + 1] as u32 * a + bg as u32 * inv + 127) / 255) as u8;
+            let b = ((tr[si + 2] as u32 * a + bb as u32 * inv + 127) / 255) as u8;
+            let dx = ox + x;
+            let dy = oy + y;
+            if dx < 0 || dy < 0 || dx >= bw || dy >= bh {
+                continue;
+            }
+            let di = ((dy * bw + dx) * 4) as usize;
+            buf[di] = b;
+            buf[di + 1] = g;
+            buf[di + 2] = r;
+            buf[di + 3] = 255;
+        }
+    }
+    Some(Frame {
+        w: bw,
+        h: bh,
+        bgra: buf,
+    })
+}
+
+unsafe fn draw_button(
+    hdc: HDC,
+    r: RECT,
+    text: &str,
+    fill: COLORREF,
+    fg: COLORREF,
+    border: Option<COLORREF>,
+    app: &App,
+) {
+    ui::fill_round(hdc, r, ui::px(8.0, app.scale), fill);
+    if let Some(b) = border {
+        ui::stroke_round(hdc, r, ui::px(8.0, app.scale), b, 1);
+    }
+    ui::draw_text(hdc, text, r, &app.fonts.badge, fg, DT_CENTER | DT_VCENTER);
+}
+
+unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
+    let th = &app.theme;
+    let s = app.scale;
+    let l = layout(w, h, s);
+    let bg = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    ui::fill_rect(hdc, bg, th.bg);
+    ui::stroke_round(hdc, bg, ui::px(14.0, s), th.separator, 1);
+
+    let title = match app.preview_kind.as_str() {
+        "text" => "文本预览 / 编辑",
+        "file" => "文件列表",
+        "image" => "图片预览",
+        _ => "预览",
+    };
+    ui::draw_text(
+        hdc,
+        title,
+        l.title,
+        &app.fonts.heading,
+        th.text,
+        DT_LEFT | DT_VCENTER,
+    );
+    ui::draw_text(
+        hdc,
+        &app.preview_sub,
+        l.sub,
+        &app.fonts.meta,
+        th.secondary,
+        DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+    );
+
+    // 图片内容
+    if app.preview_kind == "image" {
+        let cr = l.content;
+        if let Some(f) = &app.preview_frame {
+            let rad = ui::px(10.0, s);
+            let rgn = CreateRoundRectRgn(cr.left, cr.top, cr.right + 1, cr.bottom + 1, rad * 2, rad * 2);
+            let _ = SelectClipRgn(hdc, Some(rgn));
+            let x = cr.left + ((cr.right - cr.left) - f.w) / 2;
+            let y = cr.top + ((cr.bottom - cr.top) - f.h) / 2;
+            let mut hdr = Vec::with_capacity(40);
+            hdr.extend(40u32.to_le_bytes());
+            hdr.extend(f.w.to_le_bytes());
+            hdr.extend((-f.h).to_le_bytes());
+            hdr.extend(1u16.to_le_bytes());
+            hdr.extend(32u16.to_le_bytes());
+            hdr.extend(0u32.to_le_bytes());
+            hdr.extend(((f.w * f.h * 4) as u32).to_le_bytes());
+            hdr.extend([0u8; 16]);
+            let _ = StretchDIBits(
+                hdc,
+                x,
+                y,
+                f.w,
+                f.h,
+                0,
+                0,
+                f.w,
+                f.h,
+                Some(f.bgra.as_ptr() as *const core::ffi::c_void),
+                hdr.as_ptr() as *const BITMAPINFO,
+                DIB_RGB_COLORS,
+                SRCCOPY,
+            );
+            let _ = SelectClipRgn(hdc, None);
+            let _ = DeleteObject(HGDIOBJ(rgn.0));
+        } else {
+            ui::fill_round(hdc, cr, ui::px(10.0, s), th.thumb_bg);
+            ui::draw_text(
+                hdc,
+                "无法显示该图片（旧格式或文件损坏）",
+                cr,
+                &app.fonts.meta,
+                th.secondary,
+                DT_CENTER | DT_VCENTER,
+            );
+        }
+    }
+
+    if app.preview_kind != "image" {
+        ui::stroke_round(hdc, l.content, ui::px(10.0, s), th.separator, 1);
+    }
+
+    // 底部提示
+    let hint = match app.preview_kind.as_str() {
+        "text" => "可直接修改文字，点「复制」或「粘贴」后生效 · Esc 关闭",
+        "file" => "文件列表仅浏览，点「复制」或「粘贴」使用原条目 · Esc 关闭",
+        _ => "点「粘贴」立即贴回原窗口 · Esc 关闭",
+    };
+    ui::draw_text(
+        hdc,
+        hint,
+        l.hint,
+        &app.fonts.small,
+        th.secondary,
+        DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+    );
+
+    draw_button(hdc, l.paste, "粘贴", th.selected, th.selected_text, None, app);
+    draw_button(
+        hdc,
+        l.copy,
+        "仅复制",
+        th.bg,
+        th.text,
+        Some(th.separator),
+        app,
+    );
+    draw_button(
+        hdc,
+        l.close,
+        "关闭",
+        th.bg,
+        th.text,
+        Some(th.separator),
+        app,
+    );
+}
+
+unsafe fn paint_window(app: &App, target: HDC) {
+    let mut client = RECT::default();
+    let _ = GetClientRect(app.preview_hwnd, &mut client);
+    let w = (client.right - client.left).max(1);
+    let h = (client.bottom - client.top).max(1);
+    let mem = CreateCompatibleDC(Some(target));
+    let bmp = CreateCompatibleBitmap(target, w, h);
+    let old = SelectObject(mem, HGDIOBJ(bmp.0));
+    paint_content(app, mem, w, h);
+    let _ = BitBlt(target, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    let _ = DeleteObject(HGDIOBJ(bmp.0));
+    let _ = DeleteObject(HGDIOBJ(mem.0));
+}
+
+unsafe fn read_edit_text(hwnd: HWND) -> String {
+    let len = SendMessageW(hwnd, WM_GETTEXTLENGTH, None, None).0;
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; len as usize + 2];
+    let n = SendMessageW(
+        hwnd,
+        WM_GETTEXT,
+        Some(WPARAM(len as usize + 1)),
+        Some(LPARAM(buf.as_mut_ptr() as isize)),
+    )
+    .0;
+    let n = n.max(0) as usize;
+    String::from_utf16_lossy(&buf[..n.min(buf.len())]).replace("\r\n", "\n")
+}
+
+pub unsafe fn open(app: &mut App, entry: &Entry) {
+    if app.preview_hwnd.0.is_null() {
+        app.preview_hwnd = create_window(app as *mut App);
+        if app.preview_hwnd.0.is_null() {
+            return;
+        }
+    }
+    // 清掉上一次的子编辑框
+    if !app.preview_edit.0.is_null() {
+        let _ = DestroyWindow(app.preview_edit);
+        app.preview_edit = HWND(ptr::null_mut());
+        app.preview_edit_old_proc = 0;
+    }
+    app.preview_entry_id = entry.id;
+    app.preview_kind = entry.kind.clone();
+    app.preview_frame = None;
+
+    let base_w = ui::px(WIN_W, app.scale);
+    let base_h = ui::px(WIN_H, app.scale);
+    let monitor = if !app.target_hwnd.0.is_null() && IsWindow(Some(app.target_hwnd)).as_bool() {
+        MonitorFromWindow(app.target_hwnd, MONITOR_DEFAULTTONEAREST)
+    } else {
+        let mut pt = POINT::default();
+        let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+        MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
+    };
+    let mut mi = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let (mut ml, mut mt, mut mr, mut mb) = (0, 0, 1920, 1080);
+    if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+        ml = mi.rcWork.left;
+        mt = mi.rcWork.top;
+        mr = mi.rcWork.right;
+        mb = mi.rcWork.bottom;
+    }
+    let w = base_w.min((mr - ml) - 40).max(320);
+    let h = base_h.min((mb - mt) - 40).max(260);
+    let x = ml + ((mr - ml) - w) / 2;
+    let y = mt + ((mb - mt) - h) / 2;
+
+    let l = layout(w, h, app.scale);
+
+    // 副标题信息
+    let sub = if entry.is_image() {
+        format!(
+            "{} · {} × {} · {}",
+            if entry.app.is_empty() { "未知来源" } else { &entry.app },
+            entry.width,
+            entry.height,
+            ui::format_size(entry.bytes)
+        )
+    } else if entry.is_file() {
+        format!(
+            "{} · {} 项",
+            if entry.app.is_empty() { "未知来源" } else { &entry.app },
+            entry.paths.len()
+        )
+    } else {
+        format!(
+            "{} · {} 字{}",
+            if entry.app.is_empty() { "未知来源" } else { &entry.app },
+            entry.text.chars().count(),
+            if entry.truncated { " · 已截断" } else { "" }
+        )
+    };
+    app.preview_sub = sub;
+
+    let _ = SetWindowPos(
+        app.preview_hwnd,
+        Some(HWND_TOPMOST),
+        x,
+        y,
+        w,
+        h,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+    );
+    let _ = ShowWindow(app.preview_hwnd, SW_SHOW);
+    let _ = SetForegroundWindow(app.preview_hwnd);
+
+    if entry.is_text() || entry.is_file() {
+        let style = 0x4000_0000u32
+            | 0x1000_0000
+            | 0x0020_0000
+            | 0x0004
+            | 0x0040
+            | 0x1000
+            | 0x0100
+            | if entry.is_file() { 0x0800 } else { 0x0000 };
+        let er = RECT {
+            left: l.content.left + ui::px(2.0, app.scale),
+            top: l.content.top + ui::px(2.0, app.scale),
+            right: l.content.right - ui::px(2.0, app.scale),
+            bottom: l.content.bottom - ui::px(2.0, app.scale),
+        };
+        let edit = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("EDIT"),
+            w!(""),
+            WINDOW_STYLE(style),
+            er.left,
+            er.top,
+            er.right - er.left,
+            er.bottom - er.top,
+            Some(app.preview_hwnd),
+            None,
+            Some(HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0)),
+            None,
+        );
+        if let Ok(edit) = edit {
+            app.preview_edit = edit;
+            let _ = SendMessageW(
+                edit,
+                WM_SETFONT,
+                Some(WPARAM(app.fonts.body.0 as usize)),
+                Some(LPARAM(1)),
+            );
+            let _ = SendMessageW(edit, EM_SETLIMITTEXT, Some(WPARAM(2_000_000)), None);
+            let content = if entry.is_file() {
+                entry.paths.join("\r\n")
+            } else {
+                entry.text.clone()
+            };
+            let wide: Vec<u16> = content.encode_utf16().chain(std::iter::once(0)).collect();
+            let _ = SetWindowTextW(edit, PCWSTR(wide.as_ptr()));
+            SetWindowLongPtrW(edit, GWLP_USERDATA, app as *mut App as isize);
+            let old = SetWindowLongPtrW(
+                edit,
+                GWLP_WNDPROC,
+                preview_edit_proc as *const () as usize as isize,
+            );
+            app.preview_edit_old_proc = old;
+            let _ = SetFocus(Some(edit));
+        }
+    } else {
+        app.preview_frame = build_frame(
+            app,
+            entry,
+            (l.content.right - l.content.left).max(1),
+            (l.content.bottom - l.content.top).max(1),
+        );
+        let _ = SetFocus(Some(app.preview_hwnd));
+    }
+    if !app.preview_edit.0.is_null() {
+        let er = l.content;
+        let _ = SetWindowPos(
+            app.preview_edit,
+            None,
+            er.left + ui::px(2.0, app.scale),
+            er.top + ui::px(2.0, app.scale),
+            (er.right - er.left) - ui::px(4.0, app.scale),
+            (er.bottom - er.top) - ui::px(4.0, app.scale),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+    let _ = InvalidateRect(Some(app.preview_hwnd), None, false);
+}
+
+/// action: 0 关闭, 1 仅复制, 2 粘贴回原窗口
+pub unsafe fn close(app: &mut App, action: u8) {
+    let id = app.preview_entry_id;
+    let kind = app.preview_kind.clone();
+    let mut chosen = app.store.entries.iter().find(|e| e.id == id).cloned();
+    if kind == "text" && !app.preview_edit.0.is_null() {
+        let new_text = read_edit_text(app.preview_edit);
+        if let Some(orig) = &chosen {
+            if new_text != orig.text && action != 0 {
+                if let Some(updated) = app.store.update_text(id, &new_text, &app.config) {
+                    app.masks.borrow_mut().remove(&id);
+                    app.thumbs.borrow_mut().remove(&id);
+                    app.refresh_list();
+                    chosen = Some(updated);
+                }
+            }
+        }
+    }
+    if !app.preview_edit.0.is_null() {
+        let _ = DestroyWindow(app.preview_edit);
+        app.preview_edit = HWND(ptr::null_mut());
+        app.preview_edit_old_proc = 0;
+    }
+    let _ = ShowWindow(app.preview_hwnd, SW_HIDE);
+    app.preview_entry_id = 0;
+    app.preview_kind.clear();
+    app.preview_frame = None;
+    app.preview_sub.clear();
+
+    let target = app.target_hwnd;
+    let focus = app.target_focus;
+    if action == 1 || action == 2 {
+        if let Some(entry) = chosen {
+            let ok = app.clipboard_put(&entry);
+            if ok {
+                app.restore_target(target, focus, action == 2);
+                return;
+            }
+        }
+    }
+    app.restore_target(target, focus, false);
+    let _ = GetForegroundWindow();
+}
+
+unsafe extern "system" fn preview_edit_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
+    if !ptr.is_null() {
+        let app = &mut *ptr;
+        if msg == WM_KEYDOWN && wparam.0 as u16 == 0x1B {
+            let _ = PostMessageW(Some(app.preview_hwnd), PREVIEW_CLOSE, WPARAM(0), LPARAM(0));
+            return LRESULT(0);
+        }
+        if msg == WM_CHAR && wparam.0 == 0x1B {
+            return LRESULT(0);
+        }
+        let old: WNDPROC = std::mem::transmute::<isize, WNDPROC>(app.preview_edit_old_proc);
+        return CallWindowProcW(old, hwnd, msg, wparam, lparam);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+pub unsafe extern "system" fn preview_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let app = &mut *ptr;
+    match msg {
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            paint_window(app, hdc);
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let l = layout(rc.right - rc.left, rc.bottom - rc.top, app.scale);
+            if contains(l.close, x, y) {
+                close(app, 0);
+            } else if contains(l.copy, x, y) {
+                close(app, 1);
+            } else if contains(l.paste, x, y) {
+                close(app, 2);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            if wparam.0 as u16 == 0x1B {
+                close(app, 0);
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_NCHITTEST => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            if y < ui::px(52.0, app.scale) && x >= 0 && x < rc.right {
+                return LRESULT(2); // HTCAPTION
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_CTLCOLOREDIT => {
+            let hdc = HDC(lparam.0 as *mut core::ffi::c_void);
+            SetTextColor(hdc, app.theme.text);
+            SetBkColor(hdc, app.theme.field);
+            LRESULT(app.edit_brush.0 as isize)
+        }
+        WM_CLOSE | PREVIEW_CLOSE => {
+            close(app, 0);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            app.preview_hwnd = HWND(ptr::null_mut());
+            app.preview_edit = HWND(ptr::null_mut());
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn create_window(app_ptr: *mut App) -> HWND {
+    let app = &mut *app_ptr;
+    let hmodule = GetModuleHandleW(None).unwrap_or_default();
+    let hinstance = HINSTANCE(hmodule.0);
+    let class_name = w!("QingTiePreview");
+    let wc = WNDCLASSW {
+        style: CS_DROPSHADOW,
+        lpfnWndProc: Some(preview_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinstance,
+        hIcon: HICON(ptr::null_mut()),
+        hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+        hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(ptr::null_mut()),
+        lpszMenuName: PCWSTR::null(),
+        lpszClassName: class_name,
+    };
+    let _ = RegisterClassW(&wc);
+    let w = ui::px(WIN_W, app.scale);
+    let h = ui::px(WIN_H, app.scale);
+    let hwnd = match CreateWindowExW(
+        WINDOW_EX_STYLE(0x0000_0080),
+        class_name,
+        w!("轻贴预览"),
+        WINDOW_STYLE(0x8000_0000),
+        0,
+        0,
+        w,
+        h,
+        None,
+        None,
+        Some(hinstance),
+        None,
+    ) {
+        Ok(h) => h,
+        Err(_) => return HWND(ptr::null_mut()),
+    };
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
+    let pref = DWMWCP_ROUND;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        &pref as *const _ as *const core::ffi::c_void,
+        size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+    );
+    hwnd
+}

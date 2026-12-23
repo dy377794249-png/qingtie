@@ -4,13 +4,20 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pinyin::ToPinyin;
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
 use windows::Win32::System::Time::FileTimeToSystemTime;
 
+use crate::rules;
+use crate::sensitive;
+
 pub const DEFAULT_MAX_ITEMS: usize = 300;
 pub const HISTORY_LIMITS: [usize; 4] = [100, 300, 500, 1000];
+pub const BURN_OPTIONS: [u32; 4] = [0, 30, 60, 300];
+pub const RETENTION_DAYS: [u32; 4] = [7, 30, 90, 0];
+pub const MAX_MB_OPTIONS: [u32; 4] = [50, 100, 200, 0];
 const MAX_TEXT_BYTES: usize = 200_000;
 
 fn default_hotkey_mods() -> u32 {
@@ -22,6 +29,9 @@ fn default_hotkey_vk() -> u32 {
 fn default_history_limit() -> usize {
     DEFAULT_MAX_ITEMS
 }
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Config {
@@ -31,6 +41,18 @@ pub struct Config {
     pub hotkey_vk: u32,
     #[serde(default = "default_history_limit")]
     pub history_limit: usize,
+    #[serde(default = "default_true")]
+    pub clean_links: bool,
+    #[serde(default = "default_true")]
+    pub mask_sensitive: bool,
+    #[serde(default)]
+    pub burn_secs: u32,
+    #[serde(default)]
+    pub retention_days: u32,
+    #[serde(default)]
+    pub max_mb: u32,
+    #[serde(default = "default_true")]
+    pub auto_rules: bool,
 }
 
 impl Default for Config {
@@ -39,6 +61,12 @@ impl Default for Config {
             hotkey_mods: default_hotkey_mods(),
             hotkey_vk: default_hotkey_vk(),
             history_limit: DEFAULT_MAX_ITEMS,
+            clean_links: true,
+            mask_sensitive: true,
+            burn_secs: 0,
+            retention_days: 0,
+            max_mb: 0,
+            auto_rules: true,
         }
     }
 }
@@ -55,6 +83,15 @@ impl Config {
         }
         if !HISTORY_LIMITS.contains(&cfg.history_limit) {
             cfg.history_limit = DEFAULT_MAX_ITEMS;
+        }
+        if !BURN_OPTIONS.contains(&cfg.burn_secs) {
+            cfg.burn_secs = 0;
+        }
+        if !RETENTION_DAYS.contains(&cfg.retention_days) {
+            cfg.retention_days = 0;
+        }
+        if !MAX_MB_OPTIONS.contains(&cfg.max_mb) {
+            cfg.max_mb = 0;
         }
         cfg
     }
@@ -73,7 +110,7 @@ impl Config {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Entry {
     pub id: u64,
-    /// "text" | "image"
+    /// "text" | "image" | "file"
     pub kind: String,
     #[serde(default)]
     pub text: String,
@@ -96,6 +133,14 @@ pub struct Entry {
     pub hash: u64,
     #[serde(default)]
     pub paths: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub sensitive: Vec<String>,
+    #[serde(default)]
+    pub burn_at: u64,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 impl Entry {
@@ -106,6 +151,19 @@ impl Entry {
     pub fn is_file(&self) -> bool {
         self.kind == "file"
     }
+
+    pub fn is_text(&self) -> bool {
+        self.kind == "text"
+    }
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct AddOutcome {
+    pub changed: bool,
+    pub truncated: bool,
+    pub sensitive: Vec<String>,
+    pub auto_pinned: bool,
+    pub cleaned: bool,
 }
 
 pub fn now_ms() -> u64 {
@@ -151,12 +209,225 @@ pub fn truncate_text(mut s: String) -> String {
     s
 }
 
+// ---------- 链接净化 ----------
+
+fn tracking_key(k: &str) -> bool {
+    let k = k.to_ascii_lowercase();
+    k.starts_with("utm_")
+        || matches!(
+            k.as_str(),
+            "spm"
+                | "scm"
+                | "gclid"
+                | "fbclid"
+                | "yclid"
+                | "msclkid"
+                | "igshid"
+                | "mc_cid"
+                | "mc_eid"
+                | "ttclid"
+                | "twclid"
+                | "mkt_tok"
+                | "_hsenc"
+                | "_hsmi"
+                | "vd_source"
+                | "share_source"
+                | "share_medium"
+                | "share_plat"
+                | "share_session_id"
+                | "share_tag"
+                | "share_from"
+                | "from_spmid"
+                | "spm_id_from"
+        )
+}
+
+pub fn clean_url(url: &str) -> Option<String> {
+    let (base, frag) = match url.find('#') {
+        Some(i) => (&url[..i], &url[i..]),
+        None => (url, ""),
+    };
+    let (path, query) = match base.find('?') {
+        Some(i) => (&base[..i], &base[i + 1..]),
+        None => return None,
+    };
+    let mut kept: Vec<&str> = Vec::new();
+    let mut removed = false;
+    for part in query.split('&') {
+        if part.is_empty() {
+            continue;
+        }
+        let key = part.split('=').next().unwrap_or("");
+        if tracking_key(key) {
+            removed = true;
+        } else {
+            kept.push(part);
+        }
+    }
+    if !removed {
+        return None;
+    }
+    let mut out = String::from(path);
+    if !kept.is_empty() {
+        out.push('?');
+        out.push_str(&kept.join("&"));
+    }
+    out.push_str(frag);
+    Some(out)
+}
+
+pub fn clean_links_in_text(text: &str) -> Option<String> {
+    let mut changed = false;
+    let mut out: Vec<String> = Vec::new();
+    for line in text.split('\n') {
+        let t = line.trim();
+        if (t.starts_with("https://") || t.starts_with("http://"))
+            && !t.chars().any(|c| c.is_whitespace())
+        {
+            if let Some(c) = clean_url(t) {
+                out.push(c);
+                changed = true;
+                continue;
+            }
+        }
+        out.push(line.to_string());
+    }
+    if changed {
+        Some(out.join("\n"))
+    } else {
+        None
+    }
+}
+
+// ---------- 搜索解析 ----------
+
+#[derive(Default)]
+struct ParsedQuery {
+    apps: Vec<String>,
+    kinds: Vec<String>,
+    tags: Vec<String>,
+    regexes: Vec<Regex>,
+    terms: Vec<String>,
+    sort_time: bool,
+}
+
+fn tokenize_query(q: &str) -> Vec<String> {
+    let chars: Vec<char> = q.chars().collect();
+    let n = chars.len();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < n {
+        while i < n && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        if chars[i] == '/' {
+            let mut j = i + 1;
+            while j < n && (chars[j] != '/' || (j > i + 1 && chars[j - 1] == '\\')) {
+                j += 1;
+            }
+            // `/.../` 内部允许空格；结束符须位于末尾或空白之前
+            if j < n && (j + 1 == n || chars[j + 1].is_whitespace()) {
+                out.push(chars[i..=j].iter().collect());
+                i = j + 1;
+                continue;
+            }
+        }
+        let start = i;
+        while i < n && !chars[i].is_whitespace() {
+            i += 1;
+        }
+        out.push(chars[start..i].iter().collect());
+    }
+    out
+}
+
+fn parse_query(query: &str) -> ParsedQuery {
+    let mut pq = ParsedQuery::default();
+    for tok in tokenize_query(query) {
+        let low = tok.to_lowercase();
+        if let Some(rest) = low.strip_prefix('@') {
+            if !rest.is_empty() {
+                pq.apps.push(rest.to_string());
+                continue;
+            }
+        }
+        if let Some(rest) = low.strip_prefix("type:") {
+            let k = match rest {
+                "image" | "图片" | "图" => Some("image"),
+                "text" | "文字" | "文本" => Some("text"),
+                "file" | "文件" => Some("file"),
+                _ => None,
+            };
+            if let Some(k) = k {
+                pq.kinds.push(k.to_string());
+                continue;
+            }
+        }
+        if let Some(rest) = low.strip_prefix("tag:") {
+            if !rest.is_empty() {
+                pq.tags.push(rest.to_string());
+                continue;
+            }
+        }
+        if let Some(rest) = low.strip_prefix('#') {
+            if !rest.is_empty() {
+                pq.tags.push(rest.to_string());
+                continue;
+            }
+        }
+        if let Some(rest) = low.strip_prefix("sort:") {
+            if rest == "time" {
+                pq.sort_time = true;
+            }
+            continue;
+        }
+        if tok.starts_with('/') && tok.ends_with('/') && tok.chars().count() >= 2 {
+            let inner = &tok[1..tok.len() - 1];
+            if !inner.is_empty() {
+                match RegexBuilder::new(inner)
+                    .case_insensitive(true)
+                    .multi_line(true)
+                    .build()
+                {
+                    Ok(re) => {
+                        pq.regexes.push(re);
+                        continue;
+                    }
+                    Err(_) => {
+                        pq.terms.push(inner.to_lowercase());
+                        continue;
+                    }
+                }
+            }
+        }
+        if !low.is_empty() {
+            pq.terms.push(low);
+        }
+    }
+    pq
+}
+
 pub struct Store {
     pub entries: Vec<Entry>,
     pub data_dir: PathBuf,
     pub max_items: usize,
+    max_bytes: u64,
+    retention_ms: u64,
     next_id: u64,
     initials_cache: HashMap<u64, String>,
+}
+
+fn entry_size(e: &Entry) -> u64 {
+    if e.is_image() {
+        e.bytes
+    } else if e.is_file() {
+        e.paths.iter().map(|p| p.len() as u64 + 1).sum()
+    } else {
+        e.text.len() as u64
+    }
 }
 
 impl Store {
@@ -172,6 +443,8 @@ impl Store {
             entries,
             data_dir,
             max_items: DEFAULT_MAX_ITEMS,
+            max_bytes: 0,
+            retention_ms: 0,
             next_id,
             initials_cache: HashMap::new(),
         };
@@ -197,8 +470,10 @@ impl Store {
         }
     }
 
-    pub fn set_max_items(&mut self, n: usize) {
-        self.max_items = n.max(10);
+    pub fn configure(&mut self, cfg: &Config) {
+        self.max_items = cfg.history_limit.max(10);
+        self.max_bytes = cfg.max_mb as u64 * 1024 * 1024;
+        self.retention_ms = cfg.retention_days as u64 * 86_400_000;
         self.prune();
         self.save();
     }
@@ -223,8 +498,15 @@ impl Store {
         }
     }
 
+    fn forget(&mut self, gone: &Entry) {
+        if !gone.image.is_empty() {
+            let _ = fs::remove_file(self.data_dir.join("images").join(&gone.image));
+        }
+        self.initials_cache.remove(&gone.id);
+    }
+
     fn insert_or_bump(&mut self, mut entry: Entry) -> bool {
-        // 同一内容（文本内容或图片字节）只保留最新一条
+        // 同一内容（文本内容、图片字节或文件列表）只保留最新一条
         let existing = self
             .entries
             .iter()
@@ -242,11 +524,19 @@ impl Store {
             if entry.paths.is_empty() {
                 entry.paths = old.paths;
             }
+            if entry.tags.is_empty() {
+                entry.tags = old.tags;
+            }
+            if entry.sensitive.is_empty() {
+                entry.sensitive = old.sensitive;
+            }
             entry.id = old.id;
-            entry.pinned = old.pinned;
-            entry.pinned_at = old.pinned_at;
+            // 保留原置顶状态；新规则要求置顶时可升级
+            if !entry.pinned {
+                entry.pinned = old.pinned;
+                entry.pinned_at = old.pinned_at;
+            }
             entry.created_at = now_ms();
-            // 保留原来较早的创建时间用于排序：更新时间放最前
             self.initials_cache.remove(&entry.id);
             self.entries.insert(0, entry);
         } else {
@@ -258,31 +548,74 @@ impl Store {
     }
 
     fn prune(&mut self) {
-        if self.entries.len() <= self.max_items {
-            return;
+        let now = now_ms();
+        if self.retention_ms > 0 {
+            let mut i = self.entries.len();
+            while i > 0 {
+                i -= 1;
+                if i >= self.entries.len() {
+                    continue;
+                }
+                let drop = {
+                    let e = &self.entries[i];
+                    !e.pinned && now.saturating_sub(e.created_at) > self.retention_ms
+                };
+                if drop {
+                    let gone = self.entries.remove(i);
+                    self.forget(&gone);
+                }
+            }
         }
-        let mut excess = self.entries.len() - self.max_items;
+        let mut total: u64 = self.entries.iter().map(entry_size).sum();
         let mut i = self.entries.len();
-        while i > 0 && excess > 0 {
+        while i > 0 && (self.entries.len() > self.max_items || (self.max_bytes > 0 && total > self.max_bytes)) {
             i -= 1;
+            if i >= self.entries.len() {
+                continue;
+            }
             if self.entries[i].pinned {
                 continue;
             }
+            let sz = entry_size(&self.entries[i]);
             let gone = self.entries.remove(i);
-            if !gone.image.is_empty() {
-                let _ = fs::remove_file(self.data_dir.join("images").join(&gone.image));
-            }
-            self.initials_cache.remove(&gone.id);
-            excess -= 1;
+            total = total.saturating_sub(sz);
+            self.forget(&gone);
         }
     }
 
-    pub fn add_text(&mut self, raw: &str, app: &str) -> bool {
-        let text = truncate_text(raw.to_string());
+    pub fn add_text(&mut self, raw: &str, app: &str, cfg: &Config) -> AddOutcome {
+        let mut out = AddOutcome::default();
+        let mut text = raw.to_string();
+        if cfg.clean_links {
+            if let Some(c) = clean_links_in_text(&text) {
+                text = c;
+                out.cleaned = true;
+            }
+        }
+        out.truncated = text.len() > MAX_TEXT_BYTES;
+        let text = truncate_text(text);
         if text.trim().is_empty() {
-            return false;
+            out.changed = false;
+            return out;
+        }
+        let sensitive_labels = sensitive::detect(&text);
+        let (mut tags, auto_pin) = if cfg.auto_rules {
+            rules::classify(app, "text", &text)
+        } else {
+            (Vec::new(), false)
+        };
+        if out.cleaned {
+            tags.push("已净化".to_string());
         }
         let hash = fnv1a(text.as_bytes());
+        let now = now_ms();
+        let burn_at = if !sensitive_labels.is_empty() && cfg.burn_secs > 0 {
+            now + cfg.burn_secs as u64 * 1000
+        } else {
+            0
+        };
+        out.sensitive = sensitive_labels.clone();
+        out.auto_pinned = auto_pin;
         let entry = Entry {
             id: self.alloc_id(),
             kind: "text".into(),
@@ -291,14 +624,51 @@ impl Store {
             width: 0,
             height: 0,
             bytes: 0,
-            created_at: now_ms(),
-            pinned: false,
-            pinned_at: 0,
+            created_at: now,
+            pinned: auto_pin,
+            pinned_at: if auto_pin { now } else { 0 },
             app: app.to_string(),
             hash,
             paths: Vec::new(),
+            tags,
+            sensitive: sensitive_labels,
+            burn_at,
+            truncated: out.truncated,
         };
-        self.insert_or_bump(entry)
+        out.changed = self.insert_or_bump(entry);
+        out
+    }
+
+    /// 预览窗口编辑后写回：保留 id/来源/置顶，重算标签与敏感标记
+    pub fn update_text(&mut self, id: u64, raw: &str, cfg: &Config) -> Option<Entry> {
+        let text = truncate_text(raw.to_string());
+        if text.trim().is_empty() {
+            return None;
+        }
+        let pos = self.entries.iter().position(|e| e.id == id && e.is_text())?;
+        let app = self.entries[pos].app.clone();
+        let sensitive_labels = sensitive::detect(&text);
+        let (tags, _auto_pin) = if cfg.auto_rules {
+            rules::classify(&app, "text", &text)
+        } else {
+            (Vec::new(), false)
+        };
+        let now = now_ms();
+        let truncated = raw.len() > MAX_TEXT_BYTES;
+        let hash = fnv1a(text.as_bytes());
+        let entry = &mut self.entries[pos];
+        entry.text = text;
+        entry.hash = hash;
+        entry.sensitive = sensitive_labels;
+        entry.tags = tags;
+        entry.truncated = truncated;
+        if !entry.sensitive.is_empty() && cfg.burn_secs > 0 && entry.burn_at == 0 {
+            entry.burn_at = now + cfg.burn_secs as u64 * 1000;
+        }
+        let clone = entry.clone();
+        self.initials_cache.remove(&id);
+        self.save();
+        Some(clone)
     }
 
     pub fn add_image(&mut self, dib: &[u8], width: u32, height: u32, app: &str) -> bool {
@@ -327,6 +697,10 @@ impl Store {
                 app: app.to_string(),
                 hash,
                 paths: Vec::new(),
+                tags: Vec::new(),
+                sensitive: Vec::new(),
+                burn_at: 0,
+                truncated: false,
             };
             return self.insert_or_bump(entry);
         }
@@ -350,6 +724,10 @@ impl Store {
             app: app.to_string(),
             hash,
             paths: Vec::new(),
+            tags: Vec::new(),
+            sensitive: Vec::new(),
+            burn_at: 0,
+            truncated: false,
         };
         self.insert_or_bump(entry)
     }
@@ -380,6 +758,10 @@ impl Store {
             app: app.to_string(),
             hash,
             paths,
+            tags: Vec::new(),
+            sensitive: Vec::new(),
+            burn_at: 0,
+            truncated: false,
         };
         self.insert_or_bump(entry)
     }
@@ -409,6 +791,10 @@ impl Store {
             app: app.to_string(),
             hash,
             paths: Vec::new(),
+            tags: Vec::new(),
+            sensitive: Vec::new(),
+            burn_at: 0,
+            truncated: false,
         };
         self.insert_or_bump(entry)
     }
@@ -419,6 +805,32 @@ impl Store {
             e.pinned_at = if e.pinned { now_ms() } else { 0 };
             self.save();
         }
+    }
+
+    /// 到期自动清除“阅后即焚”条目（敏感内容定时清除）
+    pub fn expire_burned(&mut self) -> usize {
+        let now = now_ms();
+        let mut n = 0usize;
+        let mut i = self.entries.len();
+        while i > 0 {
+            i -= 1;
+            if i >= self.entries.len() {
+                continue;
+            }
+            let due = {
+                let e = &self.entries[i];
+                e.burn_at > 0 && e.burn_at <= now
+            };
+            if due {
+                let gone = self.entries.remove(i);
+                self.forget(&gone);
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.save();
+        }
+        n
     }
 
     /// 取出条目用于“删除后 5 秒撤销”，暂时保留图片文件
@@ -480,19 +892,23 @@ impl Store {
                     .take(100)
                     .collect();
             }
+            for t in &entry.tags {
+                text.push(' ');
+                text.push_str(t);
+            }
             let init = pinyin_initials(&text);
             self.initials_cache.insert(id, init);
         }
         self.initials_cache.get(&id).map(|s| s.as_str()).unwrap_or("")
     }
 
-    /// 置顶优先（按置顶时间倒序），其余按时间倒序；query 为空返回全部
+    /// 置顶优先（按置顶时间倒序），其余按时间倒序；支持 @来源 type: tag:/# sort:time /正则/
     pub fn visible_indices(&mut self, query: &str) -> Vec<usize> {
-        let q = query.trim().to_lowercase();
+        let pq = parse_query(query);
         let mut pinned: Vec<usize> = Vec::new();
         let mut normal: Vec<usize> = Vec::new();
         for idx in 0..self.entries.len() {
-            let (kind, pinned_flag, pinned_at, created_at, app, text, paths_lower) = {
+            let (kind, pinned_flag, pinned_at, created_at, app_l, text, paths_join) = {
                 let e = &self.entries[idx];
                 (
                     e.kind.clone(),
@@ -500,41 +916,94 @@ impl Store {
                     e.pinned_at,
                     e.created_at,
                     e.app.to_lowercase(),
-                    e.text.to_lowercase(),
-                    e.paths.join(" ").to_lowercase(),
+                    e.text.clone(),
+                    e.paths.join("\n"),
                 )
             };
-            let matches = if q.is_empty() {
-                true
-            } else if kind == "image" {
-                "图片 image 截图 图像".contains(&q)
-                    || app.contains(&q)
-                    || self.initials_of(idx).to_lowercase().contains(&q)
-            } else if kind == "file" {
-                paths_lower.contains(&q)
-                    || app.contains(&q)
-                    || self.initials_of(idx).contains(&q)
-                    || "文件 file 文件夹".contains(&q)
-            } else {
-                text.contains(&q)
-                    || app.contains(&q)
-                    || self.initials_of(idx).contains(&q)
-            };
-            if !matches {
+            let text_l = text.to_lowercase();
+            let paths_l = paths_join.to_lowercase();
+            let tags_l: String = self.entries[idx]
+                .tags
+                .iter()
+                .map(|t| t.to_lowercase())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !pq.kinds.is_empty() && !pq.kinds.iter().all(|k| k == &kind) {
                 continue;
             }
+            if !pq.apps.is_empty() && !pq.apps.iter().all(|a| app_l.contains(a)) {
+                continue;
+            }
+            if !pq.tags.is_empty() {
+                let entry_tags: Vec<String> = self.entries[idx]
+                    .tags
+                    .iter()
+                    .map(|t| t.to_lowercase())
+                    .collect();
+                if !pq
+                    .tags
+                    .iter()
+                    .all(|t| entry_tags.iter().any(|et| et.contains(t)))
+                {
+                    continue;
+                }
+            }
+            if !pq.regexes.is_empty() {
+                let e = &self.entries[idx];
+                let paths_join = e.paths.join("\n");
+                let tags_join = e.tags.join(" ");
+                if !pq.regexes.iter().all(|r| {
+                    r.is_match(&e.text)
+                        || r.is_match(&paths_join)
+                        || r.is_match(&e.app)
+                        || r.is_match(&tags_join)
+                }) {
+                    continue;
+                }
+            }
+            if !pq.terms.is_empty() {
+                let initials = self.initials_of(idx).to_lowercase();
+                let alias = match kind.as_str() {
+                    "image" => "图片 image 截图 图像",
+                    "file" => "文件 file 文件夹",
+                    _ => "",
+                };
+                let mut ok = true;
+                for t in &pq.terms {
+                    let hit = text_l.contains(t)
+                        || paths_l.contains(t)
+                        || app_l.contains(t)
+                        || tags_l.contains(t)
+                        || initials.contains(t)
+                        || alias.contains(t.as_str());
+                    if !hit {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+            }
+            let _ = pinned_at;
+            let _ = created_at;
             if pinned_flag {
                 pinned.push(idx);
             } else {
                 normal.push(idx);
             }
-            let _ = (pinned_at, created_at);
         }
         pinned.sort_by(|&a, &b| self.entries[b].pinned_at.cmp(&self.entries[a].pinned_at));
-        // entries 本身按最新在前维护；保险起见按 created_at 排一次
         normal.sort_by(|&a, &b| self.entries[b].created_at.cmp(&self.entries[a].created_at));
-        pinned.extend(normal);
-        pinned
+        if pq.sort_time {
+            let mut all = pinned;
+            all.extend(normal);
+            all.sort_by(|&a, &b| self.entries[b].created_at.cmp(&self.entries[a].created_at));
+            all
+        } else {
+            pinned.extend(normal);
+            pinned
+        }
     }
 }
 

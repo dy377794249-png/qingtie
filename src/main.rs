@@ -3,11 +3,14 @@
 mod clipboard;
 mod img;
 mod model;
+mod preview;
+mod rules;
+mod sensitive;
 mod settings;
 mod ui;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem::size_of;
 use std::ptr;
 use std::thread::sleep;
@@ -37,7 +40,8 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, RegisterHotKey, SendInput, SetFocus, TrackMouseEvent, UnregisterHotKey,
+    GetAsyncKeyState, GetKeyState, RegisterHotKey, SendInput, SetFocus, TrackMouseEvent,
+    UnregisterHotKey,
     HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
     KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY, VK_CONTROL, VK_DOWN,
     VK_ESCAPE, VK_RETURN, VK_UP,
@@ -65,10 +69,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use clipboard::Clip;
-use model::{ensure_data_dir, Config, Entry, Store, HISTORY_LIMITS};
+use model::{
+    ensure_data_dir, Config, Entry, Store, BURN_OPTIONS, HISTORY_LIMITS, MAX_MB_OPTIONS,
+    RETENTION_DAYS,
+};
 use ui::{Fonts, Theme};
 
 const HOTKEY_ID: i32 = 1;
+const HOTKEY_QUEUE_PUSH: i32 = 2;
+const HOTKEY_QUEUE_PASTE: i32 = 3;
 const EDIT_ID: i32 = 100;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_ACTIVATE_SECOND: u32 = WM_APP + 5;
@@ -131,6 +140,16 @@ pub struct App {
     pub settings_note: Option<(String, bool)>,
     pub settings_prev: HWND,
     pub thumbs: RefCell<HashMap<u64, ui::Thumb>>,
+    pub queue: VecDeque<Entry>,
+    pub revealed: HashSet<u64>,
+    pub masks: RefCell<HashMap<u64, String>>,
+    pub preview_hwnd: HWND,
+    pub preview_edit: HWND,
+    pub preview_edit_old_proc: isize,
+    pub preview_entry_id: u64,
+    pub preview_kind: String,
+    pub preview_sub: String,
+    pub preview_frame: Option<preview::Frame>,
 }
 
 impl App {
@@ -138,7 +157,7 @@ impl App {
         ui::px(ui::PANEL_W, self.scale)
     }
 
-    fn refresh_list(&mut self) {
+    pub fn refresh_list(&mut self) {
         self.filtered = self.store.visible_indices(&self.query);
         self.rows_visible = self.filtered.len().min(ui::MAX_ROWS);
         if self.filtered.is_empty() {
@@ -367,10 +386,17 @@ impl App {
         self.hover = None;
     }
 
+    fn dismiss_panel(&mut self) {
+        let target = self.target_hwnd;
+        let focus = self.target_focus;
+        self.hide_panel();
+        self.restore_target(target, focus, false);
+    }
+
     fn toggle_panel(&mut self) {
         let visible = unsafe { IsWindowVisible(self.hwnd).as_bool() };
         if visible {
-            self.hide_panel();
+            self.dismiss_panel();
         } else {
             self.show_panel();
         }
@@ -386,7 +412,7 @@ impl App {
         }
     }
 
-    fn clipboard_put(&mut self, entry: &Entry) -> bool {
+    pub fn clipboard_put(&mut self, entry: &Entry) -> bool {
         let ok = if entry.is_file() {
             clipboard::set_files_clipboard(self.hwnd, &entry.paths)
         } else if entry.is_image() {
@@ -464,7 +490,7 @@ impl App {
         }
     }
 
-    fn restore_target(&self, target: HWND, focus: HWND, do_paste: bool) {
+    pub fn restore_target(&self, target: HWND, focus: HWND, do_paste: bool) {
         unsafe {
             if target.0.is_null() || !IsWindow(Some(target)).as_bool() {
                 return;
@@ -579,6 +605,8 @@ impl App {
             return;
         };
         self.thumbs.borrow_mut().remove(&id);
+        self.masks.borrow_mut().remove(&id);
+        self.revealed.remove(&id);
         if let Some(old) = self.undo.take() {
             self.store.drop_file(&old.entry);
         }
@@ -631,8 +659,12 @@ impl App {
         self.invalidate();
     }
 
+    fn has_pending_burn(&self) -> bool {
+        self.store.entries.iter().any(|e| e.burn_at > 0)
+    }
+
     fn finish_timer_if_idle(&mut self) {
-        if self.undo.is_none() && self.status.is_none() {
+        if self.undo.is_none() && self.status.is_none() && !self.has_pending_burn() {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_STATUS);
             }
@@ -641,6 +673,12 @@ impl App {
 
     fn tick_status(&mut self) {
         let now = model::now_ms();
+        let burned = self.store.expire_burned();
+        if burned > 0 {
+            self.cleanup_after_prune();
+            self.refresh_list();
+            self.status = Some(("敏感内容已到期，自动清除".to_string(), now + UNDO_WINDOW_MS));
+        }
         if let Some(u) = &self.undo {
             if now.saturating_sub(u.at) > UNDO_WINDOW_MS {
                 if let Some(u) = self.undo.take() {
@@ -669,17 +707,30 @@ impl App {
             return;
         }
         let entry = self.store.entries[self.filtered[filtered_pos]].clone();
+        let in_queue = self.queue.iter().any(|q| q.id == entry.id);
+        let revealed = self.revealed.contains(&entry.id);
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return;
             };
-            let pin_label = if entry.pinned {
-                w!("取消置顶")
-            } else {
-                w!("置顶")
-            };
+            let pin_label = if entry.pinned { w!("取消置顶") } else { w!("置顶") };
             let _ = AppendMenuW(menu, MF_STRING, 1, pin_label);
             let _ = AppendMenuW(menu, MF_STRING, 2, w!("仅复制"));
+            let _ = AppendMenuW(menu, MF_STRING, 4, w!("预览 / 编辑…"));
+            if !entry.sensitive.is_empty() {
+                let _ = AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    5,
+                    if revealed { w!("隐藏敏感内容") } else { w!("显示敏感内容") },
+                );
+            }
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                6,
+                if in_queue { w!("移出粘贴队列") } else { w!("加入粘贴队列") },
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, w!(""));
             let _ = AppendMenuW(menu, MF_STRING, 3, w!("删除"));
             self.in_menu = true;
@@ -700,6 +751,12 @@ impl App {
                 1 => self.toggle_pin_id(entry.id),
                 2 => self.copy_only_entry(&entry),
                 3 => self.delete_id(entry.id),
+                4 => {
+                    self.hide_panel();
+                    preview::open(self, &entry);
+                }
+                5 => self.toggle_reveal_id(entry.id),
+                6 => self.toggle_queue_entry(&entry),
                 _ => {}
             }
         }
@@ -781,7 +838,27 @@ impl App {
                 return;
             };
             let changed = match clip {
-                Clip::Text(text) => self.store.add_text(&text, &app_name),
+                Clip::Text(text) => {
+                    let outcome = self.store.add_text(&text, &app_name, &self.config);
+                    if outcome.changed {
+                        if outcome.truncated && IsWindowVisible(self.hwnd).as_bool() {
+                            self.status = Some((
+                                "内容超长，仅保留前 200 KB".to_string(),
+                                model::now_ms() + UNDO_WINDOW_MS,
+                            ));
+                            SetTimer(Some(self.hwnd), TIMER_STATUS, 200, None);
+                        }
+                        if self.store.entries.iter().any(|e| e.burn_at > 0) {
+                            SetTimer(Some(self.hwnd), TIMER_STATUS, 200, None);
+                        }
+                        if outcome.sensitive.is_empty() == false {
+                            self.masks.borrow_mut().remove(
+                                &self.store.entries.first().map(|e| e.id).unwrap_or(0),
+                            );
+                        }
+                    }
+                    outcome.changed
+                }
                 Clip::Files(paths) => self.store.add_files(&paths, &app_name),
                 Clip::Png(bytes) => match img::decode_to_rgba(&bytes) {
                     Some((_, w, h)) => self.store.add_image_png(&bytes, w, h, &app_name),
@@ -910,11 +987,194 @@ impl App {
         if !HISTORY_LIMITS.contains(&n) {
             return;
         }
-        self.store.set_max_items(n);
         self.config.history_limit = n;
         self.config.save(&self.store.data_dir);
+        self.store.configure(&self.config);
         self.refresh_list();
         self.invalidate();
+    }
+
+    pub fn set_retention_days(&mut self, days: u32) {
+        if !RETENTION_DAYS.contains(&days) {
+            return;
+        }
+        self.config.retention_days = days;
+        self.config.save(&self.store.data_dir);
+        self.store.configure(&self.config);
+        self.cleanup_after_prune();
+        self.refresh_list();
+        self.invalidate();
+    }
+
+    pub fn set_max_mb(&mut self, mb: u32) {
+        if !MAX_MB_OPTIONS.contains(&mb) {
+            return;
+        }
+        self.config.max_mb = mb;
+        self.config.save(&self.store.data_dir);
+        self.store.configure(&self.config);
+        self.cleanup_after_prune();
+        self.refresh_list();
+        self.invalidate();
+    }
+
+    pub fn set_clean_links(&mut self, on: bool) {
+        self.config.clean_links = on;
+        self.config.save(&self.store.data_dir);
+        settings::invalidate(self);
+    }
+
+    pub fn set_mask_sensitive(&mut self, on: bool) {
+        self.config.mask_sensitive = on;
+        self.config.save(&self.store.data_dir);
+        self.invalidate();
+    }
+
+    pub fn set_auto_rules(&mut self, on: bool) {
+        self.config.auto_rules = on;
+        self.config.save(&self.store.data_dir);
+    }
+
+    pub fn set_burn_secs(&mut self, secs: u32) {
+        if !BURN_OPTIONS.contains(&secs) {
+            return;
+        }
+        self.config.burn_secs = secs;
+        self.config.save(&self.store.data_dir);
+    }
+
+    fn cleanup_after_prune(&mut self) {
+        let live: HashSet<u64> = self.store.entries.iter().map(|e| e.id).collect();
+        self.thumbs.borrow_mut().retain(|k, _| live.contains(k));
+        self.masks.borrow_mut().retain(|k, _| live.contains(k));
+        self.revealed.retain(|k| live.contains(k));
+    }
+
+    // ---------- 粘贴队列 / 敏感遮罩 / 预览 ----------
+
+    fn tray_tip_for(&self) -> String {
+        if self.paused {
+            "轻贴 · 已暂停监听".into()
+        } else if !self.queue.is_empty() {
+            format!("轻贴 · 队列 {} 条", self.queue.len())
+        } else {
+            "轻贴 · 剪贴板".into()
+        }
+    }
+
+    pub fn queue_add_current(&mut self) {
+        let visible = unsafe { IsWindowVisible(self.hwnd).as_bool() };
+        let Some(entry) = self.store.entries.first().cloned() else {
+            if visible {
+                self.set_status("没有可加入队列的内容");
+            }
+            return;
+        };
+        if self.queue.iter().any(|q| q.id == entry.id) {
+            if visible {
+                self.set_status("该条已在粘贴队列中");
+            }
+            return;
+        }
+        self.queue.push_back(entry);
+        self.update_tray_tip();
+        if visible {
+            self.set_status(&format!("已加入粘贴队列，共 {} 条", self.queue.len()));
+        }
+        self.invalidate();
+    }
+
+    pub fn queue_paste_next(&mut self) {
+        let visible = unsafe { IsWindowVisible(self.hwnd).as_bool() };
+        let Some(entry) = self.queue.pop_front() else {
+            if visible {
+                self.set_status("粘贴队列为空");
+            } else {
+                self.notify_tray("轻贴", "粘贴队列为空，先用 Ctrl+Alt+C 采集内容", false);
+            }
+            self.update_tray_tip();
+            self.invalidate();
+            return;
+        };
+        unsafe {
+            wait_hotkey_released();
+        }
+        let target = unsafe {
+            let fg = GetForegroundWindow();
+            if IsWindow(Some(fg)).as_bool()
+                && fg != self.hwnd
+                && fg != self.edit
+                && fg != self.preview_hwnd
+            {
+                fg
+            } else {
+                self.target_hwnd
+            }
+        };
+        if self.clipboard_put(&entry) {
+            self.restore_target(target, HWND(ptr::null_mut()), true);
+        }
+        self.update_tray_tip();
+        if visible {
+            let msg = if self.queue.is_empty() {
+                "已贴出队列最后一条".to_string()
+            } else {
+                format!("已贴出 1 条，队列剩余 {} 条", self.queue.len())
+            };
+            self.set_status(&msg);
+        }
+        self.invalidate();
+    }
+
+    fn toggle_queue_entry(&mut self, entry: &Entry) {
+        if let Some(pos) = self.queue.iter().position(|q| q.id == entry.id) {
+            self.queue.remove(pos);
+            self.update_tray_tip();
+            self.set_status("已移出粘贴队列");
+        } else {
+            self.queue.push_back(entry.clone());
+            self.update_tray_tip();
+            self.set_status(&format!("已加入粘贴队列，共 {} 条", self.queue.len()));
+        }
+        self.invalidate();
+    }
+
+    fn toggle_queue_selected(&mut self) {
+        if let Some(&idx) = self.filtered.get(self.selected) {
+            let entry = self.store.entries[idx].clone();
+            self.toggle_queue_entry(&entry);
+        }
+    }
+
+    fn toggle_reveal_id(&mut self, id: u64) {
+        if !self.store.entries.iter().any(|e| e.id == id && !e.sensitive.is_empty()) {
+            return;
+        }
+        if self.revealed.remove(&id) {
+            self.set_status("已重新遮罩敏感内容");
+        } else {
+            self.revealed.insert(id);
+            self.set_status("已显示敏感内容，仅本次有效");
+        }
+        self.invalidate();
+    }
+
+    fn toggle_reveal_selected(&mut self) {
+        if let Some(&idx) = self.filtered.get(self.selected) {
+            let id = self.store.entries[idx].id;
+            self.toggle_reveal_id(id);
+        }
+    }
+
+    fn preview_selected(&mut self) {
+        let Some(&idx) = self.filtered.get(self.selected) else {
+            return;
+        };
+        let entry = self.store.entries[idx].clone();
+        self.hide_panel();
+        unsafe {
+            preview::open(self, &entry);
+        }
     }
 
     pub fn toggle_paused(&mut self) {
@@ -941,13 +1201,7 @@ impl App {
                 uFlags: NIF_TIP,
                 ..Default::default()
             };
-            let tip: Vec<u16> = if self.paused {
-                "轻贴 · 已暂停监听"
-            } else {
-                "轻贴 · 剪贴板"
-            }
-            .encode_utf16()
-            .collect();
+            let tip: Vec<u16> = self.tray_tip_for().encode_utf16().collect();
             for (i, c) in tip.iter().enumerate().take(127) {
                 nid.szTip[i] = *c;
             }
@@ -1019,6 +1273,10 @@ impl App {
         }
         self.store.clear_all();
         self.thumbs.borrow_mut().clear();
+        self.masks.borrow_mut().clear();
+        self.revealed.clear();
+        self.queue.clear();
+        self.update_tray_tip();
         self.status = None;
         self.finish_timer_if_idle();
         self.refresh_list();
@@ -1275,6 +1533,19 @@ unsafe fn key_down(vk: i32) -> bool {
     (GetKeyState(vk) as u16 & 0x8000) != 0
 }
 
+/// 全局热键在按下瞬间即触发；发送模拟 Ctrl+V 前先等用户松开热键修饰键，
+/// 否则 Alt/Ctrl/Shift 仍处于按下状态，会把 Ctrl+V 变成组合键（甚至再次触发队列热键）
+unsafe fn wait_hotkey_released() {
+    for _ in 0..100 {
+        let down = |vk: i32| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0;
+        if !(down(0x11) || down(0x12) || down(0x10) || down(0x5B) || down(0x5C) || down(0x56)) {
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    sleep(Duration::from_millis(25));
+}
+
 fn key_name(vk: u32) -> String {
     match vk {
         0x30..=0x39 => ((vk as u8) as char).to_string(),
@@ -1339,6 +1610,21 @@ unsafe extern "system" fn edit_proc(
                 app.delete_selected();
                 return LRESULT(0);
             }
+            if ctrl && vk == b'E' as u16 {
+                app.block_next_char = true;
+                app.preview_selected();
+                return LRESULT(0);
+            }
+            if ctrl && vk == b'R' as u16 {
+                app.block_next_char = true;
+                app.toggle_reveal_selected();
+                return LRESULT(0);
+            }
+            if ctrl && vk == b'Q' as u16 {
+                app.block_next_char = true;
+                app.toggle_queue_selected();
+                return LRESULT(0);
+            }
             if ctrl && vk == 0xBC {
                 app.block_next_char = true;
                 app.open_settings();
@@ -1373,7 +1659,7 @@ unsafe extern "system" fn edit_proc(
                 if !app.query.is_empty() {
                     app.clear_query();
                 } else {
-                    app.hide_panel();
+                    app.dismiss_panel();
                 }
                 return LRESULT(0);
             }
@@ -1413,8 +1699,11 @@ unsafe extern "system" fn wnd_proc(
     let app = &mut *ptr;
     match msg {
         WM_HOTKEY => {
-            if wparam.0 as i32 == HOTKEY_ID {
-                app.toggle_panel();
+            match wparam.0 as i32 {
+                HOTKEY_ID => app.toggle_panel(),
+                HOTKEY_QUEUE_PUSH => app.queue_add_current(),
+                HOTKEY_QUEUE_PASTE => app.queue_paste_next(),
+                _ => {}
             }
             LRESULT(0)
         }
@@ -1557,9 +1846,15 @@ unsafe extern "system" fn wnd_proc(
             }
             let _ = RemoveClipboardFormatListener(app.hwnd);
             let _ = UnregisterHotKey(Some(app.hwnd), HOTKEY_ID);
+            let _ = UnregisterHotKey(Some(app.hwnd), HOTKEY_QUEUE_PUSH);
+            let _ = UnregisterHotKey(Some(app.hwnd), HOTKEY_QUEUE_PASTE);
             if !app.settings_hwnd.0.is_null() {
                 let _ = DestroyWindow(app.settings_hwnd);
                 app.settings_hwnd = HWND(ptr::null_mut());
+            }
+            if !app.preview_hwnd.0.is_null() {
+                let _ = DestroyWindow(app.preview_hwnd);
+                app.preview_hwnd = HWND(ptr::null_mut());
             }
             PostQuitMessage(0);
             LRESULT(0)
@@ -1682,7 +1977,7 @@ fn main() {
         let data_dir = ensure_data_dir();
         let cfg = Config::load(&data_dir);
         let mut store = Store::open(data_dir);
-        store.set_max_items(cfg.history_limit);
+        store.configure(&cfg);
         let force_dark = std::env::var_os("QINGTIE_FORCE_DARK").is_some();
         let force_light = std::env::var_os("QINGTIE_FORCE_LIGHT").is_some();
         let theme = if (ui::system_uses_dark() || force_dark) && !force_light {
@@ -1726,6 +2021,16 @@ fn main() {
             settings_note: None,
             settings_prev: HWND(ptr::null_mut()),
             thumbs: RefCell::new(HashMap::new()),
+            queue: VecDeque::new(),
+            revealed: HashSet::new(),
+            masks: RefCell::new(HashMap::new()),
+            preview_hwnd: HWND(ptr::null_mut()),
+            preview_edit: HWND(ptr::null_mut()),
+            preview_edit_old_proc: 0,
+            preview_entry_id: 0,
+            preview_kind: String::new(),
+            preview_sub: String::new(),
+            preview_frame: None,
         });
         let app_ptr: *mut App = &mut *boxed;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
@@ -1807,6 +2112,18 @@ fn main() {
             }
         }
         app.hotkey_registered = ok;
+        let _ = RegisterHotKey(
+            Some(app.hwnd),
+            HOTKEY_QUEUE_PUSH,
+            MOD_CONTROL | MOD_ALT,
+            b'C' as u32,
+        );
+        let _ = RegisterHotKey(
+            Some(app.hwnd),
+            HOTKEY_QUEUE_PASTE,
+            MOD_CONTROL | MOD_ALT,
+            b'V' as u32,
+        );
         app.refresh_list();
 
         // 便于调试与首次使用：带 --show 启动时直接呼出面板
