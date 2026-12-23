@@ -150,6 +150,10 @@ pub struct App {
     pub preview_kind: String,
     pub preview_sub: String,
     pub preview_frame: Option<preview::Frame>,
+    /// 过滤分段：0 全部 / 1 文本 / 2 图片 / 3 文件 / 4 置顶 / 5 队列
+    pub filter: usize,
+    /// 悬停的行内操作按钮 (过滤后位置, 按钮序号)
+    pub hover_action: Option<(usize, usize)>,
 }
 
 impl App {
@@ -158,7 +162,33 @@ impl App {
     }
 
     pub fn refresh_list(&mut self) {
-        self.filtered = self.store.visible_indices(&self.query);
+        let base = self.store.visible_indices(&self.query);
+        self.filtered = match self.filter {
+            1 => base
+                .into_iter()
+                .filter(|i| self.store.entries[*i].kind == "text")
+                .collect(),
+            2 => base
+                .into_iter()
+                .filter(|i| self.store.entries[*i].is_image())
+                .collect(),
+            3 => base
+                .into_iter()
+                .filter(|i| self.store.entries[*i].is_file())
+                .collect(),
+            4 => base
+                .into_iter()
+                .filter(|i| self.store.entries[*i].pinned)
+                .collect(),
+            5 => base
+                .into_iter()
+                .filter(|i| {
+                    let id = self.store.entries[*i].id;
+                    self.queue.iter().any(|q| q.id == id)
+                })
+                .collect(),
+            _ => base,
+        };
         self.rows_visible = self.filtered.len().min(ui::MAX_ROWS);
         if self.filtered.is_empty() {
             self.selected = 0;
@@ -275,6 +305,62 @@ impl App {
         self.invalidate();
     }
 
+    /// 切换过滤分段
+    fn set_filter(&mut self, i: usize) {
+        if self.filter == i {
+            return;
+        }
+        self.filter = i;
+        self.selected = 0;
+        self.scroll = 0;
+        self.hover = None;
+        self.hover_action = None;
+        self.refresh_list();
+        self.invalidate();
+    }
+
+    /// 行内操作按钮：0 置顶 / 1 预览 / 2 仅复制 / 3 删除
+    fn row_action(&mut self, filtered_pos: usize, a: usize) {
+        if filtered_pos >= self.filtered.len() {
+            return;
+        }
+        let entry = self.store.entries[self.filtered[filtered_pos]].clone();
+        self.selected = filtered_pos;
+        match a {
+            0 => self.toggle_pin_id(entry.id),
+            1 => {
+                self.hide_panel();
+                unsafe { preview::open(self, &entry) };
+            }
+            2 => self.copy_only_entry(&entry),
+            3 => self.delete_id(entry.id),
+            _ => {}
+        }
+    }
+
+    fn move_selection_page(&mut self, delta: i32) {
+        if self.filtered.is_empty() {
+            return;
+        }
+        let next = (self.selected as i32 + delta).clamp(0, self.filtered.len() as i32 - 1);
+        self.selected = next as usize;
+        self.ensure_visible();
+        self.invalidate();
+    }
+
+    fn jump_selection(&mut self, to_end: bool) {
+        if self.filtered.is_empty() {
+            return;
+        }
+        self.selected = if to_end { self.filtered.len() - 1 } else { 0 };
+        self.ensure_visible();
+        self.invalidate();
+    }
+
+    fn show_search_help(&mut self) {
+        self.set_status("语法：@来源  type:image/text/file  #标签  /正则/  sort:time");
+    }
+
     fn scroll_by(&mut self, delta: i32) {
         if self.filtered.len() <= self.rows_visible {
             return;
@@ -369,6 +455,7 @@ impl App {
             self.selected = 0;
             self.scroll = 0;
             self.hover = None;
+            self.hover_action = None;
             self.refresh_list();
             self.reposition();
             let _ = ShowWindow(self.hwnd, SW_SHOW);
@@ -384,6 +471,7 @@ impl App {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
         self.hover = None;
+        self.hover_action = None;
     }
 
     fn dismiss_panel(&mut self) {
@@ -1644,6 +1732,41 @@ unsafe extern "system" fn edit_proc(
                 app.move_selection(1);
                 return LRESULT(0);
             }
+            if ctrl && vk == 0x09 {
+                // Ctrl+Tab / Ctrl+Shift+Tab 循环过滤分段
+                app.block_next_char = true;
+                let n = ui::FILTERS.len();
+                let next = if shift {
+                    (app.filter + n - 1) % n
+                } else {
+                    (app.filter + 1) % n
+                };
+                app.set_filter(next);
+                return LRESULT(0);
+            }
+            if vk == 0x09 {
+                // Tab / Shift+Tab 在列表内移动
+                app.block_next_char = true;
+                app.move_selection(if shift { -1 } else { 1 });
+                return LRESULT(0);
+            }
+            if vk == 0x21 {
+                app.move_selection_page(-(app.rows_visible.max(1) as i32));
+                return LRESULT(0);
+            }
+            if vk == 0x22 {
+                app.move_selection_page(app.rows_visible.max(1) as i32);
+                return LRESULT(0);
+            }
+            if (vk == 0x24 || vk == 0x23) && app.query.is_empty() {
+                app.jump_selection(vk == 0x23);
+                return LRESULT(0);
+            }
+            if vk == 0x70 {
+                app.block_next_char = true;
+                app.show_search_help();
+                return LRESULT(0);
+            }
             if vk == VK_RETURN.0 {
                 app.block_next_char = true;
                 if !app.filtered.is_empty() {
@@ -1742,9 +1865,19 @@ unsafe extern "system" fn wnd_proc(
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut cr = windows::Win32::Foundation::RECT::default();
+            let _ = GetClientRect(hwnd, &mut cr);
             let h = ui::row_index_at(app, x, y);
-            if app.hover != h {
+            let ha = if let Some(hit) = ui::row_action_at(app, x, y) {
+                Some(hit)
+            } else if ui::hit_settings(app, x, y, cr.bottom - cr.top) {
+                Some((usize::MAX, 0))
+            } else {
+                None
+            };
+            if app.hover != h || app.hover_action != ha {
                 app.hover = h;
+                app.hover_action = ha;
                 app.invalidate();
             }
             let mut tme = windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT {
@@ -1758,8 +1891,9 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
-            if app.hover.is_some() {
+            if app.hover.is_some() || app.hover_action.is_some() {
                 app.hover = None;
+                app.hover_action = None;
                 app.invalidate();
             }
             LRESULT(0)
@@ -1767,8 +1901,18 @@ unsafe extern "system" fn wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut cr = windows::Win32::Foundation::RECT::default();
+            let _ = GetClientRect(hwnd, &mut cr);
+            let ch = cr.bottom - cr.top;
             if ui::hit_clear(app, x, y) {
                 app.clear_query();
+            } else if let Some(i) = ui::hit_filter(app, x, y) {
+                app.set_filter(i);
+                let _ = SetFocus(Some(app.edit));
+            } else if ui::hit_settings(app, x, y, ch) {
+                app.open_settings();
+            } else if let Some((row, a)) = ui::row_action_at(app, x, y) {
+                app.row_action(row, a);
             } else if let Some(row) = ui::row_index_at(app, x, y) {
                 app.paste_at(row, false);
             } else {
@@ -2031,6 +2175,8 @@ fn main() {
             preview_kind: String::new(),
             preview_sub: String::new(),
             preview_frame: None,
+            filter: 0,
+            hover_action: None,
         });
         let app_ptr: *mut App = &mut *boxed;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);

@@ -5,9 +5,9 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, RECT};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateRoundRectRgn,
-    CreateSolidBrush, DeleteObject, DrawTextW, FillRect, GetStockObject, HGDIOBJ, RoundRect,
-    SelectClipRgn, SelectObject, SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor,
-    StretchDIBits, BITMAPINFO, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_CHARSET,
+    CreateSolidBrush, DeleteObject, DrawTextW, FillRect, GetStockObject, GetTextExtentPoint32W,
+    HGDIOBJ, RoundRect, SelectClipRgn, SelectObject, SetBkMode, SetBrushOrgEx, SetStretchBltMode,
+    SetTextColor, StretchDIBits, BITMAPINFO, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_CHARSET,
     DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
     DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, HALFTONE, NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS,
     PS_SOLID, SRCCOPY, TRANSPARENT,
@@ -187,12 +187,22 @@ pub const PANEL_W: f32 = 560.0;
 const PAD: f32 = 12.0;
 const SEARCH_TOP: f32 = 12.0;
 const SEARCH_H: f32 = 40.0;
-const LIST_TOP: f32 = 60.0;
+const FILTER_TOP: f32 = 60.0;
+const FILTER_H: f32 = 28.0;
+const LIST_TOP: f32 = 96.0;
 const ROW_H: f32 = 60.0;
 const CARD_H: f32 = 56.0;
-const FOOTER_H: f32 = 34.0;
+const FOOTER_H: f32 = 40.0;
 const EMPTY_H: f32 = 126.0;
 pub const MAX_ROWS: usize = 7;
+
+/// 行右端操作区宽度（4 个 24px 按钮 + 间距），常驻预留以保证布局稳定
+const ACTION_AREA_W: f32 = 102.0;
+const ACTION_BTN: f32 = 24.0;
+const ACTION_GAP: f32 = 2.0;
+pub const ACTION_COUNT: usize = 4;
+
+pub const FILTERS: [&str; 6] = ["全部", "文本", "图片", "文件", "置顶", "队列"];
 
 pub fn panel_height(count: usize, scale: f32) -> i32 {
     if count == 0 {
@@ -270,6 +280,97 @@ pub fn footer_rect(client_h: i32, scale: f32) -> RECT {
         right: 0,
         bottom: client_h,
     }
+}
+
+/// 过滤分段条整体区域
+pub fn filter_rect(client_w: i32, scale: f32) -> RECT {
+    RECT {
+        left: px(PAD, scale),
+        top: px(FILTER_TOP, scale),
+        right: client_w - px(PAD, scale),
+        bottom: px(FILTER_TOP + FILTER_H, scale),
+    }
+}
+
+/// 第 i 个过滤段的区域
+pub fn filter_seg_rect(client_w: i32, scale: f32, i: usize) -> RECT {
+    let fr = filter_rect(client_w, scale);
+    let total = fr.right - fr.left;
+    let n = FILTERS.len();
+    let seg_w = total / n as i32;
+    let left = fr.left + i as i32 * seg_w;
+    let right = if i + 1 == n { fr.right } else { left + seg_w };
+    RECT {
+        left: left + px(2.0, scale),
+        top: fr.top + px(2.0, scale),
+        right: right - px(2.0, scale),
+        bottom: fr.bottom - px(2.0, scale),
+    }
+}
+
+pub fn hit_filter(app: &App, x: i32, y: i32) -> Option<usize> {
+    let fr = filter_rect(app.panel_w(), app.scale);
+    if y < fr.top || y >= fr.bottom || x < fr.left || x >= fr.right {
+        return None;
+    }
+    let n = FILTERS.len();
+    let seg_w = (fr.right - fr.left) / n as i32;
+    let i = ((x - fr.left) / seg_w.max(1)) as usize;
+    Some(i.min(n - 1))
+}
+
+/// 行右端第 a 个操作按钮的区域
+pub fn action_rect(row: usize, client_w: i32, scale: f32, a: usize) -> RECT {
+    let rr = row_rect(row, client_w, scale);
+    let d = px(ACTION_BTN, scale);
+    let gap = px(ACTION_GAP, scale);
+    let area_right = rr.right - px(12.0, scale);
+    let right = area_right - (ACTION_COUNT - 1 - a) as i32 * (d + gap);
+    let top = rr.top + ((rr.bottom - rr.top) - d) / 2;
+    RECT {
+        left: right - d,
+        top,
+        right,
+        bottom: top + d,
+    }
+}
+
+/// 命中行内操作按钮，返回 (过滤后位置, 按钮序号)
+pub fn row_action_at(app: &App, x: i32, y: i32) -> Option<(usize, usize)> {
+    let row = row_index_at(app, x, y)?;
+    let j = row.saturating_sub(app.scroll);
+    for a in 0..ACTION_COUNT {
+        let r = action_rect(j, app.panel_w(), app.scale, a);
+        if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
+            return Some((row, a));
+        }
+    }
+    None
+}
+
+/// 内容区右边界（预留操作区）
+pub fn content_right(row: usize, client_w: i32, scale: f32) -> i32 {
+    let rr = row_rect(row, client_w, scale);
+    rr.right - px(12.0 + ACTION_AREA_W, scale)
+}
+
+/// footer 设置按钮
+pub fn settings_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
+    let w = px(64.0, scale);
+    let h = px(26.0, scale);
+    let fr = footer_rect(client_h, scale);
+    let top = fr.top + ((fr.bottom - fr.top) - h) / 2;
+    RECT {
+        left: client_w - px(PAD, scale) - w,
+        top,
+        right: client_w - px(PAD, scale),
+        bottom: top + h,
+    }
+}
+
+pub fn hit_settings(app: &App, x: i32, y: i32, client_h: i32) -> bool {
+    let r = settings_btn_rect(app.panel_w(), client_h, app.scale);
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
 // ---------- 绘图工具 ----------
@@ -358,6 +459,181 @@ pub unsafe fn draw_text(
     SelectObject(hdc, old);
 }
 
+/// 单行文本像素宽度（用于胶囊自适应）
+pub unsafe fn text_width(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    s: &str,
+    font: &windows::Win32::Graphics::Gdi::HFONT,
+) -> i32 {
+    if s.is_empty() {
+        return 0;
+    }
+    let w: Vec<u16> = s.encode_utf16().collect();
+    let old = SelectObject(hdc, HGDIOBJ(font.0));
+    let mut sz = windows::Win32::Foundation::SIZE::default();
+    let _ = GetTextExtentPoint32W(hdc, &w, &mut sz);
+    SelectObject(hdc, old);
+    sz.cx
+}
+
+/// 状态胶囊：圆角底 + 居中文字，宽度由调用方按 text_width 计算
+pub unsafe fn draw_pill(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    r: RECT,
+    text: &str,
+    bg: COLORREF,
+    fg: COLORREF,
+    font: &windows::Win32::Graphics::Gdi::HFONT,
+    _scale: f32,
+) {
+    let rad = (r.bottom - r.top) / 2;
+    fill_round(hdc, r, rad, bg);
+    draw_text(hdc, text, r, font, fg, DT_CENTER | DT_VCENTER);
+}
+
+fn line(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    x1: i32,
+    y1: i32,
+    x2: i32,
+    y2: i32,
+) {
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::MoveToEx(hdc, x1, y1, None);
+        let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, x2, y2);
+    }
+}
+
+/// 文本类条目的类型图标：文档 / 链接 / 代码 / 验证码
+pub unsafe fn draw_kind_glyph(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    r: RECT,
+    app: &App,
+    entry: &Entry,
+) {
+    let th = &app.theme;
+    let s = app.scale;
+    fill_round(hdc, r, px(8.0, s), th.thumb_bg);
+    let cx = (r.left + r.right) / 2;
+    let cy = (r.top + r.bottom) / 2;
+    let pen = CreatePen(PS_SOLID, px(1.6, s).max(1), th.secondary);
+    let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
+    let old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+
+    let tags: Vec<&str> = entry.tags.iter().map(|t| t.as_str()).collect();
+    let has = |t: &str| tags.iter().any(|x| *x == t);
+
+    if has("验证码") {
+        // 盾牌 + 勾
+        let w = px(13.0, s);
+        let h = px(15.0, s);
+        let l = cx - w / 2;
+        let t = cy - h / 2;
+        let _ = windows::Win32::Graphics::Gdi::MoveToEx(hdc, cx, t, None);
+        let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, l + w, t + px(3.0, s));
+        let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, l + w, cy + px(2.0, s));
+        let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, cx, t + h);
+        let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, l, cy + px(2.0, s));
+        let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, l, t + px(3.0, s));
+        let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, cx, t);
+        line(hdc, cx - px(3.0, s), cy, cx - px(1.0, s), cy + px(3.0, s));
+        line(hdc, cx - px(1.0, s), cy + px(3.0, s), cx + px(4.0, s), cy - px(3.0, s));
+    } else if has("链接") || has("已净化") {
+        // 链条：两段斜环
+        let d = px(5.0, s);
+        let _ = windows::Win32::Graphics::Gdi::Ellipse(hdc, cx - d - px(3.0, s), cy - d, cx - px(3.0, s) + d / 2, cy + d);
+        let _ = windows::Win32::Graphics::Gdi::Ellipse(hdc, cx + px(3.0, s) - d / 2, cy - d, cx + d + px(3.0, s), cy + d);
+        line(hdc, cx - px(4.0, s), cy, cx + px(4.0, s), cy);
+    } else if has("代码") {
+        // < / >
+        let a = px(5.0, s);
+        let b = px(6.0, s);
+        line(hdc, cx - px(2.0, s), cy - a, cx - px(2.0, s) - b, cy);
+        line(hdc, cx - px(2.0, s) - b, cy, cx - px(2.0, s), cy + a);
+        line(hdc, cx + px(2.0, s), cy - a, cx + px(2.0, s) + b, cy);
+        line(hdc, cx + px(2.0, s) + b, cy, cx + px(2.0, s), cy + a);
+        line(hdc, cx + px(1.0, s), cy - a, cx - px(1.0, s), cy + a);
+    } else {
+        // 文档：圆角页 + 三行
+        let w = px(15.0, s);
+        let h = px(18.0, s);
+        let page = RECT {
+            left: cx - w / 2,
+            top: cy - h / 2,
+            right: cx + w / 2,
+            bottom: cy + h / 2,
+        };
+        stroke_round(hdc, page, px(2.0, s), th.secondary, px(1.4, s).max(1));
+        let lx1 = page.left + px(3.0, s);
+        let lx2 = page.right - px(3.0, s);
+        for i in 0..3 {
+            let y = page.top + px(5.0 + i as f32 * 4.0, s);
+            let right = if i == 2 { lx2 - px(4.0, s) } else { lx2 };
+            line(hdc, lx1, y, right, y);
+        }
+    }
+
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    let _ = DeleteObject(HGDIOBJ(pen.0));
+}
+
+/// 行内操作按钮图标：0 置顶 / 1 预览 / 2 仅复制 / 3 删除
+pub unsafe fn draw_action_icon(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    r: RECT,
+    a: usize,
+    color: COLORREF,
+    scale: f32,
+) {
+    let cx = (r.left + r.right) / 2;
+    let cy = (r.top + r.bottom) / 2;
+    let s = scale;
+    let pen = CreatePen(PS_SOLID, px(1.5, s).max(1), color);
+    let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
+    let old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    match a {
+        0 => {
+            // 图钉
+            let rad = px(3.5, s);
+            let _ = windows::Win32::Graphics::Gdi::Ellipse(hdc, cx - rad, cy - px(5.0, s) - rad, cx + rad, cy - px(5.0, s) + rad);
+            line(hdc, cx, cy - px(2.0, s), cx, cy + px(5.0, s));
+            line(hdc, cx - px(4.0, s), cy + px(1.0, s), cx + px(4.0, s), cy + px(1.0, s));
+        }
+        1 => {
+            // 眼睛
+            let w = px(7.0, s);
+            let h = px(4.0, s);
+            let _ = windows::Win32::Graphics::Gdi::Ellipse(hdc, cx - w, cy - h, cx + w, cy + h);
+            let pr = px(2.0, s);
+            let _ = windows::Win32::Graphics::Gdi::Ellipse(hdc, cx - pr, cy - pr, cx + pr, cy + pr);
+        }
+        2 => {
+            // 两个重叠矩形
+            let d = px(5.0, s);
+            let back = RECT { left: cx - d - px(2.0, s), top: cy - d - px(2.0, s), right: cx + d - px(2.0, s), bottom: cy + d - px(2.0, s) };
+            let front = RECT { left: cx - d + px(2.0, s), top: cy - d + px(2.0, s), right: cx + d + px(2.0, s), bottom: cy + d + px(2.0, s) };
+            stroke_round(hdc, back, px(2.0, s), color, px(1.4, s).max(1));
+            stroke_round(hdc, front, px(2.0, s), color, px(1.4, s).max(1));
+        }
+        _ => {
+            // 垃圾桶
+            let w = px(5.0, s);
+            let top = cy - px(4.0, s);
+            let bot = cy + px(6.0, s);
+            line(hdc, cx - w - px(1.0, s), top, cx + w + px(1.0, s), top);
+            line(hdc, cx - px(2.0, s), top - px(2.0, s), cx + px(2.0, s), top - px(2.0, s));
+            line(hdc, cx - w, top, cx - w + px(1.0, s), bot);
+            line(hdc, cx + w, top, cx + w - px(1.0, s), bot);
+            line(hdc, cx - w + px(1.0, s), bot, cx + w - px(1.0, s), bot);
+            line(hdc, cx, top + px(2.0, s), cx, bot - px(1.0, s));
+        }
+    }
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    let _ = DeleteObject(HGDIOBJ(pen.0));
+}
+
 fn file_title(entry: &Entry) -> String {
     fn leaf(p: &str) -> String {
         std::path::Path::new(p)
@@ -395,7 +671,7 @@ pub unsafe fn paint_edit_placeholder(
     let brush = CreateSolidBrush(app.theme.field);
     FillRect(hdc, &r, brush);
     let _ = DeleteObject(HGDIOBJ(brush.0));
-    let mut w: Vec<u16> = "搜索内容：@来源  type:image  /正则/  #标签".encode_utf16().collect();
+    let mut w: Vec<u16> = "搜索内容 · 拼音首字母 · @来源 · #标签".encode_utf16().collect();
     let old = SelectObject(hdc, HGDIOBJ(app.fonts.body.0));
     SetTextColor(hdc, app.theme.secondary);
     SetBkMode(hdc, TRANSPARENT);
@@ -482,6 +758,28 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         let _ = DeleteObject(HGDIOBJ(pen.0));
     }
 
+    // 过滤分段条
+    {
+        let fr = filter_rect(w, sc);
+        fill_round(hdc, fr, px(8.0, sc), theme.segment_track);
+        for (i, label) in FILTERS.iter().enumerate() {
+            let seg = filter_seg_rect(w, sc, i);
+            let active = app.filter == i;
+            if active {
+                fill_round(hdc, seg, px(6.0, sc), theme.segment_selected);
+            }
+            let color = if active { theme.text } else { theme.secondary };
+            draw_text(
+                hdc,
+                label,
+                seg,
+                &app.fonts.badge,
+                color,
+                DT_CENTER | DT_VCENTER,
+            );
+        }
+    }
+
     // 列表 / 空状态
     let now = now_ms();
     if app.filtered.is_empty() {
@@ -489,15 +787,20 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         let area_bottom = h - px(FOOTER_H, sc);
         let block_h = px(50.0, sc);
         let block_top = area_top + ((area_bottom - area_top - block_h) / 2).max(px(8.0, sc));
-        let (title, sub) = if app.query.trim().is_empty() {
-            (
-                "还没有剪贴板记录",
-                "复制一段文字、图片或文件，它会自动出现在这里",
-            )
-        } else {
+        let (title, sub) = if !app.query.trim().is_empty() {
             (
                 "没有找到相关内容",
                 "试试 @微信、type:image、#标签、/正则/，或按 Esc 清空",
+            )
+        } else if app.filter != 0 {
+            (
+                "该分类下暂无内容",
+                "点「全部」返回，或复制新内容后自动归入对应分类",
+            )
+        } else {
+            (
+                "还没有剪贴板记录",
+                "复制一段文字、图片或文件，它会自动出现在这里",
             )
         };
         let title_rect = RECT {
@@ -556,34 +859,6 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 theme.secondary
             };
 
-            // 序号键帽 1-9
-            let badge_x = rect.left + px(12.0, sc);
-            let badge_y = rect.top + px((CARD_H - 20.0) / 2.0, sc);
-            let badge = RECT {
-                left: badge_x,
-                top: badge_y,
-                right: badge_x + px(20.0, sc),
-                bottom: badge_y + px(20.0, sc),
-            };
-            if fi < 9 {
-                let (bb, bt) = if selected {
-                    (rgb(255, 255, 255), rgb(0, 98, 206))
-                } else {
-                    (theme.badge_bg, theme.badge_text)
-                };
-                fill_round(hdc, badge, px(6.0, sc), bb);
-                let mut br = badge;
-                br.left += px(1.0, sc);
-                draw_text(
-                    hdc,
-                    &(fi + 1).to_string(),
-                    br,
-                    &app.fonts.badge,
-                    bt,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                );
-            }
-
             let sensitive_active = !entry.sensitive.is_empty()
                 && app.config.mask_sensitive
                 && !app.revealed.contains(&entry.id);
@@ -592,7 +867,25 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             } else {
                 Cow::Borrowed(entry.text.as_str())
             };
-            let mut content_x = rect.left + px(42.0, sc);
+
+            // 统一类型图标列（36×36）：图片缩略图 / 文件图标 / 文本类符号
+            let icon = RECT {
+                left: rect.left + px(12.0, sc),
+                top: rect.top + px(10.0, sc),
+                right: rect.left + px(48.0, sc),
+                bottom: rect.top + px(46.0, sc),
+            };
+            if entry.is_image() {
+                draw_thumbnail(hdc, app, entry, icon);
+            } else if entry.is_file() {
+                draw_file_glyph(hdc, icon, app);
+            } else {
+                draw_kind_glyph(hdc, icon, app, entry);
+            }
+
+            let content_x = rect.left + px(58.0, sc);
+            let content_r = content_right(j, w, sc);
+
             let title = if entry.is_image() {
                 format!("图片  {} × {}", entry.width, entry.height)
             } else if entry.is_file() {
@@ -600,6 +893,8 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             } else {
                 preview_line(&shown)
             };
+
+            // meta 只保留属性：来源 · 时间 · 字数/尺寸/文件数
             let mut meta_parts: Vec<String> = Vec::new();
             if !entry.app.is_empty() {
                 meta_parts.push(entry.app.clone());
@@ -620,60 +915,47 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 }
                 meta_parts.push(s);
             }
-            if !entry.tags.is_empty() {
-                let tags: Vec<String> = entry.tags.iter().map(|t| format!("#{t}")).collect();
-                meta_parts.push(tags.join(" "));
-            }
-            if !entry.sensitive.is_empty() {
-                if sensitive_active {
-                    meta_parts.push(format!("已遮罩({})", entry.sensitive.join("/")));
-                } else {
-                    meta_parts.push(format!("敏感({})", entry.sensitive.join("/")));
-                }
-            }
-            if let Some(qpos) = app.queue.iter().position(|q| q.id == entry.id) {
-                meta_parts.push(format!("队列#{}", qpos + 1));
-            }
             let meta = meta_parts.join(" · ");
 
-            let pill_w = px(40.0, sc);
-            let pill_h = px(20.0, sc);
-            let pill_rect = RECT {
-                left: rect.right - px(12.0, sc) - pill_w,
-                top: rect.top + (rect.bottom - rect.top - pill_h) / 2,
-                right: rect.right - px(12.0, sc),
-                bottom: rect.top + (rect.bottom - rect.top - pill_h) / 2 + pill_h,
-            };
-            let content_right_pad = if entry.pinned {
-                px(12.0 + 40.0 + 10.0, sc)
+            // 状态一律用胶囊，排在标题行右端
+            let mut pills: Vec<(String, COLORREF, COLORREF)> = Vec::new();
+            let (pb, pt) = if selected {
+                (rgb(255, 255, 255), rgb(0, 98, 206))
             } else {
-                px(12.0, sc)
+                (theme.pill_bg, theme.pill_text)
             };
-
-            if entry.is_image() {
-                let thumb = RECT {
-                    left: content_x,
-                    top: rect.top + px(10.0, sc),
-                    right: content_x + px(56.0, sc),
-                    bottom: rect.top + px(46.0, sc),
-                };
-                draw_thumbnail(hdc, app, entry, thumb);
-                content_x = thumb.right + px(10.0, sc);
-            } else if entry.is_file() {
-                let icon = RECT {
-                    left: content_x,
-                    top: rect.top + px(10.0, sc),
-                    right: content_x + px(56.0, sc),
-                    bottom: rect.top + px(46.0, sc),
-                };
-                draw_file_glyph(hdc, icon, app);
-                content_x = icon.right + px(10.0, sc);
+            let (nb, nt) = if selected {
+                (rgb(255, 255, 255), rgb(0, 98, 206))
+            } else {
+                (theme.badge_bg, theme.badge_text)
+            };
+            if entry.pinned {
+                pills.push(("置顶".into(), pb, pt));
             }
+            if !entry.sensitive.is_empty() {
+                pills.push((
+                    if sensitive_active { "已遮罩" } else { "敏感" }.into(),
+                    nb,
+                    nt,
+                ));
+            }
+            if let Some(qpos) = app.queue.iter().position(|q| q.id == entry.id) {
+                pills.push((format!("队列{}", qpos + 1), pb, pt));
+            }
+
+            let pill_h = px(18.0, sc);
+            let pill_pad = px(7.0, sc);
+            let pill_gap = px(4.0, sc);
+            let mut pills_w = 0i32;
+            for (text, _, _) in &pills {
+                pills_w += text_width(hdc, text, &app.fonts.small) + pill_pad * 2 + pill_gap;
+            }
+            let title_right = (content_r - pills_w).max(content_x + px(40.0, sc));
 
             let title_rect = RECT {
                 left: content_x,
                 top: rect.top + px(8.0, sc),
-                right: rect.right - content_right_pad,
+                right: title_right,
                 bottom: rect.top + px(30.0, sc),
             };
             draw_text(
@@ -687,7 +969,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             let meta_rect = RECT {
                 left: content_x,
                 top: rect.top + px(30.0, sc),
-                right: rect.right - content_right_pad,
+                right: content_r,
                 bottom: rect.top + px(50.0, sc),
             };
             draw_text(
@@ -699,20 +981,60 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
             );
 
-            if entry.pinned {
-                let (pb, pt) = if selected {
+            let mut px_right = content_r;
+            for (text, bg, fg) in pills.iter().rev() {
+                let tw = text_width(hdc, text, &app.fonts.small) + pill_pad * 2;
+                let pr = RECT {
+                    left: px_right - tw,
+                    top: rect.top + px(9.0, sc),
+                    right: px_right,
+                    bottom: rect.top + px(9.0, sc) + pill_h,
+                };
+                draw_pill(hdc, pr, text, *bg, *fg, &app.fonts.small, sc);
+                px_right = pr.left - pill_gap;
+            }
+
+            // 行右端：悬停显示操作按钮，否则显示序号键帽
+            if hovered {
+                for a in 0..ACTION_COUNT {
+                    let ar = action_rect(j, w, sc, a);
+                    let hot = app.hover_action == Some((fi, a));
+                    let (bg, fg) = if a == 3 && hot {
+                        (theme.danger_fill, rgb(255, 255, 255))
+                    } else if hot {
+                        (theme.badge_bg, theme.text)
+                    } else if selected {
+                        (rgb(255, 255, 255), theme.accent)
+                    } else {
+                        (theme.bg, theme.secondary)
+                    };
+                    fill_round(hdc, ar, px(6.0, sc), bg);
+                    if !selected && !hot {
+                        stroke_round(hdc, ar, px(6.0, sc), theme.separator, 1);
+                    }
+                    draw_action_icon(hdc, ar, a, fg, sc);
+                }
+            } else if fi < 9 {
+                let d = px(20.0, sc);
+                let br = RECT {
+                    left: rect.right - px(12.0, sc) - d,
+                    top: rect.top + (rect.bottom - rect.top - d) / 2,
+                    right: rect.right - px(12.0, sc),
+                    bottom: rect.top + (rect.bottom - rect.top - d) / 2 + d,
+                };
+                let (bb, bt) = if selected {
                     (rgb(255, 255, 255), rgb(0, 98, 206))
                 } else {
-                    (theme.pill_bg, theme.pill_text)
+                    (theme.badge_bg, theme.badge_text)
                 };
-                fill_round(hdc, pill_rect, px(10.0, sc), pb);
+                fill_round(hdc, br, px(6.0, sc), bb);
                 draw_text(
                     hdc,
-                    "置顶",
-                    pill_rect,
-                    &app.fonts.small,
-                    pt,
-                    DT_LEFT | DT_VCENTER | DT_CENTER,
+                    &(fi + 1).to_string(),
+                    br,
+                    &app.fonts.badge,
+                    bt,
+                    DT_CENTER | DT_VCENTER,
                 );
             }
         }
@@ -745,7 +1067,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         }
     }
 
-    // 底部提示：临时状态 > 暂停提示 > 快捷键
+    // 底部：状态提示 + 设置入口 + Esc
     if h >= px(FOOTER_H + 24.0, sc) {
         let fr = footer_rect(h, sc);
         let now = now_ms();
@@ -771,17 +1093,22 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             )
         } else {
             (
-                "↑↓ 选择  Enter 粘贴  Ctrl+E 预览  Ctrl+R 遮罩  Ctrl+Q 队列".to_string(),
+                "↑↓ 选择 · Enter 粘贴 · Ctrl+E 预览 · F1 语法".to_string(),
                 theme.secondary,
             )
         };
+
+        let sb = settings_btn_rect(w, h, sc);
+        let esc_right = sb.left - px(10.0, sc);
+        let esc_left = esc_right - px(56.0, sc);
+
         draw_text(
             hdc,
             &hint,
             RECT {
                 left: fr.left,
                 top: fr.top,
-                right: w - px(62.0, sc),
+                right: esc_left - px(8.0, sc),
                 bottom: fr.bottom - px(2.0, sc),
             },
             &app.fonts.small,
@@ -792,13 +1119,52 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             hdc,
             "Esc 关闭",
             RECT {
-                left: w - px(72.0, sc),
+                left: esc_left,
                 top: fr.top,
-                right: w - px(PAD, sc),
+                right: esc_right,
                 bottom: fr.bottom - px(2.0, sc),
             },
             &app.fonts.small,
             theme.secondary,
+            DT_LEFT | DT_VCENTER,
+        );
+
+        // 设置按钮
+        let hot = app.hover_action == Some((usize::MAX, 0));
+        let (bg, fg, border) = if hot {
+            (theme.badge_bg, theme.text, None)
+        } else {
+            (theme.bg, theme.secondary, Some(theme.separator))
+        };
+        fill_round(hdc, sb, px(7.0, sc), bg);
+        if let Some(b) = border {
+            stroke_round(hdc, sb, px(7.0, sc), b, 1);
+        }
+        // 齿轮：圆 + 四向齿
+        let gcx = sb.left + px(14.0, sc);
+        let gcy = (sb.top + sb.bottom) / 2;
+        let gr = px(4.0, sc);
+        stroke_circle(hdc, gcx, gcy, gr, fg, px(1.4, sc).max(1));
+        let pen = CreatePen(PS_SOLID, px(1.4, sc).max(1), fg);
+        let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
+        let t = px(2.0, sc);
+        line(hdc, gcx, gcy - gr - t, gcx, gcy - gr);
+        line(hdc, gcx, gcy + gr, gcx, gcy + gr + t);
+        line(hdc, gcx - gr - t, gcy, gcx - gr, gcy);
+        line(hdc, gcx + gr, gcy, gcx + gr + t, gcy);
+        SelectObject(hdc, old_p);
+        let _ = DeleteObject(HGDIOBJ(pen.0));
+        draw_text(
+            hdc,
+            "设置",
+            RECT {
+                left: gcx + px(8.0, sc),
+                top: sb.top,
+                right: sb.right - px(4.0, sc),
+                bottom: sb.bottom,
+            },
+            &app.fonts.badge,
+            fg,
             DT_LEFT | DT_VCENTER,
         );
     }

@@ -28,6 +28,33 @@ pub fn looks_like_code(text: &str) -> bool {
         && !(t.bytes().all(|b| b.is_ascii_digit()) && n <= 3)
 }
 
+/// 源码/命令片段：含典型语言关键字且具备结构特征，ASCII 占比足够高
+pub fn looks_like_source(text: &str) -> bool {
+    let t = text.trim();
+    if t.chars().count() < 12 {
+        return false;
+    }
+    let ascii = t.bytes().filter(|b| b.is_ascii()).count();
+    if ascii * 10 < t.len() * 6 {
+        return false;
+    }
+    let lower = t.to_lowercase();
+    const SIGS: &[&str] = &[
+        "select ", "insert into", "update ", "delete from", "create table", "drop table",
+        "function ", "def ", "class ", "import ", "#include", "public static", "fn main",
+        "console.log", "printf(", "println!", "git commit", "cargo build", "npm install",
+        "sudo ", "curl ", "grep ", "awk ", "sed ",
+    ];
+    let hits = SIGS.iter().filter(|s| lower.contains(*s)).count();
+    if hits == 0 {
+        return false;
+    }
+    (t.contains('{') && t.contains('}'))
+        || t.contains(';')
+        || (t.contains('(') && t.contains(')'))
+        || t.lines().count() >= 2
+}
+
 fn app_tag(app: &str) -> Option<&'static str> {
     match app {
         "微信" | "企业微信" | "QQ" | "TIM" | "钉钉" | "飞书" => Some("聊天"),
@@ -58,6 +85,9 @@ pub fn classify(app: &str, kind: &str, text: &str) -> (Vec<String>, bool) {
         if looks_like_code(text) {
             push_unique(&mut tags, "验证码");
             auto_pin = true;
+        }
+        if looks_like_source(text) {
+            push_unique(&mut tags, "代码");
         }
     }
     (tags, auto_pin)
