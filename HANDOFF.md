@@ -1,6 +1,6 @@
 # 轻贴 QingTie · 任务交接书
 
-交接日期：2026-12-27　　当前版本：v0.9.0（代码 commit `adbc647`；main 已合入 v0.6.0 第二批、v0.7.0 第三批、v0.8.0 与 v0.9.0，均未打 tag/Release）　　仓库：https://github.com/dy377794249-png/qingtie
+交接日期：2026-12-27　　当前版本：v0.9.0（代码 commit `adbc647`，文档 commit `ca7aff7`，GitHub Release v0.9.0 已发布：https://github.com/dy377794249-png/qingtie/releases/tag/v0.9.0）　　仓库：https://github.com/dy377794249-png/qingtie
 
 本文件是接手人的唯一入口。读完本文即可开始开发；细节分别落在 `ROADMAP.md`（要做什么）、`CONTRIBUTING.md`（怎么做）、`docs/ARCHITECTURE.md`（代码怎么组织）、`docs/TESTING.md`（怎么验收）。GitHub Issues 与里程碑是任务状态的唯一权威来源，本文与 ROADMAP 只描述规格，不重复维护进度。
 
@@ -26,8 +26,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新版本 | **v0.9.0**（main，代码 commit `adbc647`）；GitHub 最新 Release 仍为 v0.5.0，v0.6.0–v0.9.0 尚未打 tag/Release |
-| 发布件 | 当前 `dist/qingtie.exe`（含 v0.6.0–v0.9.0，版本号 0.9.0）2,693,632 字节；Release v0.5.0 发布件 2,597,888 字节 |
+| 最新版本 | **v0.9.0**（代码 commit `adbc647`，文档 commit `ca7aff7`）；GitHub Release v0.9.0 已发布（tag `v0.9.0` 指向 `ca7aff7`），v0.6.0–v0.8.0 未单独打 tag |
+| 发布件 | GitHub Release v0.9.0 资产 `qingtie.exe` 与当前 `dist/qingtie.exe`（版本号 0.9.0）一致：2,693,632 字节；Release v0.5.0 发布件 2,597,888 字节 |
 | SHA-256 | 当前 dist：`25aacc0e814c88fafc059c44beb7ea9fc1cc58782d11fb24f44ffe7a908d7d37`；Release v0.5.0：`046e79221a3f8773706fdbb24d88937c30e4a3401cd89a3009ec2505838a8821` |
 | 源码规模 | 12 个模块，约 11,668 行 Rust（v0.9.0 新增 `secure.rs` 183 行、`rulesdlg.rs` 776 行） |
 | 依赖 | windows 0.61.3、serde/serde_json、pinyin 0.11、winreg 0.56、image 0.25（png+jpeg）、regex 1；v0.9.0 DPAPI 通过 `#[link(name="crypt32")]` 原生 FFI，无新增 crate |
@@ -221,7 +221,7 @@ UI 必须遵守 apple-design skill 的规则，来源 https://github.com/dickwu/
 
 改完任何 UI 或交互，必须跑 `tests/automation/` 下的回归脚本并核对截图，方法见 `docs/TESTING.md`。发布流程（构建 → 替换 dist → commit/push → `gh release create`）见 `CONTRIBUTING.md`。
 
-发布前检查：`dist/data` 测试残留已清、版本号已升、README 功能与快捷键表已同步、已知限制已更新、SHA-256 已记录进 Release 说明（当前 dist 为 v0.9.0：2,693,632 字节，sha256 `25aacc0e814c88fafc059c44beb7ea9fc1cc58782d11fb24f44ffe7a908d7d37`）。v0.6.0–v0.9.0 尚未打 tag/Release，如需发布按 `CONTRIBUTING.md` 流程创建 `v0.9.0` Release 并上传 `dist/qingtie.exe`。
+发布前检查：`dist/data` 测试残留已清、版本号已升、README 功能与快捷键表已同步、已知限制已更新、SHA-256 已记录进 Release 说明（当前 dist 为 v0.9.0：2,693,632 字节，sha256 `25aacc0e814c88fafc059c44beb7ea9fc1cc58782d11fb24f44ffe7a908d7d37`）。v0.9.0 Release 已发布并上传 `qingtie.exe`（https://github.com/dy377794249-png/qingtie/releases/tag/v0.9.0）；v0.6.0–v0.8.0 未单独打 tag，其改动已包含在 v0.9.0 中。
 
 ## 九、接手人第一天 checklist
 
