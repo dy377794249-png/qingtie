@@ -1,6 +1,6 @@
 # 验收与测试
 
-除少量 Rust 单元测试（v0.9.0 起：`secure::tests` 4 项 DPAPI 加密、`rules::tests` 6 项自定义规则、`sensitive::tests` 2 项语料库指标，共 12 项）外，核心行为（全局热键、跨进程焦点还原、SendInput 粘贴、剪贴板多格式、窗口布局与交互）靠 Python + ctypes 驱动真实窗口、真实剪贴板、真实按键验收。
+除少量 Rust 单元测试（v0.9.0 起：`secure::tests` 4 项 DPAPI 加密、`rules::tests` 6 项自定义规则、`sensitive::tests` 2 项语料库指标；v0.10.0 新增 `rich::tests` 2 项 base64 编解码，共 14 项）外，核心行为（全局热键、跨进程焦点还原、SendInput 粘贴、剪贴板多格式、窗口布局与交互）靠 Python + ctypes 驱动真实窗口、真实剪贴板、真实按键验收。
 
 ## 一、脚本清单
 
@@ -17,6 +17,7 @@
 | `tests/automation/test_menu_v07.py` | 自绘上下文/托盘菜单验收（Issue #8）：行菜单弹出与高度（191/225 逻辑像素）、浅/深色背景与首项高亮、Esc/Enter/↑↓/End 键盘操作（置顶/仅复制/显示敏感/删除）、鼠标点预览、点击外部关闭不穿透、托盘菜单高度（243 逻辑像素）/Esc/Enter 打开轻贴、文案快捷键静态核对、原生菜单 API 已移除 | 31 项，退出码非 0 即失败 |
 | `tests/automation/test_blindspots_v13.py` | 验收盲区补齐（Issue #13）：JPEG（JFIF）捕获→PNG 落盘→预览→仅复制写回；真实资源管理器 `/select` 复制文件→轻贴捕获→粘贴回真实资源管理器目标文件夹（CF_HDROP）；真实提权目标窗口（宿主/目标 `TokenElevation=1`）分别搭配受限令牌非提权轻贴（`TokenElevation=0`，验证 UIPI 提示分支）与正常提权轻贴（自动粘贴成功）；保留 7 天启动清理 | 28 项，退出码非 0 即失败 |
 | `tests/automation/test_v09_features.py` | v0.9.0 产品决策四项验收（Issue #14/#15/#16/#17）：DPAPI 密文落盘与旧明文自动迁移；设置→自定义规则管理窗口（原生 EDIT×2、增删改/启停/置顶、命中与应用、总开关、恢复默认清空）；队列 `queue.json` id 引用持久化、FIFO、重启贴出、删除/清空同步；恢复默认后历史仍密文 | 41 项，退出码非 0 即失败 |
+| `tests/automation/test_v10_features.py` | v0.10.0 窗口形态与富文本验收：HTML Format/RTF 捕获、base64 加密落盘、原格式/纯文本胶囊切换、原格式粘贴三格式、Shift+Enter 强制纯文本、去重保留富文本、超大 HTML 跳过；设置页窗口形态三段、左侧/右侧边栏贴边全高、边缘悬停约 120ms 唤出不抢焦点、点击首张直贴、移开约 320ms 自动收起、固定/取消固定、拖内外侧竖边到 420 并写回、重启保持、切回浮窗恢复居中 560 | 46 项，退出码非 0 即失败 |
 | `tests/automation/qt_history.py` | v0.9.0 辅助模块：用 Python ctypes 按同一 entropy `qingtie.history.v1` 调 `CryptUnprotectData`，供自动化脚本读取 DPAPI 密文 `history.json`（旧明文 JSON 也兼容） | 被 `test_settings_v06.py`、`test_v09_features.py` 等引用 |
 | `tests/automation/test_dark_theme.py` | 深色主题截图（`QINGTIE_FORCE_DARK`，不改系统设置） | 无断言，人工核对 5 张截图（含设置危险操作区） |
 | `tools/contrast_audit.py` | 深浅色对比度审计（Issue #11）：解析 `Theme::light()/dark()` 实际 `rgb()`，核算 37 组（20 文字 / 9 图形 / 8 装饰豁免）WCAG AA，`--check` 有失败退出码 1 | 37 组，0 失败 |
@@ -38,12 +39,13 @@ python tests/automation/test_scrollbar_v07.py
 python tests/automation/test_menu_v07.py
 python tests/automation/test_blindspots_v13.py
 python tests/automation/test_v09_features.py
+python tests/automation/test_v10_features.py
 python tests/automation/test_dark_theme.py
 python tools/contrast_audit.py --check
-cargo test -- --nocapture   # 12 项 Rust 单测（需先设置 CARGO_TARGET_DIR 与 GNU self-contained PATH）
+cargo test -- --nocapture   # 14 项 Rust 单测（需先设置 CARGO_TARGET_DIR 与 GNU self-contained PATH）
 ```
 
-当前全量断言 **269 项** = 主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28 + v0.9.0 新功能 41（2026-12-27，本机 2880×1800@200%，11 个脚本均通过）；另 Rust 单元测试 **12 项**全过（`sensitive::tests` 输出 `cases=43 positives=23 negatives=20 recall=100.0% exact=100.0% fpr=0.0%`），`tools/contrast_audit.py --check` 37 组 0 失败。建议每个脚本之间先 `taskkill /IM qingtie.exe /F` 并等待 ≥1 秒再启动下一轮，避免上一进程刚退出时的焦点/剪贴板竞态造成偶发失败。`test_blindspots_v13.py` 需要在管理员/高完整性终端运行（需要创建真实受限令牌轻贴与真实提权目标；详见 4.12）。`test_v09_features.py` 注意导入顺序：先 `import test_panel_v05 as b` 再 `import test_settings_v06 as s`，否则 `SendInput` 的 `argtypes` 结构体类型会被覆盖。
+当前全量断言 **315 项** = 主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28 + v0.9.0 新功能 41 + v0.10.0 新功能 46（2026-12-27，本机 2880×1704@200%（逻辑 1440×852），12 个脚本均通过）；另 Rust 单元测试 **14 项**全过（`sensitive::tests` 输出 `cases=43 positives=23 negatives=20 recall=100.0% exact=100.0% fpr=0.0%`），`tools/contrast_audit.py --check` 37 组 0 失败。建议每个脚本之间先 `taskkill /IM qingtie.exe /F` 并等待 ≥1 秒再启动下一轮，避免上一进程刚退出时的焦点/剪贴板竞态造成偶发失败。`test_blindspots_v13.py` 需要在管理员/高完整性终端运行（需要创建真实受限令牌轻贴与真实提权目标；详见 4.12）。`test_v09_features.py` 注意导入顺序：先 `import test_panel_v05 as b` 再 `import test_settings_v06 as s`，否则 `SendInput` 的 `argtypes` 结构体类型会被覆盖。`test_columns_v08.py` 若出现多条 `got=''` 的连续失败，先确认易源 YiYuan 是否抢占前台（见 4.13），临时退出后单跑即 16/16。
 
 `test_panel_v06.py` 会在真实屏幕内：启动 25 条样本，拖面板右边缘缩窄到 480、拖下边缘缩到 3 行高，校验 `data/config.json` 写入 `panel_w/panel_h`，重启验证记忆；3 行高下滚轮 2 格后首行与选中项一致；480 宽下悬停第 2 行点「删除」命中正确；点「扩展」进入 920 宽视图并核对可见行数（本机 1440×852 逻辑工作区下为 11 行）、再点回标准；拖到最小约束 460×220、`QINGTIE_FORCE_WORK_AREA=800x600` 下最大约束 784×576；「恢复默认设置」清空面板记忆回到 560×556；`QINGTIE_FORCE_WORK_AREA=1600x1700` 下扩展达到 920×1336（20 行）并用 Home+PageDown+Enter 贴出第 21 条。`test_preview_v06.py` 用 `QINGTIE_EXE` 指向副本运行，清空 `data/` 后依次造短文本、80 行长文本、400×500 图片、2 个文件共 4 条，逐条打开预览量窗口逻辑尺寸，再分别验证「仅复制」写回不粘贴、「复制并粘贴」三处一致、Esc 不写回，并静态核对 `src/preview.rs` 文案。
 
@@ -417,6 +419,62 @@ D. 保留天数启动清理（2 项）
 
 人工核对截图：`v09_rules_empty.png`（空规则窗口，原生输入框白底与灰色卡片区清晰区分）、`v09_rules_two.png`（两条规则：财务+置顶、会议不置顶）、`v09_settings_custom_rules.png`（设置→内容处理第 3 行“自定义规则（已保存 2 条）+ 管理…”）、`v09_queue_persisted.png`（重启后队列过滤视图保留 2 条，序号 1/2）。规则窗口常量（逻辑像素，`rulesdlg.rs`）：窗口 540×520；列表区 top=80、5 行×40（行 0 中心 `(270,100)`，行 1 `(270,140)`）；关键词 EDIT `(120,318,506,346)`、标签 EDIT `(120,362,506,390)`（实际子控件内缩 2px）；自动置顶复选中心 `(112,420)`、启用 `(248,420)`；按钮中心：新建 `(56,478)`、删除 `(128,478)`、保存/新增 `(386,478)`、关闭 `(480,478)`、右上 X `(502,30)`；设置页「内容处理」管理按钮中心 `x = card_r - 14 - 44`、`y = row_cy(w,0,2)`（660 宽下 `(578,188)`）。测试中队列入队改用面板 `Ctrl+Q`：本机 `Ctrl+Alt+C` 被后台工具占用，`RegisterHotKey` 拿不到；贴出热键 `Ctrl+Alt+V` 正常。
 
+## 二之十二、v0.10.0 `test_v10_features.py` 覆盖的 46 项
+
+### A. 富文本：捕获、加密保存、胶囊切换与原格式 / 纯文本粘贴（16 项）
+
+1. `history.json` 全程仍为 DPAPI 密文（魔数 `QTHISTE1`）
+2. 同时写纯文本 + HTML Format + RTF 的剪贴板被捕获为一条历史
+3. 该条 `kind=text`，`rich_html` / `rich_rtf` 非空（base64 字符串）
+4. `rich_html` base64 解码还原为原始 HTML Format 字节
+5. `rich_rtf` base64 解码还原为原始 RTF 字节
+6. 富文本条目默认 `rich_plain=false`（默认原格式粘贴）
+7. 点击「原格式」胶囊切换为纯文本（`rich_plain=true`）且不触发粘贴
+8. 再点「纯文本」胶囊切回原格式（`rich_plain=false`）
+9. Enter 原格式粘贴：目标编辑区纯文本内容正确
+10. 原格式粘贴后剪贴板同时含文本 + 原始 HTML + 原始 RTF
+11. 轻贴写回自己的剪贴板不产生重复历史
+12. 切到「纯文本」后 Enter：目标文本正确，剪贴板仅有 `CF_UNICODETEXT`（无 HTML/RTF）
+13. 胶囊再次切回原格式
+14. `Shift+Enter` 强制纯文本（剪贴板无 HTML/RTF）且条目 `rich_plain` 仍为 false
+15. 同文本以纯文本重新复制去重并保留原有富文本
+16. 超过 512 KiB 的 HTML Format 被跳过，仅保留纯文本
+
+### B. 窗口形态与左右侧边栏（30 项）
+
+17. 浮窗默认存在（560 宽）
+18. 从浮窗打开设置窗口
+19. 设置页点击「左侧边栏」写入 `window_mode=1`
+20. 切到侧边栏后不会沿用中间浮窗位置（关闭设置后处于隐藏态）
+21. 鼠标停在左边缘热区约 120ms 后自动唤出左侧边栏
+22. 左侧边栏贴左边缘、顶部对齐、宽 360、占满工作区高度（本机逻辑 1440×852 → `0,0,360×852`）
+23. 边缘悬停唤出不抢目标窗口焦点（`GetForegroundWindow == 目标窗口`）
+24. 左侧边栏点击首张卡片可将最新样本贴入目标窗口
+25. 侧边栏粘贴后面板自动收起
+26. 再次悬停左边缘可重新唤出
+27. 未固定时鼠标移出面板约 320ms 自动收起
+28. 准备测试固定：左侧边栏已再次唤出
+29. 点「固定」后鼠标移开 320ms 仍保持展开
+30. 再次点击「已固定」取消固定后，鼠标移开恢复自动收起
+31. 准备拖拽宽度：左侧边栏已唤出
+32. 拖内侧竖边到 420：宽约 420 且写回 `config.sidebar_w`，仍贴左全高
+33. 拖拽结束后移开鼠标仍自动收起
+34. 收起后再次悬停左边缘仍可唤出（宽 420）
+35. 从侧边栏底部设置按钮可打开设置
+36. 设置页点击「右侧边栏」写入 `window_mode=2`
+37. 侧边栏宽度配置在切换形态后保持 420
+38. 鼠标停在右边缘热区后自动唤出右侧边栏
+39. 右侧边栏贴右边缘、顶部对齐、宽 420、占满工作区高度（`1020,0,420×852`，右缘 1440）
+40. 右侧边栏边缘唤出也不抢焦点
+41. 右侧边栏未固定时移开自动收起
+42. 重启后配置仍为 `window_mode=2、sidebar_w=420`
+43. 重启后右边缘悬停唤出仍为右侧 420 宽全高
+44. 重启后可从右侧边栏打开设置
+45. 设置页点击「浮窗」写回 `window_mode=0`
+46. 切回浮窗后 Alt+V 恢复 560 宽并水平居中（`440,153,560×556`）
+
+人工核对截图：`v10_rich_original_pill.png`（富文本卡片默认显示「原格式」胶囊）、`v10_rich_plain_pill.png`（点击后变「纯文本」胶囊且底栏提示）、`v10_settings_window_mode_left.png`（设置 → 通用第 5 行「窗口形态」选中「左侧边栏」，7 行完整可见）、`v10_sidebar_left.png`（左侧全高、底部右侧「设置 / 固定」）、`v10_sidebar_left_pinned.png`（固定后「已固定」主色态）、`v10_sidebar_left_resized_420.png`（拖宽到 420）、`v10_sidebar_right.png`（右侧全高 420 宽，「设置 / 固定」在左下角避让系统输入法浮条）、`v10_back_to_floating.png`（切回浮窗后居中 560 宽）。
+
 ## 三、造数据的方式
 
 脚本直接写系统剪贴板，轻贴通过 `WM_CLIPBOARDUPDATE` 自然捕获，不走任何内部接口：
@@ -443,7 +501,9 @@ x64 下 `INPUT` 必须 40 字节，union pad 用 32 字节。写成 24 字节时
 
 ### 4.4 布局常量同步
 
-脚本顶部常量区必须与 `src/ui.rs`、`src/settings.rs`、`src/preview.rs` 一致：`PANEL_W=560`、`LIST_TOP=96`、`ROW_H=60`、`CARD_H=56`、`FILTER_TOP=60`、`FILTER_H=28`、`FOOTER_H=40`、`EMPTY_H=126`、`ACTION_BTN=24`、`ACTION_GAP=2`、`ACTION_COUNT=4`；面板缩放（#6）还需同步 `PANEL_MIN_W=460`、`PANEL_MAX_W=1100`、`PANEL_MIN_H=220`、`DEFAULT_ROWS=7`、`MAX_ROWS=30`、`EXT_W=920`、`EXT_ROWS=20`，footer 按钮中心 `(w-114*sc, h-20*sc)`（扩展）、`(w-44*sc, h-20*sc)`（设置），拖拽边缘带 6 逻辑像素；v0.8.0 新增 `PANEL_MIN_W_COL2=760`、`COL_GAP=8`，双栏列宽 `(w-16*sc-8*sc)/2`、左列内边距 8 逻辑像素，分栏按钮在扩展按钮左侧（宽 64、间隙 6，中心 `(w-184*sc, h-20*sc)`，显示文字随当前栏数切换「单栏 / 双栏」），双栏行优先 `fi = scroll + j*2 + col`、行内操作区相对本列右边计算；预览窗口（#7）需同步 `WIN_W=740`、`WIN_H=560`、`MIN_H=240`、`CHROME_H=118`、`LINE_H=22`、`TEXT_PAD_H=16`、`UNITS_PER_LINE=92`、`BTN_W_PASTE=96`、`BTN_W_COPY=66`、`BTN_W_CLOSE=66`，底栏按钮统一 `bottom = h-14*sc`、高 `32*sc`、间距 `10*sc`，从右向左「关闭」→「仅复制」→「复制并粘贴」；设置窗口验收还要同步 `WIN_W=660`、`WIN_H=540`、`MIN_W=420`、`MIN_H=360`、`SIDEBAR_W=168`、`BREAKPOINT=600`、`HEADER_WIDE=78`、`HEADER_NARROW=144`、`FOOTER_H=62`、`ROW_H=44`、`RH52=52`、`GAP=10` 以及 `GROUP_H=[280,180,136,352,148]`（v0.8.0 通用组新增 3 行后 6×44+16=280；v0.9.0 内容处理组新增第 3 行自定义规则后 3×44+12+20+16=180）；v0.9.0 还需同步规则窗口常量（见上节）以及内容处理组管理按钮几何（右对齐 `card_r-14-88..card_r-14`、高 28，行中心 `row_cy(w,scroll,2)`）。通用组新控件坐标（逻辑）：快捷键框中心 `(552,100)`、快捷键方案行 `y=232` x `472/532/592`（每段宽 60）、面板位置行 `y=276` x `440/492/544/596`（每段宽 52）、列表分栏行 `y=320` x `526/590`（每段宽 64）；`CARD3_TOP=232`（危险操作卡片相对内容起点顶部），组 3 几何：卡片 1 `0..132`、卡片 2（存储位置）`142..194`、危险标题 `210..228`、危险卡片 `232..336`（清空行中心 `232+26`，恢复默认行中心 `232+52+26`），按钮中心 x：清空 `card_r-48`、恢复默认 `card_r-52`、打开文件夹 `card_r-62`（宽 96 高 30），热键行中心 `card_r-14-70`。导航/控件坐标由 `nav_center(w,i)`、`seg_x(w,i)`、`toggle_xy`、`hotkey_xy`、`row_cy(w,scroll,i)`、`clear_cy(w,scroll)`、`reset_cy(w,scroll)`、`reset_x(w)` 按宽高推导，不要写死某一尺寸的像素。改布局后不同步，点击会落在错误位置，失败信息会误导成"功能坏了"。
+脚本顶部常量区必须与 `src/ui.rs`、`src/settings.rs`、`src/preview.rs` 一致：`PANEL_W=560`、`LIST_TOP=96`、`ROW_H=60`、`CARD_H=56`、`FILTER_TOP=60`、`FILTER_H=28`、`FOOTER_H=40`、`EMPTY_H=126`、`ACTION_BTN=24`、`ACTION_GAP=2`、`ACTION_COUNT=4`；面板缩放（#6）还需同步 `PANEL_MIN_W=460`、`PANEL_MAX_W=1100`、`PANEL_MIN_H=220`、`DEFAULT_ROWS=7`、`MAX_ROWS=30`、`EXT_W=920`、`EXT_ROWS=20`，footer 按钮中心 `(w-114*sc, h-20*sc)`（扩展）、`(w-44*sc, h-20*sc)`（设置），拖拽边缘带 6 逻辑像素；v0.8.0 新增 `PANEL_MIN_W_COL2=760`、`COL_GAP=8`，双栏列宽 `(w-16*sc-8*sc)/2`、左列内边距 8 逻辑像素，分栏按钮在扩展按钮左侧（宽 64、间隙 6，中心 `(w-184*sc, h-20*sc)`，显示文字随当前栏数切换「单栏 / 双栏」），双栏行优先 `fi = scroll + j*2 + col`、行内操作区相对本列右边计算；预览窗口（#7）需同步 `WIN_W=740`、`WIN_H=560`、`MIN_H=240`、`CHROME_H=118`、`LINE_H=22`、`TEXT_PAD_H=16`、`UNITS_PER_LINE=92`、`BTN_W_PASTE=96`、`BTN_W_COPY=66`、`BTN_W_CLOSE=66`，底栏按钮统一 `bottom = h-14*sc`、高 `32*sc`、间距 `10*sc`，从右向左「关闭」→「仅复制」→「复制并粘贴」；设置窗口验收还要同步 `WIN_W=660`、`WIN_H=540`、`MIN_W=420`、`MIN_H=360`、`SIDEBAR_W=168`、`BREAKPOINT=600`、`HEADER_WIDE=78`、`HEADER_NARROW=144`、`FOOTER_H=62`、`ROW_H=44`、`RH52=52`、`GAP=10` 以及 `GROUP_H=[324,180,136,352,148]`（v0.8.0 通用组新增 3 行后为 6×44+16=280；v0.10.0 再新增「窗口形态」行后 7×44+16=324；v0.9.0 内容处理组新增第 3 行自定义规则后 3×44+12+20+16=180）；v0.9.0 还需同步规则窗口常量（见上节）以及内容处理组管理按钮几何（右对齐 `card_r-14-88..card_r-14`、高 28，行中心 `row_cy(w,scroll,2)`）。通用组新控件坐标（逻辑，`y = 78 + row*44 + 22`）：快捷键框中心 `(552,100)`、快捷键方案行 `y=232` x `472/532/592`（每段宽 60）、窗口形态行 `y=276` x `442/514/586`（每段宽 72）、浮窗位置行 `y=320` x `440/492/544/596`（每段宽 52）、列表分栏行 `y=364` x `526/590`（每段宽 64）；`CARD3_TOP=232`（危险操作卡片相对内容起点顶部），组 3 几何：卡片 1 `0..132`、卡片 2（存储位置）`142..194`、危险标题 `210..228`、危险卡片 `232..336`（清空行中心 `232+26`，恢复默认行中心 `232+52+26`），按钮中心 x：清空 `card_r-48`、恢复默认 `card_r-52`、打开文件夹 `card_r-62`（宽 96 高 30），热键行中心 `card_r-14-70`。导航/控件坐标由 `nav_center(w,i)`、`seg_x(w,i)`、`toggle_xy`、`hotkey_xy`、`row_cy(w,scroll,i)`、`clear_cy(w,scroll)`、`reset_cy(w,scroll)`、`reset_x(w)` 按宽高推导，不要写死某一尺寸的像素。改布局后不同步，点击会落在错误位置，失败信息会误导成"功能坏了"。
+
+v0.10.0 新增布局常量：`SIDEBAR_W=360`、`SIDEBAR_MIN_W=300`、`SIDEBAR_MAX_W=560`（`src/ui.rs` 与 `src/main.rs::panel_dimensions` 同步）；侧边栏贴边全高（本机逻辑 1440×852），左侧边栏 footer 设置按钮仍右下角、固定按钮在其左侧，右侧边栏「设置 / 固定」按钮改锚定左下角（不要沿用浮窗 `(w-44, h-20)` 假设，测试用 `ui::settings_btn_rect` 等价几何或读截图确认）；边缘热区 6、重新武装区 24、唤出停留 120ms、离开收起 320ms、轮询 50ms；富文本胶囊由 `ui::paint_window` 记录在 `App.rich_pill_rects`，测试按 `entry.has_rich()` 的过滤后下标点击对应矩形。
 
 v0.7.0 新增常量：面板滚动条轨道宽 `SCROLLBAR_RAIL_W=8` 逻辑像素（轨道 `x=w-8sc..w`、`y=LIST_TOP+4sc..LIST_TOP+rows*ROW_H-4sc`），滑块绘制常态 6 / 悬停与拖拽 8 逻辑像素，最外侧 3 逻辑像素（`px(3.0,sc).max(2)` 物理像素）优先命中窗口右边缘缩放；菜单项高 `ITEM_H=34`、上下内边距 `PAD_Y=6`、左右内边距 `PAD_X=6`、分隔线 `SEP_H=9`，普通行菜单 191、敏感行菜单 225、托盘菜单 243 逻辑像素（详见二之九）。预览滚动条一屏行数由 `EM_GETRECT` 高度 ÷ EDIT 实际行高（`EM_LINEINDEX(1)` 与 `EM_POSFROMCHAR` 的 y 差）推导，不能再用 `CHROME_H`/`LINE_H` 估算。
 
@@ -467,7 +527,7 @@ v0.7.0 新增常量：面板滚动条轨道宽 `SCROLLBAR_RAIL_W=8` 逻辑像素
 
 ### 4.8 系统输入法浮条遮挡
 
-本机桌面右下角存在系统输入法悬浮工具条（置顶窗口）。当面板位于鼠标位置靠近屏幕右下角、或呼出位置/宽度使其 footer 落在右下角时，浮条可能盖住「单栏 / 扩展 / 设置」按钮并拦截点击——这是外部窗口遮挡，不是轻贴按钮失效。自动化里需要从该面板打开设置时，先把指针移到屏幕中部（例如 `500,300` 逻辑像素）再呼出面板，或直接用 `Ctrl+,` 打开设置；测试选择位置时也避免让面板 footer 与右下角浮条重叠。
+本机桌面右下角存在系统输入法悬浮工具条（置顶窗口）。当面板位于鼠标位置靠近屏幕右下角、或呼出位置/宽度使其 footer 落在右下角时，浮条可能盖住「单栏 / 扩展 / 设置」按钮并拦截点击——这是外部窗口遮挡，不是轻贴按钮失效。自动化里需要从该面板打开设置时，先把指针移到屏幕中部（例如 `500,300` 逻辑像素）再呼出面板，或直接用 `Ctrl+,` 打开设置；测试选择位置时也避免让面板 footer 与右下角浮条重叠。v0.10.0 起右侧边栏的「设置 / 固定」按钮已改放左下角避开浮条，但右侧提示文字仍可能被浮条局部遮挡（截图 `v10_sidebar_right.png` 可见），不影响按钮点击。
 
 ### 4.9 自绘滚动条与面板缩放热区重叠
 
@@ -494,7 +554,7 @@ v0.7.0 新增常量：面板滚动条轨道宽 `SCROLLBAR_RAIL_W=8` 逻辑像素
 
 ### 4.13 外部全局热键/截图工具干扰与 DPAPI 测试要点
 
-- 本机后台工具会占用全局热键：Snow Shot 占用 `F1`（截图浮层会抢焦点并残留工具栏）、YiYuan（易源）占用 `Alt+Q` 与 `Ctrl+Alt+C`。`test_panel_v05.py` 的 F1 帮助验证改用 `PostMessageW(panel, WM_KEYDOWN, VK_F1, 0)` 发给面板，避免触发系统截图工具；`test_hotkey_v08.py` 要求 `Alt+Q` 空闲，若失败提示「该快捷键已被其他程序占用」先退出占用程序；`test_v09_features.py` 入队改用面板 `Ctrl+Q`。这些是宿主环境冲突，不是轻贴功能回归。
+- 本机后台工具会占用全局热键：Snow Shot 占用 `F1`（截图浮层会抢焦点并残留工具栏）、YiYuan（易源）占用 `Alt+Q` 与 `Ctrl+Alt+C`。`test_panel_v05.py` 的 F1 帮助验证改用 `PostMessageW(panel, WM_KEYDOWN, VK_F1, 0)` 发给面板，避免触发系统截图工具；`test_hotkey_v08.py` 要求 `Alt+Q` 空闲，若失败提示「该快捷键已被其他程序占用」先退出占用程序；`test_v09_features.py` 入队改用面板 `Ctrl+Q`。v0.10.0 验收时发现：易源重启后若处于前台，会在 `test_columns_v08.py` 中抢走目标窗口焦点，导致 5 项连续 `got=''`（双栏右列点击、↓/→、PageDown、滚轮点击直贴全部失败而宽度/单栏切换断言仍通过）；临时退出 YiYuan 后该脚本 16/16 通过，测完可重新打开（`Start-Process 'D:\Program Files\YiYuan\YiYuan.exe'`）。这些是宿主环境冲突，不是轻贴功能回归。`test_v10_features.py` 运行期间不要把鼠标停在屏幕左右边缘热区（脚本自己移动鼠标；若手动并行操作可能触发横条唤出/收起）。
 - `QingTieRules` 的原生输入框类名是 `Edit`（不是 `EDIT`）；用 `EnumChildWindows` 枚举时回调原型用 `WINFUNCTYPE(c_int, HWND, LPARAM)`，回调返回 1 继续枚举，且先设置好 `argtypes/restype`。
 - 自动化读 `history.json` 必须走 `qt_history.read_history_file()` / `read_history()`：文件头 `QTHISTE1` + DPAPI 密文（entropy `qingtie.history.v1`，`CRYPTPROTECT_UI_FORBIDDEN=0x1`）；直接 `json.loads` 会失败。写旧明文模拟迁移时直接写 JSON 数组即可，程序启动保存会自动换成密文。
 - `test_settings_v06.py` / `test_v09_features.py` 清理测试数据时同时删除 `history.json`、`config.json`、`queue.json` 与 `images/`，避免上一轮队列残留影响断言。
@@ -503,7 +563,7 @@ v0.7.0 新增常量：面板滚动条轨道宽 `SCROLLBAR_RAIL_W=8` 逻辑像素
 
 以下尚未自动化，改动相关代码时需人工验证：
 
-- 设置窗口在「真实 1366×768@125% 显示器」上的表现：本机为 2880×1800@200%，小屏场景用 `QINGTIE_FORCE_WORK_AREA` 模拟工作区收敛；真实小屏还叠加系统位置/任务栏差异，换到小屏机器时跑一次 `test_settings_v06.py` 复核
+- 设置窗口在「真实 1366×768@125% 显示器」上的表现：本机为 2880×1704@200%（逻辑 1440×852，任务栏占 96px），小屏场景用 `QINGTIE_FORCE_WORK_AREA` 模拟工作区收敛；真实小屏还叠加系统位置/任务栏差异，换到小屏机器时跑一次 `test_settings_v06.py` 复核
 - 微信/邮件客户端等具体第三方应用接收 `CF_HDROP` 的界面差异（真实资源管理器复制文件与贴出已由 `test_blindspots_v13.py` 覆盖）
 - 多显示器混合 DPI
 - 阅后即焚（30 秒倒计时）与容量上限淘汰的长时行为：保留天数启动清理已由 `test_blindspots_v13.py` 覆盖，阅后即焚与容量淘汰仍以缩短阈值/手工验证为主
@@ -516,6 +576,9 @@ v0.7.0 新增常量：面板滚动条轨道宽 `SCROLLBAR_RAIL_W=8` 逻辑像素
 - `Ctrl+Alt+C`（队列入队全局热键）在与其他程序冲突时的行为未自动化：本机该热键被 YiYuan 占用，`test_v09_features.py` 改用面板 `Ctrl+Q` 等价入队；`Ctrl+Alt+V` 贴出正常
 - 自定义规则窗口的中文输入法组词（IME composition）与 20 条上限满额后的滚轮翻页交互只做人工/截图核对，未写自动化断言
 - DPAPI 密钥随 Windows 用户迁移/重装后的密文不可解场景：当前按空历史处理（不崩溃），未单独自动化
+- 富文本在真实 Word / 浏览器 / 微信中的最终渲染效果：自动化只验证剪贴板同时含 `CF_UNICODETEXT`、`HTML Format`、`Rich Text Format` 且目标编辑区收到正确纯文本，以及胶囊切换/Shift+Enter/去重/超大跳过；不同应用对 CF_HTML 头与 RTF 的渲染差异需人工在目标应用粘贴确认
+- 侧边栏在真实多显示器、混合 DPI、任务栏自动隐藏/小屏上的贴边与全高表现：本机单屏 200% 用工作区坐标断言（逻辑 1440×852）；切屏时按鼠标所在显示器工作区重算尚未实机多屏覆盖
+- 右侧边栏底部提示文字被系统输入法浮条局部遮挡：按钮已移左下角可点，但提示文案被遮挡的视觉效果在实机截图中可见，未做像素级避让
 
 ## 六、新增断言的要求
 

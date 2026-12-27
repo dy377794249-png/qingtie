@@ -1,6 +1,6 @@
 # 轻贴 · 路线图
 
-任务状态以 GitHub Issues 与里程碑为准，本文件只定义规格与验收标准。批次划分沿用 2026-12-23 的 UI 诊断结论：第一批（交互可发现性与信息层级）已在 v0.5.0 完成；第二批（v0.6.0 窗口适配与设置重构）已完成；第三批 v0.7.0（风格统一与对比度审计）已完成；另按 2026-12-23 用户新增需求设立 v0.8.0（快捷键预设、双栏视图、呼出位置）并已完成；2026-12-27 完成 v0.9.0（粘贴队列持久化、history.json 落盘加密、自定义自动规则、敏感识别语料库，Issue #14–#17）。
+任务状态以 GitHub Issues 与里程碑为准，本文件只定义规格与验收标准。批次划分沿用 2026-12-23 的 UI 诊断结论：第一批（交互可发现性与信息层级）已在 v0.5.0 完成；第二批（v0.6.0 窗口适配与设置重构）已完成；第三批 v0.7.0（风格统一与对比度审计）已完成；另按 2026-12-23 用户新增需求设立 v0.8.0（快捷键预设、双栏视图、呼出位置）并已完成；2026-12-27 完成 v0.9.0（粘贴队列持久化、history.json 落盘加密、自定义自动规则、敏感识别语料库，Issue #14–#17）；同日完成 v0.10.0（借鉴 CopyBox 的窗口形态左/右侧边栏与富文本原格式粘贴）。
 
 优先级定义：P0 影响可用性、必须做；P1 影响体验一致性；P2 增强项，需产品决策后再排期。
 
@@ -214,11 +214,42 @@
 
 验收：`cargo test -- --nocapture` 中 `sensitive::tests` 2 项通过，输出 `cases=43 positives=23 negatives=20 recall=100.0% exact=100.0% fpr=0.0%`（满足 ≥95% / ≤5% / ≥90% 门槛）。
 
+## 里程碑 v0.10.0 · 借鉴 CopyBox：窗口形态与富文本 ✅ 已完成（2026-12-27）
+
+主题：参考开源项目 CopyBox（https://github.com/1Than499/CopyBox ，调研时最新 v5.2.1）的侧边栏形态与富文本能力，在保持轻贴「单文件、纯本地、离线」前提下落地。本轮只取这两项；CopyBox 的 OCR、常用短语、钉屏、局域网快传、主题材质未纳入。验收脚本 `tests/automation/test_v10_features.py`（46 项）；Rust 单元测试 14 项（v0.9 的 12 项 + 新增 `rich::tests` 2 项）；全量自动化回归 315 项通过（旧 11 个脚本 269 项 + 新增 46 项）；`python tools/contrast_audit.py --check` 37 组 0 失败。版本号升至 `0.10.0`。截图见 `docs/screenshots/v10_*.png`。
+
+### 18. 窗口形态：浮窗 / 左侧边栏 / 右侧边栏 ✅ 已完成
+
+目标：主面板除默认浮窗外，可选择贴屏幕左缘或右缘的全高侧边栏，鼠标贴边自动唤出、移开自动收起，可固定、可拖宽。
+
+产品口径与实现：
+- 配置：`Config` 新增 `window_mode`（0 浮窗默认 / 1 左侧边栏 / 2 右侧边栏，load 时越界归 0）与 `sidebar_w`（0 表示默认 360；load 时只接受 0 或 300..=560，否则归 0）。设置 → 通用新增「窗口形态」三分段（浮窗 / 左侧边栏 / 右侧边栏，每段宽 72），通用组由 6 行增至 7 行（`group_content_h(0)=7*ROW_H+16=324`，逻辑行序：快捷键 / 开机自启 / 暂停监听 / 快捷键方案 / 窗口形态 / 浮窗位置 / 列表分栏）；原「面板位置」改名「浮窗位置」。
+- 几何：侧边栏贴当前显示器工作区左缘或右缘、占满工作区全高（高=工作区高），宽取 `config.sidebar_w` 或默认 360 并钳制在 300–min(560, 工作区宽-24)；固定单栏竖排（`grid_cols()` 返回 1，忽略 `panel_cols=2`）。`QINGTIE_FORCE_WORK_AREA` 可覆盖工作区用于验收（本机 1440×852 逻辑工作区下侧边栏为 360×852）。
+- 唤出与收起：侧边栏模式启用 50ms 轮询定时器（`TIMER_EDGE`）。隐藏时鼠标进入所选屏幕边缘 6 逻辑像素热区并停留约 120ms → 呼出面板（`SW_SHOWNOACTIVATE`，不调用 `SetForegroundWindow`/`SetFocus`，不抢当前窗口输入焦点，可直接点击条目走原有直贴链路）；显示后鼠标进入过面板再离开超过约 320ms 自动收起；刚隐藏后需离开 24 逻辑像素热区才可再次自动唤出；菜单、设置、预览、规则窗口打开时不自动唤出或收起；固定状态仅禁止自动收起，失去激活不隐藏。
+- 固定与拖宽：侧边栏 footer 只保留提示文字、「固定 / 已固定」按钮与「设置」按钮（隐藏「单栏/双栏」「扩展/标准」按钮与 Esc 键帽），提示文案为「Esc 关闭 · 鼠标移开自动收起」或“侧边栏已固定 · 点「已固定」取消”；固定状态为运行期字段 `sidebar_pinned`（不写 `Config`）；`WM_GETMINMAXINFO` 锁定工作区全高、宽度限制 300–560；`panel_resize_hit` 只允许拖内侧竖边（左栏右边 / 右栏左边）；`WM_EXITSIZEMOVE` 写回 `config.sidebar_w`，重启保持。右侧边栏的「设置 / 固定」按钮集中在左下角（`settings_btn_rect` / `pin_btn_rect` 按 `right_sidebar` 分支），避免屏幕右下角系统输入法浮条遮挡按钮；提示文字右对齐，可能仍被浮条局部覆盖。
+- 恢复默认：`window_mode=0`、`sidebar_w=0`，并同步重置运行态与边缘定时器；切回浮窗后恢复原有居中/鼠标/左/右呼出位置与单栏/双栏行为。
+
+验收：`test_v10_features.py` 中窗口形态相关断言全部通过——设置页三段点击切换写入 `window_mode`；左/右侧边栏几何（贴边、全高、单栏、默认 360）；鼠标贴边唤出且不抢前台焦点；点击首张卡片直贴回原目标窗口；鼠标移开自动收起；固定后移开不收起、取消固定恢复自动收起；拖内侧竖边从 360 调到 420 并写回 `config.sidebar_w`；重启后保持所选侧与宽度；切回浮窗后按 Alt+V 恢复居中 560 宽。截图 `docs/screenshots/v10_settings_window_mode_left.png`、`v10_sidebar_left.png`、`v10_sidebar_left_pinned.png`、`v10_sidebar_left_resized_420.png`、`v10_sidebar_right.png`、`v10_back_to_floating.png`。
+
+### 19. 富文本格式：HTML Format / RTF 捕获、加密保存、原格式/纯文本粘贴 ✅ 已完成
+
+目标：复制网页、文档、聊天消息里的富文本时保留格式，需要时一键切回纯文本。
+
+产品口径与实现：
+- 编解码：新增 `src/rich.rs`（不新增 Cargo 依赖），纯 Rust 实现 base64 编解码；`MAX_RICH_BYTES = 512 KiB`（HTML Format 与 RTF 各自上限，超限跳过该格式）；`rich::tests` 2 项单测（多长度往返 / 非法 base64 拒绝）。
+- 捕获：`clipboard.rs` 的 `Clip::Text` 改为结构体变体 `{text, html, rtf}`；文本读取时在同一次剪贴板事务里依次读取 `CF_UNICODETEXT`、`HTML Format`、`Rich Text Format`，去掉尾部 NUL，超过 512 KiB 的跳过；文本始终保留作为回退。
+- 存储：`Entry` 新增带 serde 默认值的 `rich_html`（base64）、`rich_rtf`（base64）、`rich_plain`（该条默认纯文本粘贴，默认 false）；`Store::add_text_with_rich`（旧 `add_text` 转调）；去重命中时若新内容不带富文本则保留旧条目富文本；`entry_size` 把 base64 计入容量上限；`Store::toggle_rich_plain(id)` 切换并落盘；预览编辑调用 `update_text` 后清空该条富文本；富文本随整份 `history.json` 一起走 DPAPI 加密，旧历史/旧配置可直接读取。
+- 粘贴：`App::clipboard_put(&mut self, entry, force_plain: bool)`——仅当 `!force_plain && !entry.rich_plain && entry.has_rich()` 时走原格式：一次写入 `CF_UNICODETEXT` + `HTML Format` + `Rich Text Format`（均 NUL 结尾），目标程序支持哪种就用哪种；否则只写 `CF_UNICODETEXT`。`Shift+Enter` 始终强制纯文本；队列、仅复制、预览复制同样遵循条目自身状态。
+- 切换与界面：富文本卡片的状态胶囊追加「原格式 / 纯文本」胶囊（排在置顶/敏感/队列之后），点击切换该条默认粘贴方式并刷新胶囊与底栏提示，同时把焦点还给搜索框（保证随后按 Enter 可用）；`ui::hit_rich_pill` 负责命中。
+
+验收：`test_v10_features.py` 中富文本相关断言全部通过——捕获 HTML/RTF 并写入加密 `history.json`、base64 还原内容一致、胶囊点击在原格式/纯文本间切换并持久化、原格式粘贴后剪贴板同时含纯文本/HTML Format/RTF、切纯文本后仅写纯文本、`Shift+Enter` 强制纯文本、去重保留富文本、超过 512 KiB 的 HTML 被跳过；`cargo test` 14 项通过（含 `rich::tests` 2 项）。截图 `docs/screenshots/v10_rich_original_pill.png`、`v10_rich_plain_pill.png`。
+
 ## 其它待产品决策（P2，未排期）
 
 | 项 | 说明 | 决策点 |
 | --- | --- | --- |
 | 多显示器与 DPI 混合 | 当前按主屏 DPI 缩放 | 跨屏拖动时的重缩放策略 |
+| CopyBox 其它能力 | OCR、常用短语、钉屏、局域网快传、主题材质等本轮未纳入 | 是否值得在轻量定位内引入 |
 
 ## 已完成（归档）
 

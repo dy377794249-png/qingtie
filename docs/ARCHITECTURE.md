@@ -1,6 +1,6 @@
 # 架构与实现说明
 
-对应版本 v0.9.0 基线，已含 v0.6.0 第二批（#2–#7）、v0.7.0 第三批（#8/#9/#11）、v0.8.0（#18–#20）与 v0.9.0（#14–#17）改动。行号会随改动漂移，定位代码请按函数名检索。
+对应版本 v0.10.0 基线，已含 v0.6.0 第二批（#2–#7）、v0.7.0 第三批（#8/#9/#11）、v0.8.0（#18–#20）、v0.9.0（#14–#17）与 v0.10.0（窗口形态左/右侧边栏、富文本原格式）改动。行号会随改动漂移，定位代码请按函数名检索。
 
 ## 一、技术选型与决策记录
 
@@ -42,13 +42,13 @@ AddClipboardFormatListener(panel)
   → GetClipboardSequenceNumber 与 last_clipboard_seq 比对去重
   → suppress_change 为真则跳过（自己写回剪贴板时置位）
   → paused 为真则跳过
-  → clipboard::read_clipboard 按优先级取格式
+  → clipboard::read_clipboard 按优先级取格式（文本分支在同一次剪贴板事务内读 CF_UNICODETEXT + HTML Format + Rich Text Format）
   → rules::classify 打标签 / sensitive::detect 标敏感
-  → Store::add_text / add_image / add_files 去重入库
-  → secure::encode_history(JSON) 写 history.json（DPAPI 密文）+ images\<图片>
+  → Store::add_text_with_rich / add_image / add_files 去重入库（去重命中且新内容无富文本时保留旧富文本）
+  → secure::encode_history(JSON) 写 history.json（DPAPI 密文，富文本以 base64 随 Entry 一起加密）+ images\<图片>
 ```
 
-格式优先级：文件（CF_HDROP）→ 图片（PNG / JFIF / DIBV5 / DIB）→ 文本（CF_UNICODETEXT）。来源应用名由 `clipboard::foreground_app_name` 取前台进程可执行名并做友好化映射（如 chrome → 浏览器）。
+格式优先级：文件（CF_HDROP）→ 图片（PNG / JFIF / DIBV5 / DIB）→ 文本（CF_UNICODETEXT + HTML Format + RTF）。来源应用名由 `clipboard::foreground_app_name` 取前台进程可执行名并做友好化映射（如 chrome → 浏览器）。富文本规则见 3.8。
 
 ### 3.2 呼出与直贴
 
@@ -78,7 +78,9 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 
 快捷键预设（v0.8.0 #18）：`HOTKEY_PRESETS` 定义三组 `(mods, vk, label)`——`Alt+V`（默认）、`Alt+Q`、`Win+V`；`App::hotkey_preset_index()` 把当前 `config.hotkey_mods/hotkey_vk` 映射到预设下标（自定义组合返回 `None`，设置页三段均不选中）。三预设与自定义录制走同一套 `suspend_hotkey()` / `apply_hotkey()` / `resume_hotkey()` 路径：先 `UnregisterHotKey` 旧热键，再 `RegisterHotKey(HOTKEY_ID=1, mods, vk)`，失败则保留旧值并提示。`Win+V` 在 Windows 10/11 上可直接由 `RegisterHotKey(MOD_WIN, 'V')` 注册成功，注册后按键直接进入轻贴 `WM_HOTKEY`，不弹系统剪贴板历史；退出或切回其他方案时注销即可恢复系统行为。不要改用 `WH_KEYBOARD_LL` 低级钩子：吞 Win 抬起会让系统 Win 键状态卡住（后续 Alt 组合键失效），实测已弃用并清理。
 
-`Ctrl+Enter` 与行内「仅复制」走 `copy_only_*`，只写剪贴板不还原焦点、不发 Ctrl+V。`Shift+Enter` 走纯文本路径。
+`Ctrl+Enter` 与行内「仅复制」走 `copy_only_*`，只写剪贴板不还原焦点、不发 Ctrl+V。`Shift+Enter` 走纯文本路径（`clipboard_put(entry, true)`）。
+
+窗口形态（v0.10.0）：`config.window_mode` 为 1/2 时 `show_panel`（快捷键）仍以 `SW_SHOW` + `SetForegroundWindow` 显示，`reposition` 按侧边栏工作区贴左/右全高；边缘悬停唤出走 `show_panel_ex(false)`，使用 `SW_SHOWNOACTIVATE`，不调用 `SetForegroundWindow`/`SetFocus`，因此原应用仍是前台、焦点不变，但 `target_hwnd`/`target_focus` 已在显示前记录为原应用（`is_usable_target`）；用户点击面板或在面板内操作后再走原有 `paste_at → restore_target` 直贴链路。`clipboard_put(&entry, force_plain)` 中 `force_plain` 仅来自 `Shift+Enter`；原格式还要求 `!entry.rich_plain && entry.has_rich()`，详见 3.8。侧边栏细节见 3.9。
 
 ### 3.3 计时与清理
 
@@ -109,6 +111,23 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 
 `QingTieRules` 独立自绘 `WS_POPUP`（`WS_EX_TOOLWINDOW`、DWM 圆角 540×520 逻辑像素，顶部可拖动，右上角 X 关闭），打开时由 `settings::handle_click` 调 `rulesdlg::open(app)`，`close_settings` 调 `rulesdlg::hide(self)`。上半部列表 5 行（行高 40，列表区 top=80，滚轮按 5 行翻页，点击行回填表单）；下半部关键词/标签为两个原生 EDIT 子控件（支持中文输入法；`EM_SETCUEBANNER` 占位、`EM_SETLIMITTEXT` 限制 64/16 字符；子类化 `rule_edit_proc` 处理 Enter 保存、Esc 关闭）；`WM_CTLCOLOREDIT` 返回 `app.bg_brush`（与卡片 `field` 底区分），卡片内先画圆角描边再覆盖 EDIT；「自动置顶」「启用」自绘复选；底部新建 / 删除 / 保存修改（未选中时显示新增规则）/ 关闭。校验规则：`keyword` 与 `tag` 去首尾空白后均非空，上限 `MAX_CUSTOM_RULES=20`，超限提示不入库；点击行可加载并修改/停用/启用/删除，保存即写 `config.json` 并刷新列表/设置页与当前面板。`rules.rs::classify` 只对 text 条目按配置顺序应用已启用规则（大小写不敏感子串、标签去重、任一 auto_pin 即置顶），内置规则先应用。
 
+### 3.8 富文本：捕获、保存与原格式/纯文本粘贴（v0.10.0，`rich.rs` + `clipboard.rs` + `model.rs` + `main.rs`）
+
+- 格式与上限：`clipboard::html_format()` / `rtf_format()` 用 `RegisterClipboardFormatW` 注册 `"HTML Format"` 与 `"Rich Text Format"`；读取时在同一 `OpenClipboard` 事务内、读完 `CF_UNICODETEXT` 后调 `read_rich_locked(fmt, MAX_RICH_BYTES)`，去掉尾部 NUL；单格式原始字节超过 `rich::MAX_RICH_BYTES = 512 * 1024` 直接跳过（只保留纯文本）。`Clip::Text { text, html: Option<Vec<u8>>, rtf: Option<Vec<u8>> }`。
+- 编解码：`rich::encode(Vec<u8>) -> String` / `rich::decode(&str) -> Option<Vec<u8>>` 为自实现的 base64（不新增 Cargo 依赖）；`Entry.rich_html` / `Entry.rich_rtf` 存 base64 字符串，`Entry.rich_plain`（`#[serde(default)]`，默认 false）记录该条是否默认按纯文本粘贴。三者都在 DPAPI 加密的 `history.json` 内，不落到其他文件；旧历史缺字段按空/false 读取。`entry_size` 把 base64 长度计入容量上限，避免富文本绕过 MB 上限。
+- 入库与去重：`Store::add_text_with_rich(text, app, html, rtf)` 为新入口（`add_text` 转调）；去重命中时，如果新复制的内容不带富文本（html/rtf 都为空）则保留旧条目的富文本字段，如果新内容带富文本则按新内容更新；预览编辑 `Store::update_text` 后清空 `rich_html/rich_rtf/rich_plain`（文字已改，旧格式不再对应）。
+- 写入剪贴板：`clipboard::set_text_with_rich_clipboard(hwnd, text, html, rtf)` 在一次清空并写入事务里依次写入 `CF_UNICODETEXT`（始终存在作回退）、`HTML Format`、`Rich Text Format`（均补 NUL 结尾）。`App::clipboard_put(entry, force_plain)` 仅当 `!force_plain && !entry.rich_plain && entry.has_rich()` 时走原格式；否则只写 `CF_UNICODETEXT`。`Shift+Enter` 传 `force_plain=true`；只复制/预览复制/队列贴出都传 `false`，遵循条目自身 `rich_plain`。
+- 切换：`Store::toggle_rich_plain(id) -> Option<bool>` 翻转并保存，`main.rs` 的 `toggle_rich_plain_at(fi)` 同时设底栏提示并刷新；`ui::paint_window` 对 `entry.has_rich()` 的卡片在置顶/敏感/队列胶囊之后追加「原格式 / 纯文本」胶囊，并把 `(过滤后下标, RECT)` 记录到 `App.rich_pill_rects: RefCell<Vec<(usize, RECT)>>`（每帧清空重填）；`WM_LBUTTONDOWN` 命中 `ui::hit_rich_pill` 切换后 `SetFocus(Some(app.edit))`，保证随后按 Enter 仍作用于面板搜索框/选中项。
+
+### 3.9 窗口形态与侧边栏（v0.10.0，`main.rs` + `ui.rs` + `settings.rs` + `model.rs`）
+
+- 配置字段：`config.window_mode`（0 浮窗默认 / 1 左侧边栏 / 2 右侧边栏；load 越界归 0）、`config.sidebar_w`（0=默认 360；load 只接受 0 或 300..=560，其余归 0）。设置 → 通用第 5 行「窗口形态」三段调用 `App::set_window_mode(mode)`：写配置、清 `sidebar_pinned`/边缘状态、`sync_edge_timer()`、`refresh_list()`、重绘。
+- 运行期字段：`sidebar_pinned`（固定，不写配置）、`sidebar_mouse_entered`、`sidebar_armed`、`sidebar_edge_since`、`sidebar_outside_since`、`sidebar_work: (i32, i32, i32, i32)`。
+- 几何：`App::sidebar_work_rect()` 取 `sidebar_work`（每次呼出经 `sidebar_work_rect_at_cursor()` 按鼠标所在显示器工作区的 `rcWork` 更新，支持 `QINGTIE_FORCE_WORK_AREA`）；`panel_dimensions` 在侧边栏模式返回宽 `clamp(config.sidebar_w 或 360, 300, min(560, 工作区宽-24))`、高 = 工作区全高；`grid_cols()` 返回 1（App 与 ui 同步，因此 `panel_cols=2` 在侧边栏无效）；`reposition` 左栏 `x=l, y=t`、右栏 `x=r-w, y=t`。`WM_GETMINMAXINFO` 在侧边栏把最小/最大高都设为工作区高、宽限制 300–560；`WM_EXITSIZEMOVE` 只写回 `config.sidebar_w`；`panel_resize_hit` 侧边栏只在内侧竖边 6px 返回缩放命中（左栏右边 11、右栏左边 10）。
+- 自动唤出/收起：`sync_edge_timer` 在 `window_mode != 0` 时 `SetTimer(TIMER_EDGE, 50ms)`，浮窗时 `KillTimer`。`tick_sidebar_edge`：当面板隐藏时，光标进入所选屏幕边缘 `SIDEBAR_EDGE_ZONE=6` 逻辑像素热区并连续停留 `SIDEBAR_EDGE_DELAY_MS=120ms` → `show_panel_ex(false)`（清 `sidebar_armed`）；`sidebar_armed` 仅在光标离开 `SIDEBAR_ARM_ZONE=24` 逻辑像素热区后重新置 true（`hide_panel` 置 false，防止刚收起立刻再弹）。面板可见且未固定时：光标进入过窗口（`sidebar_mouse_entered`）后离开超过 `SIDEBAR_RETRACT_MS=320ms` → `hide_panel()`；拖滚动条/拖宽期间不收起。`sidebar_overlay_open()`（菜单、设置、预览、规则窗口任一可见）时暂停唤出与收起。固定时只关闭自动收起；`WM_ACTIVATE` 失活不隐藏固定侧边栏。
+- footer：`ui::settings_btn_rect(w, h, scale, right_sidebar)` 在右侧边栏把「设置」按钮改锚定到左下角 `PAD`，左侧边栏/浮窗保持右下角；`ui::pin_btn_rect` 在设置按钮右侧（左栏时在设置按钮左侧）。侧边栏 footer 只画提示文字 +「固定 / 已固定」按钮 +「设置」按钮，不画单栏/双栏、扩展/标准与 Esc 键帽；提示文案「Esc 关闭 · 鼠标移开自动收起」/“侧边栏已固定 · 点「已固定」取消”，右侧边栏提示右对齐（`DT_RIGHT`），可能被系统输入法浮条局部遮挡。`hit_settings`/`hit_pin` 与绘制共用同一矩形函数；固定按钮 hover 动作码 `(usize::MAX, 3)`，`toggle_sidebar_pin()` 切换并提示。
+- 退出/恢复默认：`restore_defaults_with_confirm` 重置 `Config::default()` 后调用 `sync_edge_timer()` 并清运行态，回到浮窗 + 居中。`hide_panel` 也清空上述运行态并 `sidebar_armed=false`。
+
 ## 四、数据结构
 
 ### Config（`config.json`）
@@ -130,13 +149,15 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 | `panel_h` | u32 | 0 | 面板记忆高度（逻辑像素），0 = 按条目数自动（7 行上限）或扩展 20 行；load 校验 0 或 180..=4000，否则归 0；「恢复默认设置」清回 0 |
 | `panel_ext` | bool | false | 是否处于扩展视图；「恢复默认设置」清回 false |
 | `panel_cols` | u32 | 1 | 列表分栏：1 单栏 / 2 双栏竖排；load 校验仅 1/2，其余归 1；「恢复默认设置」清回 1 |
-| `panel_pos` | u32 | 0 | 面板呼出位置：0 屏幕居中 / 1 鼠标指针位置 / 2 左侧 / 3 右侧；load 校验 >3 归 0；「恢复默认设置」清回 0 |
+| `panel_pos` | u32 | 0 | 浮窗呼出位置：0 屏幕居中 / 1 鼠标指针位置 / 2 左侧 / 3 右侧；load 校验 >3 归 0；「恢复默认设置」清回 0 |
+| `window_mode` | u32 | 0 | 窗口形态：0 浮窗 / 1 左侧边栏 / 2 右侧边栏；load 校验 >2 归 0；「恢复默认设置」清回 0 |
+| `sidebar_w` | u32 | 0 | 侧边栏宽度（逻辑像素）：0 = 默认 360；load 仅接受 0 或 300..=560，其余归 0；在侧边栏拖内侧竖边时写回；「恢复默认设置」清回 0 |
 
 全部字段带 `#[serde(default)]`，旧版本配置文件可直接升级读取。新增字段必须照此处理，否则老用户配置会解析失败。
 
 ### Entry（`history.json` 数组元素）
 
-`id`、`kind`（text/image/file）、`text`、`image`（图片文件名）、`width`/`height`/`bytes`、`created_at`、`pinned`/`pinned_at`、`app`（来源）、`hash`（去重）、`paths`（文件列表）、`tags`、`sensitive`（命中的敏感类型）、`burn_at`、`truncated`。
+`id`、`kind`（text/image/file）、`text`、`image`（图片文件名）、`width`/`height`/`bytes`、`created_at`、`pinned`/`pinned_at`、`app`（来源）、`hash`（去重）、`paths`（文件列表）、`tags`、`sensitive`（命中的敏感类型）、`burn_at`、`truncated`；v0.10.0 起文本条目还可带 `rich_html`（HTML Format 原始字节的 base64）、`rich_rtf`（RTF 原始字节的 base64）、`rich_plain`（bool，默认 false；true 表示该条即使有富文本也默认纯文本粘贴）。三者均 `#[serde(default)]`，随整份 `history.json` DPAPI 加密；编辑文本后清空。
 
 文本超过 `MAX_TEXT_BYTES = 200_000` 字节会截断并置 `truncated`。
 
@@ -175,6 +196,7 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 | `ACTION_AREA_W` / `ACTION_BTN` / `ACTION_GAP` | 102 / 24 / 2 | 行内操作区 |
 | `ACTION_COUNT` | 4 | 置顶 / 预览 / 仅复制 / 删除 |
 | `FILTERS` | 6 项 | 全部/文本/图片/文件/置顶/队列 |
+| `SIDEBAR_W` / `SIDEBAR_MIN_W` / `SIDEBAR_MAX_W` | 360 / 300 / 560 | v0.10.0 侧边栏默认宽 / 最小宽 / 最大宽（逻辑像素；工作区更窄时上限收敛到 工作区宽-24） |
 
 命中函数与绘制必须成对修改：`row_index_at`、`row_action_at`、`cell_at`、`action_rect_cell`、`hit_filter`、`hit_clear`、`hit_settings`、`hit_ext`、`hit_cols`、`content_right`。只改绘制不改命中，会出现"看着按钮在 A 处、点 B 处才生效"。
 
@@ -191,8 +213,9 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
   - footer 按钮：`ui::cols_btn_rect` / `hit_cols` 位于「扩展」左侧（宽 64、高 26、间隙 6，hover 动作码 `(usize::MAX, 2)`），文字随状态显示「单栏」（当前双栏，点回单栏）或「双栏」（当前单栏，切双栏）；`App::toggle_cols_view` / `set_panel_cols` 翻转或设置 `panel_cols`、清空 `panel_w/panel_h`、保存、`refresh_list` 并重新定位；「Esc 关闭」提示右边界让位给分栏按钮。设置 → 通用 → 列表分栏两段（单栏 / 双栏，每段宽 64）调用同一 `set_panel_cols`。
   - 键盘与滚动：`move_selection_vertical(±1)` 按 `±cols` 在同列上下移动；`move_selection_horizontal(±1)` 在双栏且搜索框为空时按 `±1` 换到同视觉行另一列（`←`/`→` 在 `edit_proc` 拦截，单栏保持原光标行为）；`PageUp/PageDown` 按 `capacity()`（`rows*cols`）翻页，`scroll_by(delta)` 中 `delta` 为条目数、步长乘 `cols`，`ensure_visible` 按 `capacity()` 判断翻页。
   - 约束：双栏切回单栏后若记忆宽小于 560 由 `panel_dimensions` 钳回 `PANEL_MIN_W`；进入双栏且无记忆宽时默认 920；手动尺寸记忆清空（`panel_w=0`），重新按双栏默认宽计算。
-- 呼出位置（v0.8.0 #20）：`App::reposition()` 在每次 `show_panel`（以及设置页修改 `panel_pos` 且面板可见）时执行，按 `config.panel_pos` 四分支：`0` 居中（`monitor_work_rect` 工作区水平居中；`y = top + 18% 工作区高`，上限 `bottom - h - 16`）；`1` 鼠标（`GetCursorPos` → `MonitorFromPoint` → `App::work_rect_of_monitor`，`x=(pt.x+12).min(r-w).max(l)`、`y=(pt.y+12).min(b-h).max(t)`）；`2/3` 左右侧（`monitor_work_rect` 目标窗口所在显示器，`pad=16`，左侧 `x=l+16`、右侧 `x=r-16-w`，`y=t+(工作区高-h)/2` 下限 0）。`monitor_work_rect` 优先取可用目标窗口 `MonitorFromWindow`，否则取指针 `MonitorFromPoint`；`work_rect_of_monitor` 统一读 `MONITORINFO.rcWork`。
+- 呼出位置（v0.8.0 #20）：`App::reposition()` 在每次 `show_panel`（以及设置页修改 `panel_pos` 且面板可见）时执行，按 `config.panel_pos` 四分支：`0` 居中（`monitor_work_rect` 工作区水平居中；`y = top + 18% 工作区高`，上限 `bottom - h - 16`）；`1` 鼠标（`GetCursorPos` → `MonitorFromPoint` → `App::work_rect_of_monitor`，`x=(pt.x+12).min(r-w).max(l)`、`y=(pt.y+12).min(b-h).max(t)`）；`2/3` 左右侧（`monitor_work_rect` 目标窗口所在显示器，`pad=16`，左侧 `x=l+16`、右侧 `x=r-16-w`，`y=t+(工作区高-h)/2` 下限 0）。`monitor_work_rect` 优先取可用目标窗口 `MonitorFromWindow`，否则取指针 `MonitorFromPoint`；`work_rect_of_monitor` 统一读 `MONITORINFO.rcWork`。以上四分支只在浮窗模式（`window_mode=0`）生效；侧边栏模式见 3.9（贴边全高、忽略 `panel_pos`）。
 - 工作区：`monitor_work_rect()` 取目标/指针所在显示器工作区，`QINGTIE_FORCE_WORK_AREA=宽x高` 可覆盖（`forced_work_area`，设置窗口 `open_settings` 复用）。
+- 侧边栏视图（v0.10.0）：`window_mode=1/2` 时 `grid_cols()` 固定返回 1；`App::panel_dimensions` 宽 = `config.sidebar_w` 或 `SIDEBAR_W=360` 并钳制 `300..=min(560, 工作区宽-24)`，高 = 工作区全高；`App::reposition` 左侧 `x=l`、右侧 `x=r-w`、`y=t`；`WM_GETMINMAXINFO` 锁定全高；`panel_resize_hit` 只允许拖内侧竖边；`ui::settings_btn_rect` / `pin_btn_rect` 负责侧边栏 footer（右侧边栏按钮组在左下角，避开系统输入法浮条），`hit_settings` / `hit_pin` 共用；`ui::hit_ext` / `hit_cols` 在侧边栏恒为 false。边缘悬停定时器与状态机见 3.9。
 
 ### 设置窗口几何（`settings.rs` 常量，逻辑像素）
 
@@ -209,7 +232,7 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 | `WHEEL_STEP` | 56 | 滚轮一格滚动距离 |
 | `RESIZE_BORDER` | 6 | 边缘缩放命中带 |
 | `GROUP_COUNT` / `GROUP_NAMES` | 5 组 | 通用、内容处理、隐私、存储与清理、关于 |
-| `group_content_h(g)` | 280/180/136/352/148 | 各组内容总高（含脚注与底部留白 16），超出视口即可滚动；组 0 自 v0.8.0 新增 3 行（快捷键方案 / 面板位置 / 列表分栏）为 6×44+16=280；组 1 自 v0.9.0 新增自定义规则行为 3×44+12+20+16=180；组 3 为 352 = 3×44 + 10 + 52 + 16 + 18 + 4 + 2×52 + 16 |
+| `group_content_h(g)` | 324/180/136/352/148 | 各组内容总高（含脚注与底部留白 16），超出视口即可滚动；组 0 自 v0.8.0 新增 3 行（快捷键方案 / 面板位置 / 列表分栏）、v0.10.0 再新增 1 行（窗口形态）为 7×44+16=324；组 1 自 v0.9.0 新增自定义规则行为 3×44+12+20+16=180；组 3 为 352 = 3×44 + 10 + 52 + 16 + 18 + 4 + 2×52 + 16 |
 
 ### 预览 / 编辑窗口几何（`preview.rs` 常量，逻辑像素）
 
@@ -227,11 +250,11 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 - 文案与按钮（#7）：按钮固定为「仅复制」「复制并粘贴」「关闭」；底部提示按条目类型分别说明（文本「可直接修改文字，点「仅复制」或「复制并粘贴」后生效 · Esc 关闭」、文件「文件列表仅浏览，点「仅复制」或「复制并粘贴」使用原条目 · Esc 关闭」、图片等「点「复制并粘贴」立即贴回原窗口 · Esc 关闭」）。与 `test_preview_v06.py` 的静态核对一致。
 - 关闭语义保持：`Esc` / 「关闭」直接 `close(app, 0)` 不写回；「仅复制」`close(app, 1)` 写回历史并写剪贴板、不粘贴；「复制并粘贴」`close(app, 2)` 写回并 `restore_target(paste=true)`。编辑内容仅在 action != 0 时 `store.update_text` 写回。
 
-分组与收纳：0 通用（呼出快捷键、开机自启动、暂停监听、快捷键方案三预设、面板位置四选项、列表分栏两选项）· 1 内容处理（自动规则、链接净化、自定义规则（已保存 N 条）+「管理…」按钮 + 内置/自定义规则脚注）· 2 隐私（敏感信息遮罩、敏感自动清除 + 已加密脚注）· 3 存储与清理（常规卡片：历史上限 / 历史保留 / 容量上限 + 存储位置；危险操作区：清空全部历史 / 恢复默认设置）· 4 关于（版本、离线运行、开源许可）。`paint_body` 按 `settings_group` 只画当前组；未激活组的控件矩形保持 `RECT::default()`，命中用 `hits()`（空矩形直接 false），不能直接用 `contains`（默认 RECT 左上角 0..12 会误命中）。
+分组与收纳：0 通用（呼出快捷键、开机自启动、暂停监听、快捷键方案三预设、窗口形态三选项（浮窗 / 左侧边栏 / 右侧边栏）、浮窗位置四选项、列表分栏两选项）· 1 内容处理（自动规则、链接净化、自定义规则（已保存 N 条）+「管理…」按钮 + 内置/自定义规则脚注）· 2 隐私（敏感信息遮罩、敏感自动清除 + 已加密脚注）· 3 存储与清理（常规卡片：历史上限 / 历史保留 / 容量上限 + 存储位置；危险操作区：清空全部历史 / 恢复默认设置）· 4 关于（版本、离线运行、开源许可）。`paint_body` 按 `settings_group` 只画当前组；未激活组的控件矩形保持 `RECT::default()`，命中用 `hits()`（空矩形直接 false），不能直接用 `contains`（默认 RECT 左上角 0..12 会误命中）。
 
 内容处理组（v0.9.0）：`Layout` 新增 `row_custom`/`btn_custom`，第 3 行绘制“自定义规则”+“按关键词追加标签或自动置顶（已保存 N 条）”+右对齐 88×28「管理…」按钮（`btn_for` 定位），点击整行或按钮调 `rulesdlg::open(app)`；组高 180（`3*ROW_H + 12 + 20 + 16`）。隐私组脚注改为「遮罩只影响面板显示，history.json 已用 Windows 当前用户加密存储。」。
 
-通用组三段控件（v0.8.0）：`Layout` 新增 `row_preset`/`seg_preset[3]`（宽 60）、`row_pos`/`seg_pos[4]`（宽 52）、`row_cols`/`seg_cols[2]`（宽 64），均右对齐；`draw_segment(app, hdc, &[RECT], &[&str], selected, s)` 接收切片与选中下标（999 表示不高亮，如录制中或自定义快捷键在方案行）。行顺序保持 0 呼出快捷键、1 开机自启、2 暂停监听不变，新行追加在 3–5：点击预设调用 `apply_hotkey(mods, vk)`（Win+V 成功提示「呼出快捷键已切换为 Win+V（轻贴运行期间接管系统剪贴板历史）」）；点击位置调用 `set_panel_pos`；点击分栏调用 `set_panel_cols`（提示「列表已切换为双栏显示」/「列表已切换为单栏显示」）。物理坐标（逻辑，660×540）：快捷键框中心 `(552,100)`；方案行 `y=232`、`x=472/532/592`；位置行 `y=276`、`x=440/492/544/596`；分栏行 `y=320`、`x=526/590`。
+通用组分段控件（v0.8.0 + v0.10.0）：`Layout` 新增 `row_preset`/`seg_preset[3]`（宽 60）、`row_mode`/`seg_mode[3]`（宽 72）、`row_pos`/`seg_pos[4]`（宽 52）、`row_cols`/`seg_cols[2]`（宽 64），均右对齐；`draw_segment(app, hdc, &[RECT], &[&str], selected, s)` 接收切片与选中下标（999 表示不高亮，如录制中或自定义快捷键在方案行）。行顺序保持 0 呼出快捷键、1 开机自启、2 暂停监听不变，新行追加在 3–6：3 快捷键方案、4 窗口形态、5 浮窗位置、6 列表分栏。点击预设调用 `apply_hotkey(mods, vk)`（Win+V 成功提示「呼出快捷键已切换为 Win+V（轻贴运行期间接管系统剪贴板历史）」）；点击窗口形态调用 `set_window_mode(i)`（提示已切换为浮窗/左侧边栏/右侧边栏）；点击位置调用 `set_panel_pos`；点击分栏调用 `set_panel_cols`（提示「列表已切换为双栏显示」/「列表已切换为单栏显示」）。物理坐标（逻辑，660×540；`y = 78 + row*44 + 22`）：快捷键框中心 `(552,100)`；方案行 `y=232`、`x=472/532/592`；窗口形态行 `y=276`、`x=442/514/586`；浮窗位置行 `y=320`、`x=440/492/544/596`；列表分栏行 `y=364`、`x=526/590`。
 
 组 3 存储与清理：`Layout` 暴露 `cards: [RECT; 3]`、`danger_caption`、`row_clear`、`row_reset`、`clear`、`reset`；卡片 1（历史上限 / 历史保留 / 容量上限，3×44）→ 间距 10 → 卡片 2（存储位置 + 打开文件夹按钮，52）→ 间距 16 → 红色「危险操作」标题（18，`fonts.badge`，`th.danger_text`）→ 间距 4 → 卡片 3（`theme.danger_bg` 红底，清空全部历史 / 恢复默认设置，各 52）；两按钮均 `theme.danger_fill` 白字（「清空…」宽 68，「恢复默认」宽 76，右对齐 `card_r-14`）→ 底部留白 16。相对内容起点：卡片 1 `0..132`，卡片 2 `142..194`，危险标题 `210..228`，危险卡片 `232..336`。
 
@@ -281,6 +304,9 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 12a. 面板右侧滚动条与 6px 缩放带重叠：`panel_scroll_hit` 排除最外侧 3 逻辑像素，`WM_NCHITTEST`/`WM_SETCURSOR` 必须与鼠标事件用同一判定；直接把 `scrollbar_hit` 用在 NCHITTEST 会让面板右边缘永久拖不动（`test_panel_v06.py` 回归会挂）。
 12b. 自绘菜单 `QingTieMenu` 是独立 popup：打开前设 `in_menu` 防止主面板因失活而隐藏；动作不能直接同步执行，需 `activate` 隐藏菜单、恢复主面板焦点后 `PostMessage(WM_MENU_DONE)` 回主窗口派发；外部点击靠 `SetCapture` 捕获坐标判断。
 12c. 预览 EDIT 去掉 `WS_VSCROLL` 后，一屏行数必须实测（`EM_GETRECT` ÷ 实际行高），否则拖拽到底 `first` 会少算几行；滚动值用 `EM_LINESCROLL` / `EM_GETFIRSTVISIBLELINE` 与自绘滑块保持一致。
+12d. 侧边栏边缘唤出只能走 `show_panel_ex(false)`（`SW_SHOWNOACTIVATE`，不 `SetForegroundWindow`/`SetFocus`）：`show_panel_ex` 在显示前用 `GetForegroundWindow()` 记录 `target_hwnd`/`target_focus`，显示后原应用仍在前台，用户点击条目时 `paste_at → restore_target` 才能贴回原输入框。`hide_panel` 必须置 `sidebar_armed=false`，`tick_sidebar_edge` 要等光标离开 24 逻辑像素热区才重新 arm，否则自动收起后会立刻再次弹回。浮窗模式必须 `KillTimer(TIMER_EDGE)`；菜单/设置/预览/规则窗口打开时暂停唤出与收起，拖滚动条或拖宽时不收起。
+12e. 右侧边栏的「设置 / 固定」按钮若放右下角会被系统输入法浮条遮住，所以 `ui::settings_btn_rect(..., right_sidebar=true)` 改为左下角锚定、`pin_btn_rect` 在其右侧；改 footer 布局必须同步改 `hit_settings` / `hit_pin`。侧边栏固定单栏：`grid_cols()` 对侧边栏返回 1，`WM_GETMINMAXINFO` 锁工作区全高，`WM_EXITSIZEMOVE` 只写 `config.sidebar_w` 不写 `panel_w/panel_h`。固定按钮 hover 动作码为 `(usize::MAX, 3)`（`(MAX,1)` 扩展、`(MAX,2)` 分栏）。
+12f. 富文本读取必须和 `CF_UNICODETEXT` 在同一次 `OpenClipboard` 事务里完成；HTML/RTF 单格式超 `MAX_RICH_BYTES=512KiB` 直接跳过（保留纯文本），写入时去尾部 NUL 语义对应 `clipboard.rs::read_rich_locked` / `set_text_with_rich_clipboard`。点击「原格式 / 纯文本」胶囊后要 `SetFocus(Some(app.edit))`，否则焦点落空导致随后 Enter 无法直贴（`test_v10_features.py` 覆盖）。`update_text` 必须清空三个 rich 字段；去重时新内容不带富文本才保留旧富文本。
 
 ### 行为边界
 
@@ -290,6 +316,7 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 16. 敏感遮罩只影响显示；`history.json` 已用 DPAPI 加密（同 Windows 用户/进程仍可解密），`data/images` 图片文件与 `config.json` 未加密，防的是离线直接翻文件。
 16a. 自定义规则只支持关键词子串（大小写不敏感）+ 标签 + 自动置顶，仅文本条目，最多 20 条；不提供正则/来源/阅后即焚，且受「自动规则」总开关控制，这是产品口径不是缺陷。
 16b. `history.json` 文件头 `QTHISTE1` 后是 DPAPI 密文，不是 JSON；自动化脚本读历史需用 `tests/automation/qt_history.py`（entropy `qingtie.history.v1`）解密，旧明文仍可被程序读取并会在启动保存时自动迁移。
+16c. 富文本只保留 HTML Format 与 RTF 的原始标记（base64 随 `history.json` 加密），不下载/内嵌外部图片或样式，单格式上限 512 KiB；编辑文本后该条富文本自动清空；`rich_plain` 是该条默认粘贴方式，不是全局开关。侧边栏「固定」只是运行期状态，不写入 `config.json`；侧边栏固定单栏，忽略 `panel_cols=2`；右侧边栏底部提示文字可能被系统输入法浮条遮挡但不影响按钮。
 
 ### 测试
 
@@ -300,8 +327,8 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 
 ## 九、扩展指引
 
-- 加一种剪贴板格式：改 `clipboard.rs` 的读写与 `Clip` 枚举，再在 `model.rs` 增加对应 kind 与存储，最后补 `ui.rs` 图标与 `preview.rs` 展示。
+- 加一种剪贴板格式：改 `clipboard.rs` 的读写与 `Clip` 枚举，再在 `model.rs` 增加对应 kind 与存储，最后补 `ui.rs` 图标与 `preview.rs` 展示。富文本的 base64/上限在 `rich.rs`，字段与切换在 `model.rs`（`add_text_with_rich` / `toggle_rich_plain` / `update_text`），粘贴分支在 `main.rs::clipboard_put`，胶囊绘制与命中在 `ui.rs` / `ui::hit_rich_pill`。
 - 加一条自动规则：内置规则改 `rules.rs`（`looks_like_code` 按内容识别、`app_tag` 按来源识别，不要混）；用户可维护的关键词规则在设置 → 内容处理 → 自定义规则窗口（`rulesdlg.rs`，配置字段 `custom_rules`）。
 - 改历史落盘格式：同步 `secure.rs`（魔数/entropy/DPAPI 调用）与 `model.rs` 的 `Store::open/save`，并更新 `tests/automation/qt_history.py` 与全部读 `history.json` 的自动化脚本；旧明文兼容必须保留，DPAPI 失败不得回退明文。
 - 加一个设置项：`Config` 加字段（带 serde default）→ `main.rs` 加 `set_*` → `settings.rs` 加行与命中 → README 与 ROADMAP 同步。
-- 改面板布局：常量、绘制、命中三处同步，改完必跑 `tests/automation/test_panel_v05.py`（主回归）、`test_panel_v06.py`（缩放/扩展视图）与 `test_columns_v08.py`（双栏网格/键盘/滚轮）；改呼出位置或热键预设必跑 `test_position_v08.py`、`test_hotkey_v08.py`；改预览窗口文案或按钮几何必跑 `tests/automation/test_preview_v06.py`。
+- 改面板布局：常量、绘制、命中三处同步，改完必跑 `tests/automation/test_panel_v05.py`（主回归）、`test_panel_v06.py`（缩放/扩展视图）与 `test_columns_v08.py`（双栏网格/键盘/滚轮）；改呼出位置或热键预设必跑 `test_position_v08.py`、`test_hotkey_v08.py`；改预览窗口文案或按钮几何必跑 `tests/automation/test_preview_v06.py`；改窗口形态或侧边栏 footer 必跑 `test_v10_features.py`（并跑 `test_settings_v06.py` 核对通用组 7 行布局）。

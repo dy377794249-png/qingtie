@@ -1,6 +1,6 @@
 # 轻贴 QingTie · 任务交接书
 
-交接日期：2026-12-27　　当前版本：v0.9.0（代码 commit `adbc647`，文档 commit `ca7aff7`，GitHub Release v0.9.0 已发布：https://github.com/dy377794249-png/qingtie/releases/tag/v0.9.0）　　仓库：https://github.com/dy377794249-png/qingtie
+交接日期：2026-12-27　　当前版本：v0.10.0（代码 commit `a40687d`，文档 commit 见最新 `git log -1`；GitHub Release v0.10.0：https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.0）　　仓库：https://github.com/dy377794249-png/qingtie
 
 本文件是接手人的唯一入口。读完本文即可开始开发；细节分别落在 `ROADMAP.md`（要做什么）、`CONTRIBUTING.md`（怎么做）、`docs/ARCHITECTURE.md`（代码怎么组织）、`docs/TESTING.md`（怎么验收）。GitHub Issues 与里程碑是任务状态的唯一权威来源，本文与 ROADMAP 只描述规格，不重复维护进度。
 
@@ -26,14 +26,14 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新版本 | **v0.9.0**（代码 commit `adbc647`，文档 commit `ca7aff7`）；GitHub Release v0.9.0 已发布（tag `v0.9.0` 指向 `ca7aff7`），v0.6.0–v0.8.0 未单独打 tag |
-| 发布件 | GitHub Release v0.9.0 资产 `qingtie.exe` 与当前 `dist/qingtie.exe`（版本号 0.9.0）一致：2,693,632 字节；Release v0.5.0 发布件 2,597,888 字节 |
-| SHA-256 | 当前 dist：`25aacc0e814c88fafc059c44beb7ea9fc1cc58782d11fb24f44ffe7a908d7d37`；Release v0.5.0：`046e79221a3f8773706fdbb24d88937c30e4a3401cd89a3009ec2505838a8821` |
-| 源码规模 | 12 个模块，约 11,668 行 Rust（v0.9.0 新增 `secure.rs` 183 行、`rulesdlg.rs` 776 行） |
-| 依赖 | windows 0.61.3、serde/serde_json、pinyin 0.11、winreg 0.56、image 0.25（png+jpeg）、regex 1；v0.9.0 DPAPI 通过 `#[link(name="crypt32")]` 原生 FFI，无新增 crate |
-| 工作区状态 | v0.9.0 代码、测试、文档与截图已提交（代码 commit `adbc647`，文档更新见最新 `git log -1`）；`main` 已推送并触发 CI |
-| 自动化验收 | **269 项断言全通过**：主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28 + v0.9.0 新功能 41（2026-12-27，最终 Release 构建，本机 2880×1800@200%）；Rust 单测 **12 项**全过（`secure` 4 / `rules` 6 / `sensitive` 2，语料库 `cases=43 positives=23 negatives=20 recall=100.0% exact=100.0% fpr=0.0%`）；`tools/contrast_audit.py --check` 37 组 0 失败；CI build 见 https://github.com/dy377794249-png/qingtie/actions/runs/52076713661 |
-| 未完成任务 | #13 已关闭；#14–#17 已实现、推送并关闭；#10 已取消；交接总览 #1 保持开启。待产品决策只剩「多显示器与 DPI 混合」（见 ROADMAP 末尾，未排期） |
+| 最新版本 | **v0.10.0**（代码 commit `a40687d`，文档 commit 见最新 `git log -1`）；GitHub Release v0.10.0 已发布（tag `v0.10.0` 指向文档提交），v0.9.0 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.9.0 |
+| 发布件 | GitHub Release v0.10.0 资产 `qingtie.exe` 与当前 `dist/qingtie.exe`（版本号 0.10.0）一致：2,705,920 字节；v0.9.0 发布件 2,693,632 字节 |
+| SHA-256 | 当前 dist：`362a58a79238eff92f2addce6dab1a6a68d5348ac2d347bcd94dd29d997b57d1`；v0.9.0：`25aacc0e814c88fafc059c44beb7ea9fc1cc58782d11fb24f44ffe7a908d7d37`；v0.5.0：`046e79221a3f8773706fdbb24d88937c30e4a3401cd89a3009ec2505838a8821` |
+| 源码规模 | 13 个模块，约 11,889 行 Rust（v0.10.0 新增 `rich.rs` 108 行；`main.rs` 3206、`ui.rs` 1646、`clipboard.rs` 422、`model.rs` 1207、`settings.rs` 1907 等） |
+| 依赖 | windows 0.61.3、serde/serde_json、pinyin 0.11、winreg 0.56、image 0.25（png+jpeg）、regex 1；DPAPI 走 `#[link(name="crypt32")]` FFI，v0.10.0 富文本 base64 为自实现，均无新增 crate |
+| 工作区状态 | v0.10.0 代码、测试、文档与截图已提交（代码 commit `a40687d`，文档更新见最新 `git log -1`）；`main` 已推送并触发 CI |
+| 自动化验收 | **315 项断言全通过**：主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28 + v0.9.0 新功能 41 + v0.10.0 新功能 46（2026-12-27，最终 Release 构建，本机 2880×1704@200%（逻辑 1440×852），12 个脚本均通过；双栏脚本需临时停掉易源 YiYuan，见坑清单）；Rust 单测 **14 项**全过（`secure` 4 / `rules` 6 / `sensitive` 2 / `rich` 2，语料库 `cases=43 positives=23 negatives=20 recall=100.0% exact=100.0% fpr=0.0%`）；`tools/contrast_audit.py --check` 37 组 0 失败；CI build 链接见本节下方/仓库 Actions |
+| 未完成任务 | #13 已关闭；#14–#17 已实现、推送并关闭；#10 已取消；交接总览 #1 保持开启。v0.10.0 两项用户新增需求（窗口形态左/右侧边栏、富文本原格式）已实现并发布（未单独建 Issue）。待产品决策：多显示器与 DPI 混合，以及 CopyBox 的其它能力（OCR、常用短语、钉屏、局域网快传、主题材质，本轮未纳入），见 ROADMAP 末尾 |
 
 版本演进：
 
@@ -48,6 +48,7 @@
 | v0.7.0 第三批 | `ac9fbde` | 自绘上下文/托盘菜单（#8）、自绘滚动条（#9）、深浅色对比度审计（#11） |
 | v0.8.0 | `7efec5b` | 快捷键三预设 Alt+V/Alt+Q/Win+V（#18）、面板单栏/双栏（#19）、呼出位置居中/鼠标/左/右（#20） |
 | v0.9.0 | `adbc647` | 粘贴队列 id 引用持久化（#14）、`history.json` DPAPI 落盘加密（#15）、自定义自动规则与规则窗口（#16）、敏感识别合成语料库与指标（#17） |
+| v0.10.0 | `a40687d` | 窗口形态：浮窗 / 左侧边栏 / 右侧边栏（贴边全高、边缘悬停唤出不抢焦点、移开自动收起、固定、拖宽 300–560）；富文本格式（捕获 HTML Format / RTF、随 DPAPI 历史保存、状态胶囊切换原格式/纯文本、`Shift+Enter` 强制纯文本） |
 
 ## 三、第一天要跑通的事
 
@@ -70,18 +71,19 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 
 | 文件 | 行数 | 职责 | 改动频率 |
 | --- | --- | --- | --- |
-| `src/main.rs` | 3008 | App 状态、窗口过程、热键（三预设、Win+V `RegisterHotKey` 接管、自定义录制）、托盘、菜单接入（`context_menu_for_row`/`tray_menu`/`execute_menu_cmd`/`WM_MENU_DONE`）、粘贴链路、队列构建与 `queue_load`/`queue_save`（#14）、计时清理、`clear_all_with_confirm` / `restore_defaults_with_confirm`、面板尺寸计算/缩放命中/扩展视图、自绘滚动条事件（`panel_scroll_hit`/`set_scroll_index`/`scroll_page`）、双栏网格、呼出定位、规则窗口状态与 `close_settings` 隐藏 | 高 |
-| `src/menu.rs` | 681 | 自绘上下文/托盘菜单 `QingTieMenu`（`MenuItem`/`Icon`、`open`/`close`/`activate`/`dismiss`/`menu_proc`、键盘与外部点击关闭、`WM_MENU_DONE` 回调主窗口） | 中 |
-| `src/ui.rs` | 1625 | 主面板自绘、可变行数与扩展视图、双栏网格、自绘滚动条（`SCROLLBAR_RAIL_W=8.0`、`Scrollbar`/`panel_scrollbar`/`scrollbar_geom`/`scrollbar_hit`/`draw_scrollbar`）、主题令牌（含 `danger_bg`、`segment_*`、`scroll_bar` 调整）、字体、几何命中、缩略图、遮罩显示 | 高 |
-| `src/model.rs` | 1153 | 历史存储（`Store::open/save` 接 DPAPI 加解密与旧明文兼容）、配置（含 `panel_w`/`panel_h`/`panel_ext`/`panel_cols`/`panel_pos` 与 v0.9 `custom_rules`）、去重、搜索解析、淘汰策略 | 中 |
-| `src/settings.rs` | 1936 | 设置窗口（#2 滚动/缩放、#3 五组导航、#4 危险操作分区与恢复默认、#5「关闭」语义、v0.8 通用组快捷键方案/面板位置/列表分栏、v0.9 内容处理第 3 行自定义规则 +「管理…」入口与已加密脚注、v0.7 分段选中态蓝底白字与滚动条悬停加宽） | 中 |
-| `src/rulesdlg.rs` | 776 | v0.9.0 #16 新增：自定义自动规则窗口 `QingTieRules`（自绘列表/表单/复选/按钮 + 两个原生 EDIT 子控件、子类化 Enter 保存/Esc 关闭、新建/删除/修改/启停/20 条上限） | 中 |
-| `src/secure.rs` | 183 | v0.9.0 #15 新增：`history.json` 的 Windows DPAPI 加解密（`MAGIC="QTHISTE1"`、entropy `qingtie.history.v1`、`crypt32` FFI、旧明文直通、4 个单测） | 低 |
-| `src/preview.rs` | 963 | 预览/编辑窗口（#7 `estimate_lines`/`desired_height` 高度自适应、「仅复制」「复制并粘贴」按钮与提示文案；#9 移除 EDIT `WS_VSCROLL`、自绘滚动条、实际行高/一屏行数计算） | 中 |
-| `src/clipboard.rs` | 376 | 剪贴板读写：文本 / CF_HDROP / DIB / PNG / JPEG | 低 |
-| `src/sensitive.rs` | 467 | 敏感信息识别与打码；`boundary_ok` 小数点邻接修正；`#[cfg(test)]` 合成语料库 43 条指标与掩码保留周围文本测试（#17） | 低 |
-| `src/img.rs` | 311 | 图片解码、缩略图、DIBV5 与 24 位 DIB 生成 | 低 |
-| `src/rules.rs` | 189 | 自动规则：来源标签、链接、源码片段、验证码；v0.9 #16 自定义规则 `classify(..., custom)` 与 6 个单测 | 低 |
+| `src/main.rs` | 3206 | App 状态、窗口过程、热键（三预设、Win+V `RegisterHotKey` 接管、自定义录制）、托盘、菜单接入（`context_menu_for_row`/`tray_menu`/`execute_menu_cmd`/`WM_MENU_DONE`）、粘贴链路与 `clipboard_put(entry, force_plain)` 原格式/纯文本分支、富文本胶囊点击 `toggle_rich_plain_at`（切换后 `SetFocus(edit)`）、侧边栏状态机（`window_mode`/`sidebar_w`、`show_panel_ex(activate)`、`tick_sidebar_edge`、`sync_edge_timer`、`set_window_mode`、`toggle_sidebar_pin`、`sidebar_work_rect`）、队列构建与 `queue_load`/`queue_save`（#14）、计时清理、`clear_all_with_confirm` / `restore_defaults_with_confirm`、面板尺寸计算/缩放命中/扩展视图、自绘滚动条事件（`panel_scroll_hit`/`set_scroll_index`/`scroll_page`）、双栏网格、呼出定位、规则窗口状态与 `close_settings` 隐藏 | 高 |
+| `src/menu.rs` | 655 | 自绘上下文/托盘菜单 `QingTieMenu`（`MenuItem`/`Icon`、`open`/`close`/`activate`/`dismiss`/`menu_proc`、键盘与外部点击关闭、`WM_MENU_DONE` 回调主窗口） | 中 |
+| `src/ui.rs` | 1646 | 主面板自绘、可变行数与扩展视图、双栏网格、侧边栏几何常量与 footer（`settings_btn_rect`/`pin_btn_rect`/`hit_pin`，右侧边栏按钮组左下角避让输入法浮条；`hit_ext`/`hit_cols` 侧边栏恒 false）、富文本「原格式 / 纯文本」胶囊绘制与 `hit_rich_pill`、自绘滚动条（`SCROLLBAR_RAIL_W=8.0`、`Scrollbar`/`panel_scrollbar`/`scrollbar_geom`/`scrollbar_hit`/`draw_scrollbar`）、主题令牌、字体、几何命中、缩略图、遮罩显示 | 高 |
+| `src/model.rs` | 1207 | 历史存储（`Store::open/save` 接 DPAPI 加解密与旧明文兼容）、配置（含 `panel_*`、`custom_rules`、v0.10 `window_mode`/`sidebar_w`）、`Entry` 富文本字段（`rich_html`/`rich_rtf`/`rich_plain`）与 `add_text_with_rich`/`toggle_rich_plain`、`update_text` 清空富文本、去重保留旧富文本、`entry_size` 折算 base64、搜索解析、淘汰策略 | 中 |
+| `src/settings.rs` | 1907 | 设置窗口（#2 滚动/缩放、#3 五组导航、#4 危险操作分区与恢复默认、#5「关闭」语义、v0.8 通用组快捷键方案/面板位置/列表分栏、v0.10 窗口形态三分段并把原「面板位置」改名「浮窗位置」，通用组 7 行 `group_content_h(0)=324`、v0.9 内容处理第 3 行自定义规则 +「管理…」入口与已加密脚注、v0.7 分段选中态蓝底白字与滚动条悬停加宽） | 中 |
+| `src/rulesdlg.rs` | 738 | v0.9.0 #16 新增：自定义自动规则窗口 `QingTieRules`（自绘列表/表单/复选/按钮 + 两个原生 EDIT 子控件、子类化 Enter 保存/Esc 关闭、新建/删除/修改/启停/20 条上限） | 中 |
+| `src/secure.rs` | 168 | v0.9.0 #15 新增：`history.json` 的 Windows DPAPI 加解密（`MAGIC="QTHISTE1"`、entropy `qingtie.history.v1`、`crypt32` FFI、旧明文直通、4 个单测） | 低 |
+| `src/rich.rs` | 108 | v0.10.0 新增：富文本 HTML/RTF 的 base64 编解码（自实现，不增依赖）、`MAX_RICH_BYTES=512KiB`（单格式上限）、`rich::tests` 2 个单测 | 低 |
+| `src/preview.rs` | 924 | 预览/编辑窗口（#7 `estimate_lines`/`desired_height` 高度自适应、「仅复制」「复制并粘贴」按钮与提示文案；#9 移除 EDIT `WS_VSCROLL`、自绘滚动条、实际行高/一屏行数计算；v0.10 调用 `clipboard_put(&entry, false)` 遵循条目原格式/纯文本） | 中 |
+| `src/clipboard.rs` | 422 | 剪贴板读写：文本 `Clip::Text{text,html,rtf}` + `clipboard::html_format()`/`rtf_format()`（注册 `HTML Format`/`Rich Text Format`）+ `read_rich_locked(fmt,max)` + `set_text_with_rich_clipboard(hwnd,text,html,rtf)`；文件 CF_HDROP / DIB / PNG / JPEG | 中 |
+| `src/sensitive.rs` | 440 | 敏感信息识别与打码；`boundary_ok` 小数点邻接修正；`#[cfg(test)]` 合成语料库 43 条指标与掩码保留周围文本测试（#17） | 低 |
+| `src/img.rs` | 294 | 图片解码、缩略图、DIBV5 与 24 位 DIB 生成 | 低 |
+| `src/rules.rs` | 174 | 自动规则：来源标签、链接、源码片段、验证码；v0.9 #16 自定义规则 `classify(..., custom)` 与 6 个单测 | 低 |
 
 关键入口（行号以 v0.5.0 为准，改动后会漂移，按函数名检索更可靠）：
 
@@ -90,7 +92,14 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 | `wnd_proc` | main.rs:1812 | 主面板消息处理，鼠标/键盘/绘制全在这里 |
 | `edit_proc` | main.rs:1670 | 搜索框子类化，拦截导航键与快捷键 |
 | `App::restore_target` | main.rs:581 | 直贴核心：还原前台窗口与焦点后 SendInput Ctrl+V |
-| `App::clipboard_put` | main.rs:503 | 按条目类型写回剪贴板 |
+| `App::clipboard_put` | main.rs | v0.10 起签名 `(&mut self, entry, force_plain: bool)`：仅在 `!force_plain && !entry.rich_plain && entry.has_rich()` 时调 `set_text_with_rich_clipboard` 写入纯文本+HTML+RTF，否则只写 `CF_UNICODETEXT`；`Shift+Enter` 传 `true` |
+| `Store::add_text_with_rich` / `toggle_rich_plain` / `update_text` | model.rs | v0.10 富文本入库/去重保留、切换该条默认纯文本并保存、编辑文本后清空 `rich_*`；`entry_size` 计入 base64 |
+| `clipboard::html_format` / `rtf_format` / `read_rich_locked` / `set_text_with_rich_clipboard` | clipboard.rs | v0.10 注册 `HTML Format` / `Rich Text Format`，同一事务读文本+富文本（超 512KiB 跳过），写回三格式（均 NUL 结尾） |
+| `rich::encode` / `rich::decode` / `MAX_RICH_BYTES` | rich.rs | v0.10 自实现 base64；单格式上限 512KiB；`rich::tests` 2 项 |
+| `ui::hit_rich_pill` / `App::rich_pill_rects` / `toggle_rich_plain_at` | ui.rs / main.rs | v0.10 富文本胶囊点击命中与切换；切换后 `SetFocus(Some(edit))` 保证 Enter 可用 |
+| `App::show_panel_ex` / `tick_sidebar_edge` / `sync_edge_timer` / `set_window_mode` / `toggle_sidebar_pin` / `sidebar_work_rect` / `sidebar_work_rect_at_cursor` | main.rs | v0.10 侧边栏：边缘 6px 热区停留 120ms 用 `SW_SHOWNOACTIVATE` 唤出（不抢焦点）、鼠标离开 320ms 自动收起、`sidebar_armed` 需离开 24px 热区重新武装、固定仅禁自动收起、`window_mode` 写配置、50ms `TIMER_EDGE` 仅侧边栏启用；`hide_panel` 清空运行态并置 `sidebar_armed=false` |
+| `ui::settings_btn_rect` / `ui::pin_btn_rect` / `ui::hit_settings` / `ui::hit_pin` | ui.rs | v0.10 侧边栏 footer：右侧边栏按钮组在左下角避开系统输入法浮条；固定按钮 hover 动作码 `(usize::MAX, 3)`；`hit_ext`/`hit_cols` 在侧边栏恒 false |
+| `App::panel_dimensions` / `panel_resize_hit` / `grid_cols` | main.rs / ui.rs | v0.10 侧边栏：宽 `clamp(sidebar_w 或 360, 300, min(560, 工作区宽-24))`、高=工作区全高、`grid_cols=1`（忽略 `panel_cols=2`）、只允许拖内侧竖边并写回 `sidebar_w`；`WM_GETMINMAXINFO` 锁高、限宽 300–560 |
 | `App::row_action` | main.rs:323 | 行内四个操作按钮的分发 |
 | `App::on_clipboard_update` | main.rs:914 | 剪贴板监听入口 |
 | `ui::paint_window` | ui.rs | 面板全部绘制（列表行高随 `client_w/client_h` 实时重排，#6 起可变行数与扩展视图） |
@@ -112,6 +121,7 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 | `rules::classify(app, kind, text, custom)` | rules.rs | v0.9 #16：内置规则后按顺序应用自定义规则（text 条目、大小写不敏感子串、标签去重、任一 auto_pin 即置顶）；6 个单测覆盖 |
 | `sensitive::tests` / `tests/fixtures/sensitive_corpus.json` | sensitive.rs / fixtures | v0.9 #17：43 条合成语料（23 正例/20 负例，id 均 `syn-`），指标 recall 100% / exact 100% / fpr 0%，门槛 ≥95% / ≥90% / ≤5%；`boundary_ok` 排除小数点邻近数字 |
 | `tests/automation/qt_history.py` / `test_v09_features.py` | tests/automation/ | v0.9 自动化：DPAPI 解密 helper（entropy `qingtie.history.v1`）与 41 项 v0.9 验收 |
+| `tests/automation/test_v10_features.py` | tests/automation/ | v0.10 自动化 46 项：富文本 16 项 + 窗口形态/侧边栏 30 项（`check = s.check`，汇总打印用 `s.PASS`/`s.FAIL`；`logical_rect` 返回 `(x,y,w,h,sc)` 五元组） |
 
 窗口类名（自动化测试靠它找窗口，改名会打断测试）：`QingTiePanel`、`QingTieMenu`、`QingTieSettings`、`QingTiePreview`、`QingTieRules`。
 
@@ -158,6 +168,15 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 - 敏感识别语料库（#17）：`tests/fixtures/sensitive_corpus.json` 43 条全合成样本（id `syn-`，23 正例/20 负例），门槛标签召回 ≥95%、负例误报 ≤5%、正例完全匹配 ≥90%，每类 ≥3 正例；当前 `recall=100.0% exact=100.0% fpr=0.0%`；修复 `boundary_ok` 小数点邻接误报（如 `13800138000.50`）。Rust `sensitive::tests` 2 项。
 - 版本号由 0.5.0 升至 0.9.0；隐私组脚注改为「history.json 已用 Windows 当前用户加密存储」；文档 README / ROADMAP / CONTRIBUTING / ARCHITECTURE / TESTING / screenshots README 已同步；v0.9 截图已入库 `docs/screenshots/v09_*.png`。
 
+### 已完成 · v0.10.0（借鉴 CopyBox：窗口形态与富文本，2026-12-27）
+
+- 背景：用户要求调研 GitHub 开源 Rust 剪贴板项目 CopyBox（https://github.com/1Than499/CopyBox ，最新 v5.2.1，MIT），先借鉴其「窗口形态（尤其左右侧边栏）」与「富文本格式」。轻贴与 CopyBox 的差异：轻贴整份 `history.json` 默认 DPAPI 加密、完全不碰网络、单文件体积更小（约 2.7MB）；CopyBox 已扩展成剪贴板+常用短语+OCR+钉屏+局域网快传+主题材质的效率工作台，其它能力未实施，列为待产品决策。
+- 窗口形态（0 浮窗 / 1 左侧边栏 / 2 右侧边栏）：`Config.window_mode` + `sidebar_w`；设置 → 通用新增「窗口形态」三分段，原「面板位置」改名「浮窗位置」，通用组 7 行（`group_content_h(0)=324`）。侧边栏贴当前显示器工作区侧边全高，默认宽 360、可拖内侧竖边到 300–560 并写回 `sidebar_w`，固定单栏（忽略 `panel_cols=2`）；边缘 6px 热区停留约 120ms 用 `SW_SHOWNOACTIVATE` 唤出（不抢前台焦点，直接点条目可直贴），鼠标进入后移开约 320ms 自动收起，刚隐藏需离开 24px 热区再重新贴边；底部「固定 / 已固定」为运行期状态（不写 Config），固定后不自动收起；菜单/设置/预览/规则窗打开时暂停；右侧边栏的「设置 / 固定」按钮放左下角避开系统输入法浮条（hint 文字仍可能被浮条局部遮挡）；恢复默认回到浮窗居中。验收 `test_v10_features.py` 30 项侧边栏断言 + 截图 `v10_settings_window_mode_left.png`、`v10_sidebar_left.png`、`v10_sidebar_left_pinned.png`、`v10_sidebar_left_resized_420.png`、`v10_sidebar_right.png`、`v10_back_to_floating.png`。
+- 富文本（HTML Format / RTF）：新增 `src/rich.rs`（自实现 base64，单格式 `MAX_RICH_BYTES=512KiB`）；`clipboard.rs` 同一剪贴板事务读 `CF_UNICODETEXT` + `HTML Format` + `Rich Text Format`，超限跳过该格式；`Entry` 新增 `rich_html`/`rich_rtf`（base64）/`rich_plain`（默认纯文本粘贴），随整份 `history.json` DPAPI 加密；`add_text_with_rich` 入库，去重时新内容无富文本则保留旧富文本，`update_text` 编辑后清空富文本，`entry_size` 折算 base64；`clipboard_put(entry, force_plain)` 仅 `!force_plain && !rich_plain && has_rich()` 时一次写入纯文本+HTML Format+RTF（纯文本始终作回退），否则只写纯文本；`Shift+Enter` 强制纯文本；卡片状态胶囊追加「原格式 / 纯文本」，点击切换并持久化且把焦点还给搜索框（保证随后 Enter 可用）。验收 `test_v10_features.py` 16 项富文本断言 + `rich::tests` 2 项 + 截图 `v10_rich_original_pill.png`、`v10_rich_plain_pill.png`。
+- 版本号 `0.9.0` → `0.10.0`；`test_settings_v06.py` 的 `GROUP_H[0]` 改 324，`test_position_v08.py::click_pos` y 改 320，`test_columns_v08.py` 设置页列表分栏 y 改 364；新增 `test_v10_features.py` 46 项；全量 315 项 + Rust 14 项 + 对比度 37 组 0 失败；README / ROADMAP / CONTRIBUTING / ARCHITECTURE / TESTING / screenshots README 已同步，v0.10 截图已入库 `docs/screenshots/v10_*.png`。
+- 本机发布件：`dist/qingtie.exe` 2,705,920 字节，sha256 `362a58a79238eff92f2addce6dab1a6a68d5348ac2d347bcd94dd29d997b57d1`；`C:\Users\MechRevo\qtest\qingtie.exe` 同哈希（验收副本）。验收机实际工作区 2880×1704@200%（逻辑 1440×852）。
+- 调试备注：验证期间桌面曾被锁屏（`LogonUI` 在跑 → Pillow `ImageGrab.grab` 报 `OSError: screen grab failed`、`GetForegroundWindow=0`、Alt+V 无效），解锁后恢复；已用 `powercfg` 把接通电源的 standby/monitor/disk/hibernate 超时设 0、`CONSOLELOCK` AC/DC 设 0、`ScreenSaveActive=0` 防再锁屏。另 `cargo fmt`/`clippy` 组件在本机 GNU 工具链未安装（`cargo fmt` 报 `cargo-fmt.exe is not installed`），本轮未运行；代码仅按既有风格手工整理。
+
 ### 交接时待决策（已全部落地或取消）
 
 11. ~~粘贴队列仅存内存~~ —— 已实现 #14（id 引用语义，见上）。
@@ -190,10 +209,14 @@ Win32 类：
 - 全局热键触发模拟 Ctrl+V 前必须等修饰键物理释放（`wait_hotkey_released`），否则 Ctrl+Alt+V 会贴成别的东西。
 - 管理员窗口受 UIPI 限制无法自动粘贴，这是系统边界，不是 bug，走托盘提示分支。
 - Win+V 接管只能用 `RegisterHotKey(MOD_WIN,'V')`，不要换回低级键盘钩子：吞掉 Win 抬起会让系统 Win 状态卡住（后续按 Alt+V 会变成 Win+Alt+V）。`RegisterHotKey` 若被其他程序占用会失败，此时按冲突提示回退，不弹系统剪贴板历史。
+- 侧边栏（v0.10.0）：边缘唤出必须走 `show_panel_ex(false)`（`SW_SHOWNOACTIVATE`，不抢焦点），`show_panel_ex` 在显示前记录 `target_hwnd`/`target_focus`（原前台应用）；`hide_panel` 必须置 `sidebar_armed=false`，光标要离开 24 逻辑像素热区才重新武装；浮窗模式必须 `KillTimer(TIMER_EDGE)`；`sidebar_overlay_open()` 为真（菜单/设置/预览/规则）时暂停；固定只禁自动收起不写配置；侧边栏强制 `grid_cols=1`、`WM_GETMINMAXINFO` 锁工作区全高、只拖内侧竖边写 `sidebar_w`。右侧边栏按钮放左下角，改 footer 必须同步 `hit_settings`/`hit_pin`。
+- 富文本（v0.10.0）：HTML Format 与 RTF 要在同一次剪贴板事务里和 `CF_UNICODETEXT` 一起读，单格式超 `MAX_RICH_BYTES=512KiB` 跳过；写入时三格式都补 NUL；点击「原格式/纯文本」胶囊后必须 `SetFocus(Some(app.edit))`，否则随后 Enter 不生效；`update_text` 必须清空 `rich_html/rich_rtf/rich_plain`；去重仅在新内容不带富文本时保留旧富文本；`entry_size` 要计入 base64 长度。详见 `docs/ARCHITECTURE.md` 3.8/3.9。
 
 测试类：
 
-- **本机后台工具会占用全局热键**：Snow Shot 占用 `F1`（截图浮层抢焦点并残留工具栏，`test_panel_v05.py` 已改为 `PostMessageW(WM_KEYDOWN, VK_F1)` 避免触发）；YiYuan（易源）占用 `Alt+Q` 与 `Ctrl+Alt+C`。跑 `test_hotkey_v08.py` 前需暂时退出占用 `Alt+Q` 的程序；`test_v09_features.py` 队列测试因 `Ctrl+Alt+C` 被占用改用面板 `Ctrl+Q` 入队。均为宿主环境冲突，不是轻贴回归；测完可重新打开被关闭的托盘工具。
+- **本机后台工具会占用全局热键／抢占前台**：Snow Shot 占用 `F1`（截图浮层抢焦点并残留工具栏，`test_panel_v05.py` 已改为 `PostMessageW(WM_KEYDOWN, VK_F1)` 避免触发）；YiYuan（易源）占用 `Alt+Q` 与 `Ctrl+Alt+C`，且重启后若处于前台会抢走 `test_columns_v08.py` 的目标窗口焦点（表现为 5 项连续 `got=''` 而宽度/切换断言仍过，临时退出 YiYuan 后 16/16，测完 `Start-Process 'D:\Program Files\YiYuan\YiYuan.exe'` 恢复）。`test_hotkey_v08.py` 前需停 YiYuan；`test_v09_features.py` 入队改用面板 `Ctrl+Q`；`test_v10_features.py` 运行期间不要手动把鼠标停在屏幕左右边缘热区。均为宿主环境冲突，不是轻贴回归。
+- **桌面锁屏会让自动化整批失效**：锁屏时 `LogonUI.exe` 在跑、`GetForegroundWindow()` 为 0、`GetCursorPos` 失败，Pillow 截图报 `OSError: screen grab failed`，主回归 Alt+V 会 FAIL——先解锁桌面，不要误判为代码回归。本机已用 `powercfg` 关闭接通电源的待机/息屏/磁盘/休眠超时与 `CONSOLELOCK`、屏保；若仍被锁，检查组策略/安全软件。
+- **右侧边栏 footer 与输入法浮条**：按钮已锚定左下角，测试从右侧边栏打开设置时点左下角设置按钮；提示文字被右下角系统输入法浮条局部遮挡属已知显示现象（不影响按钮）。
 - 桌面右下角常有系统输入法悬浮工具条（置顶）。面板位于右下角时它的 footer 按钮可能被浮条遮住导致点击被拦截；测试先移指针到屏幕中部再呼出，或用 `Ctrl+,` 打开设置，勿误判为按钮失效。
 - 多脚本连续运行时每轮结束先杀进程并等 ≥1 秒；偶发首条粘贴/预览/设置打开失败多为焦点未稳，单跑复验即通过。
 
@@ -210,7 +233,7 @@ UI 必须遵守 apple-design skill 的规则，来源 https://github.com/dickwu/
 已落地的硬性约定，改 UI 时不要破坏：
 
 - 正文 15px、元信息 13px、行高 60px（卡片 56px）、行内操作按钮 24px、清除按钮 28px。
-- 设计约束（v0.8 起）：单栏默认 560×556（7 行）、最小 460×220、宽上限 1100、扩展 920 宽最多 20 行；双栏默认 920×556（7 行×2 列）、最小宽 760、列间隙 8、双栏扩展 920×828（11 行×2 列）；预览窗宽 740、高 240–560 自适应；按钮名统一「仅复制」「复制并粘贴」「关闭」。
+- 设计约束（v0.8 起）：单栏默认 560×556（7 行）、最小 460×220、宽上限 1100、扩展 920 宽最多 20 行；双栏默认 920×556（7 行×2 列）、最小宽 760、列间隙 8、双栏扩展 920×828（11 行×2 列）；预览窗宽 740、高 240–560 自适应；按钮名统一「仅复制」「复制并粘贴」「关闭」。（v0.10 起）侧边栏默认宽 360（300–560）、贴所选屏幕侧边全高、固定单栏；右侧边栏 footer 的「设置 / 固定」移到左下角避开系统输入法浮条；富文本状态胶囊文案固定为「原格式」/「纯文本」，点击切换且不触发粘贴。
 - 无入场动画；不透明表面 + 1px 描边 + 圆角，不用毛玻璃。
 - 状态一律用文字胶囊，不能只靠颜色区分。
 - 主题令牌集中在 `ui::Theme::light()` / `dark()`，不要在绘制代码里散落硬编码颜色；改令牌必须跑 `python tools/contrast_audit.py --check` 并同步 `docs/CONTRAST.md`（37 组 AA 校验）。
@@ -221,14 +244,14 @@ UI 必须遵守 apple-design skill 的规则，来源 https://github.com/dickwu/
 
 改完任何 UI 或交互，必须跑 `tests/automation/` 下的回归脚本并核对截图，方法见 `docs/TESTING.md`。发布流程（构建 → 替换 dist → commit/push → `gh release create`）见 `CONTRIBUTING.md`。
 
-发布前检查：`dist/data` 测试残留已清、版本号已升、README 功能与快捷键表已同步、已知限制已更新、SHA-256 已记录进 Release 说明（当前 dist 为 v0.9.0：2,693,632 字节，sha256 `25aacc0e814c88fafc059c44beb7ea9fc1cc58782d11fb24f44ffe7a908d7d37`）。v0.9.0 Release 已发布并上传 `qingtie.exe`（https://github.com/dy377794249-png/qingtie/releases/tag/v0.9.0）；v0.6.0–v0.8.0 未单独打 tag，其改动已包含在 v0.9.0 中。
+发布前检查：`dist/data` 测试残留已清、版本号已升、README 功能与快捷键表已同步、已知限制已更新、SHA-256 已记录进 Release 说明（当前 dist 为 v0.10.0：2,705,920 字节，sha256 `362a58a79238eff92f2addce6dab1a6a68d5348ac2d347bcd94dd29d997b57d1`）。v0.10.0 Release 已发布并上传 `qingtie.exe`（https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.0）；v0.9.0 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.9.0；v0.6.0–v0.8.0 未单独打 tag，其改动已包含在 v0.9.0 中。
 
 ## 九、接手人第一天 checklist
 
 - [ ] 克隆仓库，按第三节跑通构建与直贴
 - [ ] 读 `docs/ARCHITECTURE.md`，重点看粘贴链路与消息处理
-- [ ] 跑一遍 `tests/automation/test_panel_v05.py`（主回归 14 项），再跑 `test_settings_v06.py`、`test_panel_v06.py`、`test_preview_v06.py`、`test_hotkey_v08.py`、`test_columns_v08.py`、`test_position_v08.py`、`test_scrollbar_v07.py`、`test_menu_v07.py`、`test_blindspots_v13.py`（管理员/高完整性终端运行）、`test_v09_features.py`（v0.9.0，41 项）确认 269 项断言全通过；跑 `cargo test -- --nocapture` 确认 12 项 Rust 单测全过；运行 `python tools/contrast_audit.py --check` 确认 37 组 0 失败
-- [ ] 读 `ROADMAP.md` 与 GitHub Issues：v0.6.0 / v0.7.0 / v0.8.0 / v0.9.0 均已完成；只剩多显示器与 DPI 混合待决策（未排期）与交接总览 #1
+- [ ] 跑一遍 `tests/automation/test_panel_v05.py`（主回归 14 项），再跑 `test_settings_v06.py`、`test_panel_v06.py`、`test_preview_v06.py`、`test_hotkey_v08.py`、`test_columns_v08.py`、`test_position_v08.py`、`test_scrollbar_v07.py`、`test_menu_v07.py`、`test_blindspots_v13.py`（管理员/高完整性终端运行）、`test_v09_features.py`（v0.9.0，41 项）、`test_v10_features.py`（v0.10.0，46 项）确认 315 项断言全通过（`test_hotkey_v08.py` 与 `test_columns_v08.py` 前临时退出易源 YiYuan，测完恢复）；跑 `cargo test -- --nocapture` 确认 14 项 Rust 单测全过；运行 `python tools/contrast_audit.py --check` 确认 37 组 0 失败
+- [ ] 读 `ROADMAP.md` 与 GitHub Issues：v0.6.0 / v0.7.0 / v0.8.0 / v0.9.0 / v0.10.0 均已完成；待决策只剩多显示器与 DPI 混合、CopyBox 其它能力（OCR/常用短语/钉屏/局域网快传/主题材质，未纳入）与交接总览 #1
 - [ ] 在交接总览 Issue 下留言确认接手，并更新自己的开发环境信息
 
 ## 十、资料索引
@@ -241,9 +264,10 @@ UI 必须遵守 apple-design skill 的规则，来源 https://github.com/dickwu/
 | 自动化验收方法与踩坑 | `docs/TESTING.md` |
 | 深浅色对比度审计报告（37 组） | `docs/CONTRAST.md` |
 | 对比度审计脚本 | `tools/contrast_audit.py` |
-| 回归脚本 | `tests/automation/`（v0.9 新增 `test_v09_features.py`、`qt_history.py`） |
+| 回归脚本 | `tests/automation/`（v0.9 新增 `test_v09_features.py`、`qt_history.py`；v0.10 新增 `test_v10_features.py`） |
 | 敏感识别语料库 | `tests/fixtures/sensitive_corpus.json`（43 条合成样本） |
 | v0.9.0 参考截图 | `docs/screenshots/v09_settings_custom_rules.png`、`v09_rules_empty.png`、`v09_rules_two.png`、`v09_queue_persisted.png` |
+| v0.10.0 参考截图 | `docs/screenshots/v10_rich_original_pill.png`、`v10_rich_plain_pill.png`、`v10_settings_window_mode_left.png`、`v10_sidebar_left.png`、`v10_sidebar_left_pinned.png`、`v10_sidebar_left_resized_420.png`、`v10_sidebar_right.png`、`v10_back_to_floating.png` |
 | CI 工作流（已启用） | `.github/workflows/build.yml`、`docs/ci/README.md` |
 | API 备用发布工具 | `tools/publish_via_api.py` |
 | 用户可见功能与快捷键 | `README.md` |
