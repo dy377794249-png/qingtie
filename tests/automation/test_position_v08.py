@@ -1,11 +1,15 @@
-"""v0.8.0 验收（Issue #20）：呼出位置四选项（居中 / 鼠标指针 / 左侧 / 右侧）。
+"""v0.8.0 / v0.10.1 验收（Issue #20 + 设置精简）：浮窗位置仅保留「居中 / 鼠标」两项。
+
+v0.10.1 起左右侧边栏由「窗口形态」承担，浮窗位置删除「左侧 / 右侧」，
+旧配置 panel_pos=2/3 在启动时退回居中。
 
 用法：QINGTIE_EXE=<副本> QINGTIE_OUT=<输出目录> python tests/automation/test_position_v08.py
 """
 
-import ctypes, ctypes.wintypes as wt, os, sys, time
+import ctypes, ctypes.wintypes as wt, json, os, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import test_panel_v05 as b
 import test_settings_v06 as s
@@ -49,12 +53,11 @@ def open_settings_from_panel(panel):
 
 
 def click_pos(st, idx):
-    """设置通用组「面板位置」四段之一：0 居中/1 鼠标/2 左侧/3 右侧"""
+    """设置通用组「浮窗位置」两段之一：0 居中 / 1 鼠标（v0.10.1 起每段宽 64，与列表分栏对齐）"""
     l, t, r, bt = b.win_rect(st)
-    sw = (r - l) / dpi(st)
     sc = dpi(st)
-    # v0.10 起通用组新增「窗口形态」行（第 5 行），浮窗位置顺延到第 6 行（索引 5）
-    x = 440.0 + idx * 52.0
+    # 通用组：窗口形态第 5 行（索引 4），浮窗位置第 6 行（索引 5），y=320
+    x = 526.0 + idx * 64.0
     y = 320.0
     s.click_l(st, x, y, sc); time.sleep(0.45)
 
@@ -66,6 +69,14 @@ def press_esc_close_settings():
 def main():
     if not os.path.isfile(b.EXE):
         print("找不到被测 exe:", b.EXE); return 2
+
+    # 0) 静态核对：源码只保留「居中 / 鼠标」两段
+    with open(os.path.join(REPO, "src", "settings.rs"), encoding="utf-8") as f:
+        src = f.read()
+    b.check("设置源码浮窗位置只保留「居中 / 鼠标」两段，无左侧/右侧选项",
+            '&["居中", "鼠标"]' in src and '"屏幕左侧", "屏幕右侧"' not in src
+            and "pub seg_pos: [RECT; 2]" in src)
+
     s.kill_app(); s.clear_data(); s.launch(); time.sleep(0.6)
     for i in range(1, 6):
         s.set_text(f"位置样本 {i}"); time.sleep(0.28)
@@ -120,52 +131,39 @@ def main():
     b.shot(panel, "v08_pos_02_mouse_clamped")
     s.tap(0x1B); time.sleep(0.35)
 
-    # 3) 左侧（先把指针移到屏幕中部，避免面板落在右下角被系统输入法浮条遮挡）
+    # 3) 设置页点回「居中」，立即生效
     u.SetCursorPos(int(500 * sc), int(300 * sc)); time.sleep(0.15)
     panel = show_alt_v()
     st = open_settings_from_panel(panel)
-    click_pos(st, 2)
+    click_pos(st, 0)
     cfg = s.read_config()
-    b.check("设置页点击「左侧」写入 panel_pos=2", cfg.get("panel_pos") == 2, cfg.get("panel_pos"))
+    b.check("设置页点击「居中」写回 panel_pos=0", cfg.get("panel_pos") == 0, cfg.get("panel_pos"))
     press_esc_close_settings()
     u.SetCursorPos(int(700 * sc), int(400 * sc)); time.sleep(0.15)
     panel = show_alt_v()
     x, y, pw, ph, sc = panel_logical_rect(panel)
-    ey = wtp / sc + (H - ph) / 2.0
-    b.check("左侧模式：贴工作区左边缘 16 逻辑像素、垂直居中",
-            abs(x - 16.0) <= 2 and abs(y - ey) <= 2,
-            f"({x:.0f},{y:.0f}) exp=(16,{ey:.0f})")
-    b.shot(panel, "v08_pos_03_left")
+    b.check("切回居中后重新呼出：水平居中 + 垂直约 18% 工作区高度",
+            abs(x - ex) <= 2.0 and abs(y - ey) <= 3.0,
+            f"({x:.0f},{y:.0f}) exp=({ex:.0f},{ey:.0f})")
     s.tap(0x1B); time.sleep(0.35)
 
-    # 4) 右侧
+    # 4) 重新选「鼠标」，重启后保持
     panel = show_alt_v()
     st = open_settings_from_panel(panel)
-    click_pos(st, 3)
-    cfg = s.read_config()
-    b.check("设置页点击「右侧」写入 panel_pos=3", cfg.get("panel_pos") == 3, cfg.get("panel_pos"))
+    click_pos(st, 1)
     press_esc_close_settings()
-    u.SetCursorPos(int(700 * sc), int(400 * sc)); time.sleep(0.15)
-    panel = show_alt_v()
-    x, y, pw, ph, sc = panel_logical_rect(panel)
-    ex = W - 16.0 - pw
-    b.check("右侧模式：贴工作区右边缘 16 逻辑像素、垂直居中",
-            abs(x - ex) <= 2 and abs(y - ey) <= 2,
-            f"({x:.0f},{y:.0f}) exp=({ex:.0f},{ey:.0f})")
-    b.shot(panel, "v08_pos_04_right")
-    s.tap(0x1B); time.sleep(0.35)
-
-    # 5) 重启后保留右侧位置
     s.kill_app(); time.sleep(0.4); s.launch(); time.sleep(0.75)
     b.focus_target()
+    px, py = 260, 200
+    u.SetCursorPos(int(px * sc), int(py * sc)); time.sleep(0.2)
     panel = show_alt_v()
     x, y, pw, ph, sc = panel_logical_rect(panel)
-    b.check("重启后仍按已保存的右侧位置呼出",
-            abs(x - ex) <= 2 and abs(y - ey) <= 2, f"({x:.0f},{y:.0f})")
+    b.check("重启后仍按已保存的鼠标位置呼出",
+            abs(x - (px + 12)) <= 2 and abs(y - (py + 12)) <= 2,
+            f"({x:.0f},{y:.0f}) exp=({px + 12},{py + 12})")
 
-    # 6) 恢复默认设置：panel_pos 回到 0（居中）
+    # 5) 恢复默认设置：panel_pos 回到 0（居中）
     st = open_settings_from_panel(panel)
-    click_pos(st, 2)  # 先改成左侧
     s.click_l(st, s.nav_center(SW, 3)[0], s.nav_center(SW, 3)[1], dpi(st)); time.sleep(0.35)
     s.click_l(st, s.reset_x(SW), s.reset_cy(SW, 0), dpi(st)); time.sleep(0.5)
     dlg = s.wait_dialog("恢复默认设置")
@@ -177,11 +175,23 @@ def main():
     u.SetCursorPos(int(300 * sc), int(160 * sc)); time.sleep(0.15)
     panel = show_alt_v()
     x, y, pw, ph, sc = panel_logical_rect(panel)
-    ex = wl / sc + (W - pw) / 2.0
-    ey = wtp / sc + H * 0.18
     b.check("恢复默认后重新呼出回到屏幕居中位置",
             abs(x - ex) <= 2 and abs(y - ey) <= 3.0,
             f"({x:.0f},{y:.0f}) exp=({ex:.0f},{ey:.0f})")
+    s.tap(0x1B); time.sleep(0.3)
+
+    # 6) 旧配置 panel_pos=3（已移除的右侧）启动后退回居中，不崩溃也不贴右
+    s.kill_app(); s.clear_data()
+    with open(os.path.join(s.DATA, "config.json"), "w", encoding="utf-8") as f:
+        json.dump({"panel_pos": 3}, f)
+    s.launch(); b.focus_target()
+    u.SetCursorPos(int(900 * sc), int(300 * sc)); time.sleep(0.15)
+    panel = show_alt_v()
+    x, y, pw, ph, sc = panel_logical_rect(panel)
+    b.check("旧配置 panel_pos=3 启动后退回居中（不再贴右）",
+            abs(x - ex) <= 2.0 and abs(y - ey) <= 3.0,
+            f"({x:.0f},{y:.0f}) exp=({ex:.0f},{ey:.0f})")
+    b.shot(panel, "v08_pos_03_legacy_centered")
     s.tap(0x1B); time.sleep(0.3)
     s.kill_app()
     print("\n==== RESULT ====")

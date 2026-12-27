@@ -93,7 +93,7 @@ pub struct Config {
     /// 列表分栏：1 = 单栏竖排（默认），2 = 双栏竖排
     #[serde(default = "default_panel_cols")]
     pub panel_cols: u32,
-    /// 呼出位置：0 屏幕居中（默认）/ 1 鼠标指针 / 2 左侧 / 3 右侧（仅浮窗形态生效）
+    /// 浮窗位置：0 屏幕居中（默认）/ 1 鼠标指针（仅浮窗形态生效；左右位置由 window_mode 承担）
     #[serde(default)]
     pub panel_pos: u32,
     /// 窗口形态：0 标准浮窗（默认）/ 1 左侧边栏 / 2 右侧边栏
@@ -172,7 +172,8 @@ impl Config {
         if cfg.panel_cols != 1 && cfg.panel_cols != 2 {
             cfg.panel_cols = 1;
         }
-        if cfg.panel_pos > 3 {
+        // v0.10.1 起浮窗位置只保留 0 居中 / 1 鼠标；旧配置 2 左侧 / 3 右侧退回居中
+        if cfg.panel_pos > 1 {
             cfg.panel_pos = 0;
         }
         if cfg.window_mode > 2 {

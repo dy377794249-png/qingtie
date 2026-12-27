@@ -863,18 +863,6 @@ impl App {
                     let y = (pt.y + gap).min(b - h).max(t);
                     (x, y)
                 }
-                2 | 3 => {
-                    // 左侧 / 右侧：贴近目标显示器工作区左右边缘 16 逻辑像素，垂直居中
-                    let (l, t, r, b) = self.monitor_work_rect();
-                    let pad = ui::px(16.0, sc);
-                    let x = if self.config.panel_pos == 2 {
-                        (l + pad).min(r - w).max(l)
-                    } else {
-                        (r - pad - w).max(l)
-                    };
-                    let y = t + ((b - t - h) / 2).max(0);
-                    (x, y)
-                }
                 _ => {
                     // 屏幕居中（默认，保持原有水平居中 + 垂直 18% 行为）
                     let (left, top, right, bottom) = self.monitor_work_rect();
@@ -1647,9 +1635,9 @@ impl App {
             .position(|(m, v, _)| *m == self.config.hotkey_mods && *v == self.config.hotkey_vk)
     }
 
-    /// 设置页切换面板呼出位置：0 居中 / 1 鼠标 / 2 左侧 / 3 右侧
+    /// 设置页切换浮窗位置：0 居中 / 1 鼠标（左右位置由窗口形态的左右侧边栏承担）
     pub fn set_panel_pos(&mut self, pos: u32) {
-        if pos > 3 || self.config.panel_pos == pos {
+        if pos > 1 || self.config.panel_pos == pos {
             return;
         }
         self.config.panel_pos = pos;

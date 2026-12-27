@@ -58,7 +58,7 @@ const GAP: f32 = 10.0;
 pub const GROUP_COUNT: usize = 5;
 pub const GROUP_NAMES: [&str; GROUP_COUNT] = ["通用", "内容处理", "隐私", "存储与清理", "关于"];
 pub const GROUP_DESCS: [&str; GROUP_COUNT] = [
-    "呼出方式、快捷键预设、窗口形态、面板位置与分栏",
+    "呼出方式、快捷键预设、窗口形态、浮窗位置与分栏",
     "复制内容时自动做的整理与标记",
     "敏感信息在面板里的显示与留存",
     "历史保留多久、占用多少空间",
@@ -96,9 +96,9 @@ pub struct Layout {
     /// 窗口形态：标准浮窗 / 左侧边栏 / 右侧边栏
     pub row_mode: RECT,
     pub seg_mode: [RECT; 3],
-    /// 面板位置：居中 / 鼠标 / 左侧 / 右侧（仅浮窗形态生效）
+    /// 浮窗位置：居中 / 鼠标（仅浮窗形态生效）
     pub row_pos: RECT,
-    pub seg_pos: [RECT; 4],
+    pub seg_pos: [RECT; 2],
     /// 列表分栏：单栏 / 双栏
     pub row_cols: RECT,
     pub seg_cols: [RECT; 2],
@@ -474,7 +474,7 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
     let mut row_mode = RECT::default();
     let mut seg_mode = [RECT::default(); 3];
     let mut row_pos = RECT::default();
-    let mut seg_pos = [RECT::default(); 4];
+    let mut seg_pos = [RECT::default(); 2];
     let mut row_cols = RECT::default();
     let mut seg_cols = [RECT::default(); 2];
     let mut row_rules = RECT::default();
@@ -536,7 +536,7 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
             for (i, r) in seg_mode.iter_mut().enumerate() {
                 *r = pv[i];
             }
-            let pv = segs_n(row_pos, 4, 52.0);
+            let pv = segs_n(row_pos, 2, 64.0);
             for (i, r) in seg_pos.iter_mut().enumerate() {
                 *r = pv[i];
             }
@@ -880,13 +880,13 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
                 app.config.window_mode as usize,
                 s,
             );
-            // 面板位置（仅浮窗形态生效）
+            // 浮窗位置（仅浮窗形态生效）
             draw_label("浮窗位置", l.row_pos, l.seg_pos[0].left - ui::px(10.0, s), &app.fonts.body);
             draw_segment(
                 app,
                 hdc,
                 &l.seg_pos,
-                &["居中", "鼠标", "左侧", "右侧"],
+                &["居中", "鼠标"],
                 app.config.panel_pos as usize,
                 s,
             );
@@ -1466,12 +1466,12 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
             return;
         }
     }
-    // 面板呼出位置（浮窗形态）
+    // 浮窗位置（仅浮窗形态生效）
     for (i, seg) in l.seg_pos.iter().enumerate() {
         if hits(*seg, x, y) {
             app.set_panel_pos(i as u32);
-            let label = ["屏幕居中", "鼠标指针位置", "屏幕左侧", "屏幕右侧"][i];
-            app.settings_note = Some((format!("面板呼出位置已改为{label}"), false));
+            let label = ["屏幕居中", "鼠标指针位置"][i];
+            app.settings_note = Some((format!("浮窗位置已改为{label}"), false));
             invalidate(app);
             return;
         }
