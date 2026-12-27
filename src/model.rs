@@ -93,9 +93,15 @@ pub struct Config {
     /// 列表分栏：1 = 单栏竖排（默认），2 = 双栏竖排
     #[serde(default = "default_panel_cols")]
     pub panel_cols: u32,
-    /// 呼出位置：0 屏幕居中（默认）/ 1 鼠标指针 / 2 左侧 / 3 右侧
+    /// 呼出位置：0 屏幕居中（默认）/ 1 鼠标指针 / 2 左侧 / 3 右侧（仅浮窗形态生效）
     #[serde(default)]
     pub panel_pos: u32,
+    /// 窗口形态：0 标准浮窗（默认）/ 1 左侧边栏 / 2 右侧边栏
+    #[serde(default)]
+    pub window_mode: u32,
+    /// 侧边栏宽度（逻辑像素）；0 表示默认 360，范围 300–560
+    #[serde(default)]
+    pub sidebar_w: u32,
 }
 
 fn default_panel_cols() -> u32 {
@@ -122,6 +128,8 @@ impl Default for Config {
             panel_ext: false,
             panel_cols: 1,
             panel_pos: 0,
+            window_mode: 0,
+            sidebar_w: 0,
         }
     }
 }
@@ -166,6 +174,12 @@ impl Config {
         }
         if cfg.panel_pos > 3 {
             cfg.panel_pos = 0;
+        }
+        if cfg.window_mode > 2 {
+            cfg.window_mode = 0;
+        }
+        if cfg.sidebar_w != 0 && !(300..=560).contains(&cfg.sidebar_w) {
+            cfg.sidebar_w = 0;
         }
         cfg
     }
@@ -215,6 +229,15 @@ pub struct Entry {
     pub burn_at: u64,
     #[serde(default)]
     pub truncated: bool,
+    /// 富文本 HTML Format 原文（base64；空 = 无）
+    #[serde(default)]
+    pub rich_html: String,
+    /// 富文本 Rich Text Format 原文（base64；空 = 无）
+    #[serde(default)]
+    pub rich_rtf: String,
+    /// 该条默认按纯文本粘贴（false = 有富文本时按原格式粘贴）
+    #[serde(default)]
+    pub rich_plain: bool,
 }
 
 impl Entry {
@@ -228,6 +251,26 @@ impl Entry {
 
     pub fn is_text(&self) -> bool {
         self.kind == "text"
+    }
+
+    pub fn has_rich(&self) -> bool {
+        self.is_text() && (!self.rich_html.is_empty() || !self.rich_rtf.is_empty())
+    }
+
+    pub fn rich_html_bytes(&self) -> Option<Vec<u8>> {
+        if self.rich_html.is_empty() {
+            None
+        } else {
+            crate::rich::decode(&self.rich_html)
+        }
+    }
+
+    pub fn rich_rtf_bytes(&self) -> Option<Vec<u8>> {
+        if self.rich_rtf.is_empty() {
+            None
+        } else {
+            crate::rich::decode(&self.rich_rtf)
+        }
     }
 }
 
@@ -500,7 +543,10 @@ fn entry_size(e: &Entry) -> u64 {
     } else if e.is_file() {
         e.paths.iter().map(|p| p.len() as u64 + 1).sum()
     } else {
+        // 富文本以 base64 存储，按解码后的大致字节数计入容量
         e.text.len() as u64
+            + e.rich_html.len() as u64 * 3 / 4
+            + e.rich_rtf.len() as u64 * 3 / 4
     }
 }
 
@@ -610,6 +656,12 @@ impl Store {
             if entry.sensitive.is_empty() {
                 entry.sensitive = old.sensitive;
             }
+            // 重复复制同一段纯文本时不丢掉旧富文本；新内容自带富文本则用新的
+            if entry.rich_html.is_empty() && entry.rich_rtf.is_empty() {
+                entry.rich_html = old.rich_html;
+                entry.rich_rtf = old.rich_rtf;
+                entry.rich_plain = old.rich_plain;
+            }
             entry.id = old.id;
             // 保留原置顶状态；新规则要求置顶时可升级
             if !entry.pinned {
@@ -664,6 +716,19 @@ impl Store {
     }
 
     pub fn add_text(&mut self, raw: &str, app: &str, cfg: &Config) -> AddOutcome {
+        self.add_text_with_rich(raw, None, None, app, cfg)
+    }
+
+    /// 写入文本条目，同时保留可选的 HTML Format / Rich Text Format 原始字节。
+    /// 超过上限或纯文本被截断时只保存纯文本，避免富文本和截断后的正文不匹配。
+    pub fn add_text_with_rich(
+        &mut self,
+        raw: &str,
+        html: Option<&[u8]>,
+        rtf: Option<&[u8]>,
+        app: &str,
+        cfg: &Config,
+    ) -> AddOutcome {
         let mut out = AddOutcome::default();
         let mut text = raw.to_string();
         if cfg.clean_links {
@@ -678,6 +743,21 @@ impl Store {
             out.changed = false;
             return out;
         }
+        let keep_rich = !out.truncated;
+        let rich_html = if keep_rich {
+            html.filter(|b| !b.is_empty() && b.len() <= crate::rich::MAX_RICH_BYTES)
+                .map(crate::rich::encode)
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let rich_rtf = if keep_rich {
+            rtf.filter(|b| !b.is_empty() && b.len() <= crate::rich::MAX_RICH_BYTES)
+                .map(crate::rich::encode)
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let sensitive_labels = sensitive::detect(&text);
         let (mut tags, auto_pin) = if cfg.auto_rules {
             rules::classify(app, "text", &text, &cfg.custom_rules)
@@ -714,6 +794,9 @@ impl Store {
             sensitive: sensitive_labels,
             burn_at,
             truncated: out.truncated,
+            rich_html,
+            rich_rtf,
+            rich_plain: false,
         };
         out.changed = self.insert_or_bump(entry);
         out
@@ -736,12 +819,19 @@ impl Store {
         let now = now_ms();
         let truncated = raw.len() > MAX_TEXT_BYTES;
         let hash = fnv1a(text.as_bytes());
+        let text_changed = self.entries[pos].text != text;
         let entry = &mut self.entries[pos];
         entry.text = text;
         entry.hash = hash;
         entry.sensitive = sensitive_labels;
         entry.tags = tags;
         entry.truncated = truncated;
+        // 预览里改过纯文本后，原富文本不再与正文一致，直接丢弃
+        if text_changed {
+            entry.rich_html.clear();
+            entry.rich_rtf.clear();
+            entry.rich_plain = false;
+        }
         if !entry.sensitive.is_empty() && cfg.burn_secs > 0 && entry.burn_at == 0 {
             entry.burn_at = now + cfg.burn_secs as u64 * 1000;
         }
@@ -781,6 +871,9 @@ impl Store {
                 sensitive: Vec::new(),
                 burn_at: 0,
                 truncated: false,
+                rich_html: String::new(),
+                rich_rtf: String::new(),
+                rich_plain: false,
             };
             return self.insert_or_bump(entry);
         }
@@ -808,6 +901,9 @@ impl Store {
             sensitive: Vec::new(),
             burn_at: 0,
             truncated: false,
+            rich_html: String::new(),
+            rich_rtf: String::new(),
+            rich_plain: false,
         };
         self.insert_or_bump(entry)
     }
@@ -842,6 +938,9 @@ impl Store {
             sensitive: Vec::new(),
             burn_at: 0,
             truncated: false,
+            rich_html: String::new(),
+            rich_rtf: String::new(),
+            rich_plain: false,
         };
         self.insert_or_bump(entry)
     }
@@ -875,6 +974,9 @@ impl Store {
             sensitive: Vec::new(),
             burn_at: 0,
             truncated: false,
+            rich_html: String::new(),
+            rich_rtf: String::new(),
+            rich_plain: false,
         };
         self.insert_or_bump(entry)
     }
@@ -885,6 +987,18 @@ impl Store {
             e.pinned_at = if e.pinned { now_ms() } else { 0 };
             self.save();
         }
+    }
+
+    /// 切换某条文本的默认粘贴格式；没有富文本时返回 None
+    pub fn toggle_rich_plain(&mut self, id: u64) -> Option<bool> {
+        let e = self.entries.iter_mut().find(|e| e.id == id && e.is_text())?;
+        if !e.has_rich() {
+            return None;
+        }
+        e.rich_plain = !e.rich_plain;
+        let plain = e.rich_plain;
+        self.save();
+        Some(plain)
     }
 
     /// 到期自动清除“阅后即焚”条目（敏感内容定时清除）

@@ -5,6 +5,7 @@ mod img;
 mod menu;
 mod model;
 mod preview;
+mod rich;
 mod rules;
 mod rulesdlg;
 mod secure;
@@ -20,7 +21,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE,
     DWMWCP_ROUND,
@@ -57,13 +58,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateIconFromResourceEx, CreateWindowExW,
     DefWindowProcW, DestroyWindow, DispatchMessageW, GetAncestor, GetClassNameW,
     GetClientRect, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
     IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MessageBoxW, PostMessageW, PostQuitMessage,
     RegisterClassW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
     ShowWindow, TranslateMessage, CS_DROPSHADOW, EN_CHANGE, GA_ROOT, GWLP_USERDATA,
     GWLP_WNDPROC, HICON, HWND_TOPMOST, IDC_ARROW, IDC_SIZENS, IDC_SIZENESW, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, IDYES, LR_DEFAULTCOLOR,
     MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MINMAXINFO, MSG,
-    GUITHREADINFO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    GUITHREADINFO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR,
     WM_CLIPBOARDUPDATE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
     WM_CAPTURECHANGED,
@@ -89,7 +90,13 @@ pub const WM_MENU_DONE: u32 = WM_APP + 6;
 const EM_SETLIMITTEXT: u32 = 0x00C5;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_STATUS: usize = 1;
+const TIMER_EDGE: usize = 2;
 const UNDO_WINDOW_MS: u64 = 5000;
+/// 侧边栏边缘悬停热区、唤出停留与移开收起的时长（毫秒）
+const SIDEBAR_EDGE_ZONE: f32 = 6.0;
+const SIDEBAR_ARM_ZONE: f32 = 24.0;
+const SIDEBAR_EDGE_DELAY_MS: u64 = 120;
+const SIDEBAR_RETRACT_MS: u64 = 320;
 /// 粘贴队列持久化文件（Issue #14，只存有序的历史条目 id 引用）
 const QUEUE_FILE: &str = "queue.json";
 
@@ -106,6 +113,13 @@ fn panel_resize_hit(app: &App, x: i32, y: i32) -> i32 {
         return 0;
     }
     let b = ui::px(6.0, app.scale).max(3);
+    // 侧边栏形态：只允许拖内侧竖边改宽度（左栏拖右边 / 右栏拖左边），高度锁工作区
+    if app.config.window_mode != 0 {
+        if app.config.window_mode == 1 {
+            return if x >= w - b { 11 } else { 0 };
+        }
+        return if x < b { 10 } else { 0 };
+    }
     let left = x < b;
     let right = x >= w - b;
     let top = y < b;
@@ -244,6 +258,18 @@ pub struct App {
     pub rules_enabled: bool,
     pub rules_scroll: usize,
     pub rules_msg: Option<(String, bool)>,
+    /// 最近一次绘制的富文本胶囊命中区（过滤后位置, 客户区矩形）
+    pub rich_pill_rects: RefCell<Vec<(usize, RECT)>>,
+    /// 侧边栏是否固定展开（固定后鼠标移开不自动收起，运行期状态）
+    pub sidebar_pinned: bool,
+    /// 鼠标进入过面板后再移出，才开始自动收起倒计时
+    pub sidebar_mouse_entered: bool,
+    /// 收起后需要先把鼠标移离边缘热区，才允许再次悬停唤出
+    pub sidebar_armed: bool,
+    pub sidebar_edge_since: Option<u64>,
+    pub sidebar_outside_since: Option<u64>,
+    /// 当前侧边栏所贴显示器的工作区（物理像素）
+    pub sidebar_work: (i32, i32, i32, i32),
 }
 
 /// 验收用工作区覆盖：QINGTIE_FORCE_WORK_AREA=宽x高（逻辑像素），模拟小屏/高缩放或大屏
@@ -257,6 +283,9 @@ fn forced_work_area() -> Option<(f32, f32)> {
 impl App {
     /// 当前列表分栏数
     pub fn grid_cols(&self) -> usize {
+        if self.config.window_mode != 0 {
+            return 1;
+        }
         if self.config.panel_cols == 2 {
             2
         } else {
@@ -309,9 +338,57 @@ impl App {
         ((r - l) as f32 / self.scale, (b - t) as f32 / self.scale)
     }
 
+    /// 鼠标所在显示器的工作区（物理像素）
+    fn work_rect_at_cursor() -> (i32, i32, i32, i32) {
+        unsafe {
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            Self::work_rect_of_monitor(mon)
+        }
+    }
+
+    /// 下一次侧边栏呼出时应贴住的显示器：跟随鼠标所在屏；测试可强制虚拟工作区
+    fn sidebar_work_rect_at_cursor(&self) -> (i32, i32, i32, i32) {
+        if let Some((wl, wh)) = forced_work_area() {
+            return (0, 0, ui::px(wl, self.scale), ui::px(wh, self.scale));
+        }
+        Self::work_rect_at_cursor()
+    }
+
+    /// 当前侧边栏所贴显示器的工作区（已显示后固定在该屏，避免鼠标跨屏导致窗口跳动）
+    fn sidebar_work_rect(&self) -> (i32, i32, i32, i32) {
+        if forced_work_area().is_some() {
+            return self.sidebar_work_rect_at_cursor();
+        }
+        let (l, t, r, b) = self.sidebar_work;
+        if r > l && b > t {
+            (l, t, r, b)
+        } else {
+            Self::work_rect_at_cursor()
+        }
+    }
+
     /// 面板当前应有的尺寸（物理像素）：记忆尺寸优先，否则标准/扩展视图默认，并按工作区收敛
     pub fn panel_dimensions(&self, count: usize) -> (i32, i32) {
         let sc = self.scale;
+        // 侧边栏形态：贴边全高、宽度 300–560 逻辑像素（记住拖拽宽度），固定单栏
+        if self.config.window_mode != 0 {
+            let (l, t, r, b) = self.sidebar_work_rect();
+            let phys_w = (r - l).max(1);
+            let work_logical_w = phys_w as f32 / sc;
+            let max_w = (work_logical_w - 24.0).max(ui::SIDEBAR_MIN_W).min(ui::SIDEBAR_MAX_W);
+            let min_w = ui::SIDEBAR_MIN_W.min(max_w);
+            let lw = if self.config.sidebar_w != 0 {
+                self.config.sidebar_w as f32
+            } else {
+                ui::SIDEBAR_W
+            };
+            let lw = lw.clamp(min_w, max_w);
+            let w = ui::px(lw, sc).clamp(1, phys_w);
+            let h = (b - t).max(1);
+            return (w, h);
+        }
         let (wl, wh) = self.work_logical();
         let cols = self.grid_cols();
         let min_w = if cols == 2 { ui::PANEL_MIN_W_COL2 } else { ui::PANEL_MIN_W };
@@ -755,6 +832,25 @@ impl App {
         unsafe {
             let (w, h) = self.panel_dimensions(self.filtered.len());
             let sc = self.scale;
+            // 侧边栏形态：紧贴工作区所选侧边（0 间隙）、顶部对齐、占满工作区高度
+            if self.config.window_mode != 0 {
+                let (l, t, r, _b) = self.sidebar_work_rect();
+                let x = if self.config.window_mode == 1 {
+                    l
+                } else {
+                    (r - w).max(l)
+                };
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    x,
+                    t,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                return;
+            }
             let (x, y) = match self.config.panel_pos {
                 1 => {
                     // 鼠标指针位置：出现在指针右下方 12 逻辑像素，并完整钳制在指针所在显示器工作区内
@@ -802,7 +898,16 @@ impl App {
     }
 
     fn show_panel(&mut self) {
+        self.show_panel_ex(true);
+    }
+
+    /// 呼出面板：activate=false 用于侧边栏边缘悬停唤出，不抢当前应用焦点，点击面板后再激活。
+    fn show_panel_ex(&mut self, activate: bool) {
         unsafe {
+            if self.config.window_mode != 0 {
+                // 每次呼出都贴到鼠标当前所在显示器，随后固定在这一次的屏幕
+                self.sidebar_work = self.sidebar_work_rect_at_cursor();
+            }
             let fg = GetForegroundWindow();
             if is_usable_target(fg, self.hwnd, self.edit) {
                 self.target_hwnd = fg;
@@ -818,11 +923,16 @@ impl App {
             self.scroll = 0;
             self.hover = None;
             self.hover_action = None;
+            self.sidebar_mouse_entered = false;
+            self.sidebar_outside_since = None;
+            self.sidebar_edge_since = None;
             self.refresh_list();
             self.reposition();
-            let _ = ShowWindow(self.hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(self.hwnd);
-            let _ = SetFocus(Some(self.edit));
+            let _ = ShowWindow(self.hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
+            if activate {
+                let _ = SetForegroundWindow(self.hwnd);
+                let _ = SetFocus(Some(self.edit));
+            }
             self.invalidate();
             let _ = UpdateWindow(self.hwnd);
         }
@@ -834,6 +944,146 @@ impl App {
         }
         self.hover = None;
         self.hover_action = None;
+        self.sidebar_mouse_entered = false;
+        self.sidebar_outside_since = None;
+        self.sidebar_edge_since = None;
+        // 隐藏后必须先离开边缘热区才重新允许悬停唤出，避免刚收起就弹回来
+        self.sidebar_armed = false;
+    }
+
+    fn sidebar_overlay_open(&self) -> bool {
+        if self.in_menu {
+            return true;
+        }
+        unsafe {
+            let vis = |h: HWND| !h.0.is_null() && IsWindowVisible(h).as_bool();
+            vis(self.settings_hwnd)
+                || vis(self.preview_hwnd)
+                || vis(self.menu_hwnd)
+                || vis(self.rules_hwnd)
+        }
+    }
+
+    /// 侧边栏边缘轮询（50ms）：隐藏时检测贴边悬停唤出；显示时未固定则检测鼠标移开自动收起
+    fn tick_sidebar_edge(&mut self) {
+        if self.config.window_mode == 0 {
+            return;
+        }
+        if self.sidebar_overlay_open() {
+            self.sidebar_edge_since = None;
+            return;
+        }
+        unsafe {
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_err() {
+                return;
+            }
+            let (l, t, r, b) = self.sidebar_work_rect_at_cursor();
+            let sc = self.scale;
+            let zone = ui::px(SIDEBAR_EDGE_ZONE, sc).max(3);
+            let arm_zone = ui::px(SIDEBAR_ARM_ZONE, sc).max(zone + 4);
+            let in_edge = (if self.config.window_mode == 1 {
+                pt.x <= l + zone - 1
+            } else {
+                pt.x >= r - zone
+            }) && pt.y >= t
+                && pt.y < b;
+            let near_edge = (if self.config.window_mode == 1 {
+                pt.x <= l + arm_zone - 1
+            } else {
+                pt.x >= r - arm_zone
+            }) && pt.y >= t
+                && pt.y < b;
+            let now = model::now_ms();
+            let visible = IsWindowVisible(self.hwnd).as_bool();
+
+            if !visible {
+                if !near_edge {
+                    self.sidebar_armed = true;
+                }
+                if !self.sidebar_armed {
+                    self.sidebar_edge_since = None;
+                    return;
+                }
+                if in_edge {
+                    let since = *self.sidebar_edge_since.get_or_insert(now);
+                    if now.saturating_sub(since) >= SIDEBAR_EDGE_DELAY_MS {
+                        self.sidebar_edge_since = None;
+                        self.sidebar_armed = false;
+                        self.show_panel_ex(false);
+                    }
+                } else {
+                    self.sidebar_edge_since = None;
+                }
+                return;
+            }
+
+            self.sidebar_edge_since = None;
+            if self.sidebar_pinned {
+                self.sidebar_outside_since = None;
+                return;
+            }
+            if self.panel_scroll_drag.is_some() || self.panel_resize_start.is_some() {
+                self.sidebar_outside_since = None;
+                return;
+            }
+            let mut wr = windows::Win32::Foundation::RECT::default();
+            let inside = GetWindowRect(self.hwnd, &mut wr).is_ok()
+                && pt.x >= wr.left
+                && pt.x < wr.right
+                && pt.y >= wr.top
+                && pt.y < wr.bottom;
+            if inside {
+                self.sidebar_mouse_entered = true;
+                self.sidebar_outside_since = None;
+            } else if self.sidebar_mouse_entered {
+                let since = *self.sidebar_outside_since.get_or_insert(now);
+                if now.saturating_sub(since) >= SIDEBAR_RETRACT_MS {
+                    self.hide_panel();
+                }
+            }
+        }
+    }
+
+    fn sync_edge_timer(&self) {
+        unsafe {
+            if self.config.window_mode != 0 {
+                SetTimer(Some(self.hwnd), TIMER_EDGE, 50, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TIMER_EDGE);
+            }
+        }
+    }
+
+    /// 切换窗口形态：0 标准浮窗 / 1 左侧边栏 / 2 右侧边栏
+    pub fn set_window_mode(&mut self, mode: u32) {
+        if mode > 2 || self.config.window_mode == mode {
+            return;
+        }
+        self.config.window_mode = mode;
+        self.config.save(&self.store.data_dir);
+        self.sidebar_pinned = false;
+        self.sidebar_mouse_entered = false;
+        self.sidebar_armed = true;
+        self.sidebar_edge_since = None;
+        self.sidebar_outside_since = None;
+        self.sync_edge_timer();
+        self.refresh_list();
+        self.invalidate();
+    }
+
+    pub fn toggle_sidebar_pin(&mut self) {
+        if self.config.window_mode == 0 {
+            return;
+        }
+        self.sidebar_pinned = !self.sidebar_pinned;
+        self.sidebar_outside_since = None;
+        if self.sidebar_pinned {
+            self.set_status("侧边栏已固定 · 鼠标移开不自动收起");
+        } else {
+            self.set_status("侧边栏已取消固定 · 鼠标移开后自动收起");
+        }
+        self.invalidate();
     }
 
     fn dismiss_panel(&mut self) {
@@ -862,7 +1112,7 @@ impl App {
         }
     }
 
-    pub fn clipboard_put(&mut self, entry: &Entry) -> bool {
+    pub fn clipboard_put(&mut self, entry: &Entry, force_plain: bool) -> bool {
         let ok = if entry.is_file() {
             clipboard::set_files_clipboard(self.hwnd, &entry.paths)
         } else if entry.is_image() {
@@ -903,7 +1153,25 @@ impl App {
                 Err(_) => false,
             }
         } else {
-            clipboard::set_text_clipboard(self.hwnd, &entry.text)
+            // 原格式粘贴：同时写入纯文本 + HTML Format / Rich Text Format；
+            // Shift+Enter 强制纯文本，或卡片胶囊切到“纯文本”时只写 CF_UNICODETEXT。
+            let use_rich = !force_plain && !entry.rich_plain && entry.has_rich();
+            if use_rich {
+                let html = entry.rich_html_bytes();
+                let rtf = entry.rich_rtf_bytes();
+                if html.is_some() || rtf.is_some() {
+                    clipboard::set_text_with_rich_clipboard(
+                        self.hwnd,
+                        &entry.text,
+                        html.as_deref(),
+                        rtf.as_deref(),
+                    )
+                } else {
+                    clipboard::set_text_clipboard(self.hwnd, &entry.text)
+                }
+            } else {
+                clipboard::set_text_clipboard(self.hwnd, &entry.text)
+            }
         };
         if ok {
             unsafe {
@@ -994,7 +1262,7 @@ impl App {
         }
     }
 
-    /// plain = true 对应 Shift+Enter（仅纯文本）；当前条目本身即按 CF_UNICODETEXT 写入
+    /// plain = true 对应 Shift+Enter（强制仅纯文本）；否则遵循卡片胶囊“原格式/纯文本”
     fn paste_at(&mut self, filtered_pos: usize, plain: bool) {
         if filtered_pos >= self.filtered.len() {
             return;
@@ -1003,10 +1271,9 @@ impl App {
         let target = self.target_hwnd;
         let focus = self.target_focus;
         self.hide_panel();
-        if self.clipboard_put(&entry) {
+        if self.clipboard_put(&entry, plain) {
             self.restore_target(target, focus, true);
         }
-        let _ = plain;
         self.reset_search_input();
     }
 
@@ -1018,7 +1285,7 @@ impl App {
         let target = self.target_hwnd;
         let focus = self.target_focus;
         self.hide_panel();
-        if self.clipboard_put(&entry) {
+        if self.clipboard_put(&entry, false) {
             self.restore_target(target, focus, false);
         }
         self.reset_search_input();
@@ -1028,7 +1295,7 @@ impl App {
         let target = self.target_hwnd;
         let focus = self.target_focus;
         self.hide_panel();
-        if self.clipboard_put(entry) {
+        if self.clipboard_put(entry, false) {
             self.restore_target(target, focus, false);
         }
         self.reset_search_input();
@@ -1291,8 +1558,14 @@ impl App {
                 return;
             };
             let changed = match clip {
-                Clip::Text(text) => {
-                    let outcome = self.store.add_text(&text, &app_name, &self.config);
+                Clip::Text { text, html, rtf } => {
+                    let outcome = self.store.add_text_with_rich(
+                        &text,
+                        html.as_deref(),
+                        rtf.as_deref(),
+                        &app_name,
+                        &self.config,
+                    );
                     if outcome.changed {
                         if outcome.truncated && IsWindowVisible(self.hwnd).as_bool() {
                             self.status = Some((
@@ -1626,7 +1899,7 @@ impl App {
 
     pub fn queue_paste_next(&mut self) {
         let visible = unsafe { IsWindowVisible(self.hwnd).as_bool() };
-        let Some(entry) = self.queue.pop_front() else {
+        let Some(mut entry) = self.queue.pop_front() else {
             if visible {
                 self.set_status("粘贴队列为空");
             } else {
@@ -1637,6 +1910,10 @@ impl App {
             return;
         };
         self.queue_save();
+        // 队列里存的是入队时的副本；贴出前按 id 取历史里的最新版本（保留最新原文/富文本）
+        if let Some(cur) = self.store.entries.iter().find(|e| e.id == entry.id) {
+            entry = cur.clone();
+        }
         unsafe {
             wait_hotkey_released();
         }
@@ -1652,7 +1929,7 @@ impl App {
                 self.target_hwnd
             }
         };
-        if self.clipboard_put(&entry) {
+        if self.clipboard_put(&entry, false) {
             self.restore_target(target, HWND(ptr::null_mut()), true);
         }
         self.update_tray_tip();
@@ -1707,6 +1984,21 @@ impl App {
             let id = self.store.entries[idx].id;
             self.toggle_reveal_id(id);
         }
+    }
+
+    /// 点击卡片上的“原格式/纯文本”胶囊：只改粘贴格式，不触发粘贴
+    fn toggle_rich_plain_at(&mut self, filtered_pos: usize) {
+        let Some(&idx) = self.filtered.get(filtered_pos) else {
+            return;
+        };
+        let id = self.store.entries[idx].id;
+        match self.store.toggle_rich_plain(id) {
+            Some(true) => self.set_status("该条已改为纯文本粘贴 · 再点胶囊可切回原格式"),
+            Some(false) => self.set_status("该条已改为原格式粘贴 · 再点胶囊可切换纯文本"),
+            None => return,
+        }
+        self.refresh_list();
+        self.invalidate();
     }
 
     fn preview_selected(&mut self) {
@@ -1863,6 +2155,13 @@ impl App {
         }
         self.config = Config::default();
         self.config.save(&self.store.data_dir);
+        // 窗口形态回默认浮窗，清理侧边栏运行期状态与边缘轮询
+        self.sidebar_pinned = false;
+        self.sidebar_mouse_entered = false;
+        self.sidebar_armed = true;
+        self.sidebar_edge_since = None;
+        self.sidebar_outside_since = None;
+        self.sync_edge_timer();
         // 热键回到默认 Alt+V：注销当前热键后按新配置重新注册
         self.suspend_hotkey();
         self.resume_hotkey();
@@ -2374,6 +2673,8 @@ unsafe extern "system" fn wnd_proc(
         WM_TIMER => {
             if wparam.0 == TIMER_STATUS {
                 app.tick_status();
+            } else if wparam.0 == TIMER_EDGE {
+                app.tick_sidebar_edge();
             }
             LRESULT(0)
         }
@@ -2406,6 +2707,10 @@ unsafe extern "system" fn wnd_proc(
             let _ = GetClientRect(hwnd, &mut cr);
             let cw = (cr.right - cr.left).max(1);
             // 拖拽滚动条滑块：按抓取偏移反推首条下标
+            if app.config.window_mode != 0 {
+                app.sidebar_mouse_entered = true;
+                app.sidebar_outside_since = None;
+            }
             if let Some(grab) = app.panel_scroll_drag {
                 if let Some(sb) = ui::panel_scrollbar(app, cw) {
                     let target = ui::scroll_from_thumb_top(
@@ -2437,6 +2742,8 @@ unsafe extern "system" fn wnd_proc(
                 Some((usize::MAX, 1))
             } else if ui::hit_cols(app, x, y, cr.bottom - cr.top) {
                 Some((usize::MAX, 2))
+            } else if ui::hit_pin(app, x, y, cr.bottom - cr.top) {
+                Some((usize::MAX, 3))
             } else {
                 None
             };
@@ -2491,6 +2798,10 @@ unsafe extern "system" fn wnd_proc(
             }
             if ui::hit_clear(app, x, y) {
                 app.clear_query();
+            } else if let Some(fi) = ui::hit_rich_pill(app, x, y) {
+                app.toggle_rich_plain_at(fi);
+                // 点击胶囊后把焦点还给搜索框，保证 Enter/方向键继续可用
+                let _ = SetFocus(Some(app.edit));
             } else if let Some(i) = ui::hit_filter(app, x, y) {
                 app.set_filter(i);
                 let _ = SetFocus(Some(app.edit));
@@ -2498,6 +2809,8 @@ unsafe extern "system" fn wnd_proc(
                 app.toggle_extended_view();
             } else if ui::hit_cols(app, x, y, ch) {
                 app.toggle_cols_view();
+            } else if ui::hit_pin(app, x, y, ch) {
+                app.toggle_sidebar_pin();
             } else if ui::hit_settings(app, x, y, ch) {
                 app.open_settings();
             } else if let Some((row, a)) = ui::row_action_at(app, x, y) {
@@ -2569,6 +2882,21 @@ unsafe extern "system" fn wnd_proc(
         WM_GETMINMAXINFO => {
             let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
             let sc = app.scale;
+            if app.config.window_mode != 0 {
+                // 侧边栏：宽 300–560 逻辑像素可拖，高度锁死为工作区全高
+                let (l, t, r, b) = app.sidebar_work_rect();
+                let phys_w = (r - l).max(1);
+                let min_w = ui::px(ui::SIDEBAR_MIN_W, sc).min(phys_w);
+                let max_w = ui::px(ui::SIDEBAR_MAX_W, sc)
+                    .min((phys_w - ui::px(24.0, sc)).max(min_w))
+                    .max(min_w);
+                let h = (b - t).max(1);
+                mmi.ptMinTrackSize.x = min_w;
+                mmi.ptMinTrackSize.y = h;
+                mmi.ptMaxTrackSize.x = max_w;
+                mmi.ptMaxTrackSize.y = h;
+                return LRESULT(0);
+            }
             let (wl, wh) = app.work_logical();
             let min_w = if app.grid_cols() == 2 { ui::PANEL_MIN_W_COL2 } else { ui::PANEL_MIN_W };
             let max_w = (wl - 16.0).max(min_w).min(ui::PANEL_MAX_W);
@@ -2587,7 +2915,16 @@ unsafe extern "system" fn wnd_proc(
             let start = app.panel_resize_start.take();
             let (w, h) = (app.client_w, app.client_h);
             if let Some((sw, sh)) = start {
-                if (sw != w || sh != h) && w > 0 && h > 0 {
+                if app.config.window_mode != 0 {
+                    if sw != w && w > 0 {
+                        let nw = ((w as f32 / app.scale).round() as u32)
+                            .clamp(ui::SIDEBAR_MIN_W as u32, ui::SIDEBAR_MAX_W as u32);
+                        app.config.sidebar_w = nw;
+                        app.config.save(&app.store.data_dir);
+                        app.relayout();
+                        app.reposition();
+                    }
+                } else if (sw != w || sh != h) && w > 0 && h > 0 {
                     app.config.panel_w = (w as f32 / app.scale).round() as u32;
                     app.config.panel_h = (h as f32 / app.scale).round() as u32;
                     app.config.save(&app.store.data_dir);
@@ -2696,7 +3033,9 @@ unsafe extern "system" fn wnd_proc(
             // 失去激活时收起面板（打开右键菜单期间除外）
             if msg == windows::Win32::UI::WindowsAndMessaging::WM_ACTIVATE {
                 let active = (wparam.0 & 0xFFFF) as u32;
-                if active == 0 && !app.in_menu && IsWindowVisible(hwnd).as_bool() {
+                // 侧边栏固定展开时，点击其他窗口不自动收起；浮窗与未固定的侧边栏仍按原逻辑收起
+                let pinned_sidebar = app.config.window_mode != 0 && app.sidebar_pinned;
+                if active == 0 && !app.in_menu && !pinned_sidebar && IsWindowVisible(hwnd).as_bool() {
                     app.hide_panel();
                 }
                 return LRESULT(0);
@@ -2894,6 +3233,13 @@ fn main() {
             rules_enabled: true,
             rules_scroll: 0,
             rules_msg: None,
+            rich_pill_rects: RefCell::new(Vec::new()),
+            sidebar_pinned: false,
+            sidebar_mouse_entered: false,
+            sidebar_armed: true,
+            sidebar_edge_since: None,
+            sidebar_outside_since: None,
+            sidebar_work: (0, 0, 0, 0),
         });
         let app_ptr: *mut App = &mut *boxed;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
@@ -2985,6 +3331,7 @@ fn main() {
             b'V' as u32,
         );
         app.queue_load();
+        app.sync_edge_timer();
         app.update_tray_tip();
         app.refresh_list();
 

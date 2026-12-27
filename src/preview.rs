@@ -729,7 +729,7 @@ pub unsafe fn close(app: &mut App, action: u8) {
     let focus = app.target_focus;
     if action == 1 || action == 2 {
         if let Some(entry) = chosen {
-            let ok = app.clipboard_put(&entry);
+            let ok = app.clipboard_put(&entry, false);
             if ok {
                 app.restore_target(target, focus, action == 2);
                 return;

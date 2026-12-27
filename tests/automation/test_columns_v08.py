@@ -194,8 +194,9 @@ def main():
     b.check("从双栏扩展面板打开设置窗口", bool(st and u.IsWindowVisible(st)))
     if st:
         # 设置页通用组「列表分栏」第二段（双栏）当前选中；点第一段「单栏」
+        # v0.10 起通用组新增「窗口形态」行（第 5 行），列表分栏顺延到第 7 行（索引 6）
         x_cols0 = (sw - 24.0 - 14.0) - 2 * 64.0 + 32.0
-        y_cols = 78.0 + 5 * 44.0 + 22.0
+        y_cols = 78.0 + 6 * 44.0 + 22.0
         s.click_l(st, x_cols0, y_cols, ssc); time.sleep(0.5)
         cfg = s.read_config()
         b.check("设置页切换「单栏」写入 panel_cols=1", cfg.get("panel_cols") == 1, cfg.get("panel_cols"))

@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Gdi::{
     HGDIOBJ, RoundRect, SelectClipRgn, SelectObject, SetBkMode, SetBrushOrgEx, SetStretchBltMode,
     SetTextColor, StretchDIBits, BITMAPINFO, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_CHARSET,
     DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, HALFTONE, NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS,
+    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, HALFTONE, NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS,
     PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
@@ -199,6 +199,10 @@ pub const PANEL_MIN_W: f32 = 460.0;
 pub const PANEL_MIN_W_COL2: f32 = 760.0;
 pub const PANEL_MAX_W: f32 = 1100.0;
 pub const PANEL_MIN_H: f32 = 220.0;
+/// 侧边栏窗口形态：默认宽 360、可拖到 300–560 逻辑像素，贴边全高
+pub const SIDEBAR_W: f32 = 360.0;
+pub const SIDEBAR_MIN_W: f32 = 300.0;
+pub const SIDEBAR_MAX_W: f32 = 560.0;
 /// 双栏卡片之间的水平间距（逻辑像素）
 const COL_GAP: f32 = 8.0;
 const PAD: f32 = 12.0;
@@ -278,6 +282,10 @@ pub fn clear_center(client_w: i32, scale: f32) -> (i32, i32) {
 
 /// 当前列表分栏数（1 单栏 / 2 双栏）
 pub fn grid_cols(app: &App) -> usize {
+    // 侧边栏形态固定单栏，避免窄栏里挤双列卡片
+    if app.config.window_mode != 0 {
+        return 1;
+    }
     if app.config.panel_cols == 2 {
         2
     } else {
@@ -428,34 +436,48 @@ pub fn row_action_at(app: &App, x: i32, y: i32) -> Option<(usize, usize)> {
     None
 }
 
+/// 命中卡片上的“原格式/纯文本”胶囊，返回过滤后下标
+pub fn hit_rich_pill(app: &App, x: i32, y: i32) -> Option<usize> {
+    app.rich_pill_rects
+        .borrow()
+        .iter()
+        .find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+        .map(|(fi, _)| *fi)
+}
+
 /// 内容区右边界（预留操作区）
 pub fn content_right(j: usize, col: usize, cols: usize, client_w: i32, scale: f32) -> i32 {
     let rr = cell_rect(j, col, cols, client_w, scale);
     rr.right - px(12.0 + ACTION_AREA_W, scale)
 }
 
-/// footer 设置按钮
-pub fn settings_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
+/// footer 设置按钮（右侧边栏贴近屏幕右下角，可能被输入法浮条遮挡，改放到左下角）
+pub fn settings_btn_rect(client_w: i32, client_h: i32, scale: f32, right_sidebar: bool) -> RECT {
     let w = px(64.0, scale);
     let h = px(26.0, scale);
     let fr = footer_rect(client_h, scale);
     let top = fr.top + ((fr.bottom - fr.top) - h) / 2;
+    let left = if right_sidebar {
+        px(PAD, scale)
+    } else {
+        client_w - px(PAD, scale) - w
+    };
     RECT {
-        left: client_w - px(PAD, scale) - w,
+        left,
         top,
-        right: client_w - px(PAD, scale),
+        right: left + w,
         bottom: top + h,
     }
 }
 
 pub fn hit_settings(app: &App, x: i32, y: i32, client_h: i32) -> bool {
-    let r = settings_btn_rect(app.panel_w(), client_h, app.scale);
+    let r = settings_btn_rect(app.panel_w(), client_h, app.scale, app.config.window_mode == 2);
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
 /// footer 扩展视图切换按钮（位于设置按钮左侧，间隔 6）
 pub fn ext_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
-    let sb = settings_btn_rect(client_w, client_h, scale);
+    let sb = settings_btn_rect(client_w, client_h, scale, false);
     let w = px(64.0, scale);
     let gap = px(6.0, scale);
     RECT {
@@ -467,6 +489,9 @@ pub fn ext_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
 }
 
 pub fn hit_ext(app: &App, x: i32, y: i32, client_h: i32) -> bool {
+    if app.config.window_mode != 0 {
+        return false;
+    }
     let r = ext_btn_rect(app.panel_w(), client_h, app.scale);
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
@@ -485,7 +510,40 @@ pub fn cols_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
 }
 
 pub fn hit_cols(app: &App, x: i32, y: i32, client_h: i32) -> bool {
+    if app.config.window_mode != 0 {
+        return false;
+    }
     let r = cols_btn_rect(app.panel_w(), client_h, app.scale);
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+/// 侧边栏形态底部“固定/已固定”按钮：左侧边栏在设置按钮左侧，右侧边栏随设置按钮移到左下角后改到其右侧
+pub fn pin_btn_rect(client_w: i32, client_h: i32, scale: f32, right_sidebar: bool) -> RECT {
+    let sb = settings_btn_rect(client_w, client_h, scale, right_sidebar);
+    let w = px(68.0, scale);
+    let gap = px(6.0, scale);
+    if right_sidebar {
+        RECT {
+            left: sb.right + gap,
+            top: sb.top,
+            right: sb.right + gap + w,
+            bottom: sb.bottom,
+        }
+    } else {
+        RECT {
+            left: sb.left - gap - w,
+            top: sb.top,
+            right: sb.left - gap,
+            bottom: sb.bottom,
+        }
+    }
+}
+
+pub fn hit_pin(app: &App, x: i32, y: i32, client_h: i32) -> bool {
+    if app.config.window_mode == 0 {
+        return false;
+    }
+    let r = pin_btn_rect(app.panel_w(), client_h, app.scale, app.config.window_mode == 2);
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
@@ -917,6 +975,7 @@ pub fn cached_mask(app: &App, entry: &Entry) -> String {
 pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, h: i32) {
     let theme = &app.theme;
     let sc = app.scale;
+    app.rich_pill_rects.borrow_mut().clear();
     let bg = RECT {
         left: 0,
         top: 0,
@@ -1159,6 +1218,17 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             if let Some(qpos) = app.queue.iter().position(|q| q.id == entry.id) {
                 pills.push((format!("队列{}", qpos + 1), pb, pt));
             }
+            // 富文本卡片：胶囊显示当前默认粘贴格式，点击可切换（见 hit_rich_pill）
+            let rich_pill_idx = if entry.has_rich() {
+                pills.push((
+                    if entry.rich_plain { "纯文本" } else { "原格式" }.into(),
+                    pb,
+                    pt,
+                ));
+                Some(pills.len() - 1)
+            } else {
+                None
+            };
 
             let pill_h = px(18.0, sc);
             let pill_pad = px(7.0, sc);
@@ -1199,7 +1269,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             );
 
             let mut px_right = content_r;
-            for (text, bg, fg) in pills.iter().rev() {
+            for (idx, (text, bg, fg)) in pills.iter().enumerate().rev() {
                 let tw = text_width(hdc, text, &app.fonts.small) + pill_pad * 2;
                 let pr = RECT {
                     left: px_right - tw,
@@ -1207,6 +1277,9 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                     right: px_right,
                     bottom: rect.top + px(9.0, sc) + pill_h,
                 };
+                if rich_pill_idx == Some(idx) {
+                    app.rich_pill_rects.borrow_mut().push((fi, pr));
+                }
                 draw_pill(hdc, pr, text, *bg, *fg, &app.fonts.small, sc);
                 px_right = pr.left - pill_gap;
             }
@@ -1293,6 +1366,15 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 ),
                 theme.text,
             )
+        } else if app.config.window_mode != 0 {
+            (
+                if app.sidebar_pinned {
+                    "侧边栏已固定 · 点「已固定」取消".to_string()
+                } else {
+                    "Esc 关闭 · 鼠标移开自动收起".to_string()
+                },
+                theme.secondary,
+            )
         } else {
             (
                 "↑↓ 选择 · Enter 粘贴 · Ctrl+E 预览 · F1 语法".to_string(),
@@ -1300,78 +1382,123 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             )
         };
 
-        let sb = settings_btn_rect(w, h, sc);
-        let eb = ext_btn_rect(w, h, sc);
-        let cb = cols_btn_rect(w, h, sc);
-        let esc_right = cb.left - px(10.0, sc);
-        let esc_left = esc_right - px(56.0, sc);
-
-        draw_text(
-            hdc,
-            &hint,
-            RECT {
-                left: fr.left,
-                top: fr.top,
-                right: esc_left - px(8.0, sc),
-                bottom: fr.bottom - px(2.0, sc),
-            },
-            &app.fonts.small,
-            hint_color,
-            DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
-        );
-        draw_text(
-            hdc,
-            "Esc 关闭",
-            RECT {
-                left: esc_left,
-                top: fr.top,
-                right: esc_right,
-                bottom: fr.bottom - px(2.0, sc),
-            },
-            &app.fonts.small,
-            theme.secondary,
-            DT_LEFT | DT_VCENTER,
-        );
-
-        // 分栏切换按钮（文字按钮，标明点击后的去向）
-        let cols_hot = app.hover_action == Some((usize::MAX, 2));
-        let (cbg, cfg, cborder) = if cols_hot {
-            (theme.badge_bg, theme.text, None)
+        let right_sidebar = app.config.window_mode == 2;
+        let sb = settings_btn_rect(w, h, sc, right_sidebar);
+        let pb = pin_btn_rect(w, h, sc, right_sidebar);
+        let sidebar = app.config.window_mode != 0;
+        if sidebar {
+            let (hint_l, hint_r, hint_fmt) = if right_sidebar {
+                (pb.right + px(8.0, sc), fr.right, DT_RIGHT | DT_VCENTER | DT_END_ELLIPSIS)
+            } else {
+                (fr.left, pb.left - px(8.0, sc), DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS)
+            };
+            draw_text(
+                hdc,
+                &hint,
+                RECT {
+                    left: hint_l,
+                    top: fr.top,
+                    right: hint_r,
+                    bottom: fr.bottom - px(2.0, sc),
+                },
+                &app.fonts.small,
+                hint_color,
+                hint_fmt,
+            );
+            // 固定按钮：固定后鼠标移开不自动收起
+            let pin_hot = app.hover_action == Some((usize::MAX, 3));
+            let (pbg, pfg, pborder) = if app.sidebar_pinned {
+                (theme.selected, theme.selected_text, None)
+            } else if pin_hot {
+                (theme.badge_bg, theme.text, None)
+            } else {
+                (theme.bg, theme.secondary, Some(theme.separator))
+            };
+            fill_round(hdc, pb, px(7.0, sc), pbg);
+            if let Some(b) = pborder {
+                stroke_round(hdc, pb, px(7.0, sc), b, 1);
+            }
+            draw_text(
+                hdc,
+                if app.sidebar_pinned { "已固定" } else { "固定" },
+                pb,
+                &app.fonts.badge,
+                pfg,
+                DT_CENTER | DT_VCENTER,
+            );
         } else {
-            (theme.bg, theme.secondary, Some(theme.separator))
-        };
-        fill_round(hdc, cb, px(7.0, sc), cbg);
-        if let Some(b) = cborder {
-            stroke_round(hdc, cb, px(7.0, sc), b, 1);
-        }
-        draw_text(
-            hdc,
-            if app.config.panel_cols == 2 { "单栏" } else { "双栏" },
-            cb,
-            &app.fonts.badge,
-            cfg,
-            DT_CENTER | DT_VCENTER,
-        );
+            let eb = ext_btn_rect(w, h, sc);
+            let cb = cols_btn_rect(w, h, sc);
+            let esc_right = cb.left - px(10.0, sc);
+            let esc_left = esc_right - px(56.0, sc);
 
-        // 扩展视图切换按钮（文字按钮，标明点击后的去向）
-        let ext_hot = app.hover_action == Some((usize::MAX, 1));
-        let (ebg, efg, eborder) = if ext_hot {
-            (theme.badge_bg, theme.text, None)
-        } else {
-            (theme.bg, theme.secondary, Some(theme.separator))
-        };
-        fill_round(hdc, eb, px(7.0, sc), ebg);
-        if let Some(b) = eborder {
-            stroke_round(hdc, eb, px(7.0, sc), b, 1);
+            draw_text(
+                hdc,
+                &hint,
+                RECT {
+                    left: fr.left,
+                    top: fr.top,
+                    right: esc_left - px(8.0, sc),
+                    bottom: fr.bottom - px(2.0, sc),
+                },
+                &app.fonts.small,
+                hint_color,
+                DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+            );
+            draw_text(
+                hdc,
+                "Esc 关闭",
+                RECT {
+                    left: esc_left,
+                    top: fr.top,
+                    right: esc_right,
+                    bottom: fr.bottom - px(2.0, sc),
+                },
+                &app.fonts.small,
+                theme.secondary,
+                DT_LEFT | DT_VCENTER,
+            );
+
+            // 分栏切换按钮（文字按钮，标明点击后的去向）
+            let cols_hot = app.hover_action == Some((usize::MAX, 2));
+            let (cbg, cfg, cborder) = if cols_hot {
+                (theme.badge_bg, theme.text, None)
+            } else {
+                (theme.bg, theme.secondary, Some(theme.separator))
+            };
+            fill_round(hdc, cb, px(7.0, sc), cbg);
+            if let Some(b) = cborder {
+                stroke_round(hdc, cb, px(7.0, sc), b, 1);
+            }
+            draw_text(
+                hdc,
+                if app.config.panel_cols == 2 { "单栏" } else { "双栏" },
+                cb,
+                &app.fonts.badge,
+                cfg,
+                DT_CENTER | DT_VCENTER,
+            );
+
+            // 扩展视图切换按钮（文字按钮，标明点击后的去向）
+            let ext_hot = app.hover_action == Some((usize::MAX, 1));
+            let (ebg, efg, eborder) = if ext_hot {
+                (theme.badge_bg, theme.text, None)
+            } else {
+                (theme.bg, theme.secondary, Some(theme.separator))
+            };
+            fill_round(hdc, eb, px(7.0, sc), ebg);
+            if let Some(b) = eborder {
+                stroke_round(hdc, eb, px(7.0, sc), b, 1);
+            }
+            draw_text(
+                hdc,
+                if app.config.panel_ext { "标准" } else { "扩展" },
+                eb,
+                &app.fonts.badge,
+                efg,
+                DT_CENTER | DT_VCENTER,
+            );
         }
-        draw_text(
-            hdc,
-            if app.config.panel_ext { "标准" } else { "扩展" },
-            eb,
-            &app.fonts.badge,
-            efg,
-            DT_CENTER | DT_VCENTER,
-        );
 
         // 设置按钮
         let hot = app.hover_action == Some((usize::MAX, 0));

@@ -58,7 +58,7 @@ const GAP: f32 = 10.0;
 pub const GROUP_COUNT: usize = 5;
 pub const GROUP_NAMES: [&str; GROUP_COUNT] = ["通用", "内容处理", "隐私", "存储与清理", "关于"];
 pub const GROUP_DESCS: [&str; GROUP_COUNT] = [
-    "呼出方式、快捷键预设、面板位置、分栏与监听状态",
+    "呼出方式、快捷键预设、窗口形态、面板位置与分栏",
     "复制内容时自动做的整理与标记",
     "敏感信息在面板里的显示与留存",
     "历史保留多久、占用多少空间",
@@ -93,7 +93,10 @@ pub struct Layout {
     /// 快捷键方案三预设：Alt+V / Alt+Q / Win+V
     pub row_preset: RECT,
     pub seg_preset: [RECT; 3],
-    /// 面板位置：居中 / 鼠标 / 左侧 / 右侧
+    /// 窗口形态：标准浮窗 / 左侧边栏 / 右侧边栏
+    pub row_mode: RECT,
+    pub seg_mode: [RECT; 3],
+    /// 面板位置：居中 / 鼠标 / 左侧 / 右侧（仅浮窗形态生效）
     pub row_pos: RECT,
     pub seg_pos: [RECT; 4],
     /// 列表分栏：单栏 / 双栏
@@ -168,7 +171,7 @@ fn header_bottom(w: i32, s: f32) -> i32 {
 /// 分组内容总高（逻辑像素，含底部留白与脚注），超出视口时滚动
 pub fn group_content_h(group: usize) -> f32 {
     match group {
-        0 => 6.0 * ROW_H + 16.0,
+        0 => 7.0 * ROW_H + 16.0,
         1 => 3.0 * ROW_H + 12.0 + 20.0 + 16.0,
         2 => 2.0 * ROW_H + 12.0 + 20.0 + 16.0,
         3 => 3.0 * ROW_H + GAP + ROW_H2 + 16.0 + 18.0 + 4.0 + 2.0 * ROW_H2 + 16.0,
@@ -468,6 +471,8 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
     let mut toggle_pause = RECT::default();
     let mut row_preset = RECT::default();
     let mut seg_preset = [RECT::default(); 3];
+    let mut row_mode = RECT::default();
+    let mut seg_mode = [RECT::default(); 3];
     let mut row_pos = RECT::default();
     let mut seg_pos = [RECT::default(); 4];
     let mut row_cols = RECT::default();
@@ -510,20 +515,25 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
 
     match group {
         0 => {
-            let c1 = RECT { bottom: ct + 6 * row_h, ..card_top };
+            let c1 = RECT { bottom: ct + 7 * row_h, ..card_top };
             cards[0] = c1;
             card_count = 1;
             row_hotkey = row(ct, 0);
             row_auto = row(ct, 1);
             row_pause = row(ct, 2);
             row_preset = row(ct, 3);
-            row_pos = row(ct, 4);
-            row_cols = row(ct, 5);
+            row_mode = row(ct, 4);
+            row_pos = row(ct, 5);
+            row_cols = row(ct, 6);
             hotkey = hotkey_for(row_hotkey);
             toggle_auto = toggle_for(row_auto);
             toggle_pause = toggle_for(row_pause);
             let pv = segs_n(row_preset, 3, 60.0);
             for (i, r) in seg_preset.iter_mut().enumerate() {
+                *r = pv[i];
+            }
+            let pv = segs_n(row_mode, 3, 72.0);
+            for (i, r) in seg_mode.iter_mut().enumerate() {
                 *r = pv[i];
             }
             let pv = segs_n(row_pos, 4, 52.0);
@@ -649,6 +659,8 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
         toggle_pause,
         row_preset,
         seg_preset,
+        row_mode,
+        seg_mode,
         row_pos,
         seg_pos,
         row_cols,
@@ -822,6 +834,7 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
             sep_at(l.row_auto.top, l.cards[0]);
             sep_at(l.row_pause.top, l.cards[0]);
             sep_at(l.row_preset.top, l.cards[0]);
+            sep_at(l.row_mode.top, l.cards[0]);
             sep_at(l.row_pos.top, l.cards[0]);
             sep_at(l.row_cols.top, l.cards[0]);
             draw_label("呼出快捷键", l.row_hotkey, l.hotkey.left - ui::px(12.0, s), &app.fonts.body);
@@ -857,8 +870,18 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
                 app.hotkey_preset_index().unwrap_or(999)
             };
             draw_segment(app, hdc, &l.seg_preset, &["Alt+V", "Alt+Q", "Win+V"], preset_sel, s);
-            // 面板位置
-            draw_label("面板位置", l.row_pos, l.seg_pos[0].left - ui::px(10.0, s), &app.fonts.body);
+            // 窗口形态：浮窗 / 左侧边栏 / 右侧边栏
+            draw_label("窗口形态", l.row_mode, l.seg_mode[0].left - ui::px(10.0, s), &app.fonts.body);
+            draw_segment(
+                app,
+                hdc,
+                &l.seg_mode,
+                &["浮窗", "左侧边栏", "右侧边栏"],
+                app.config.window_mode as usize,
+                s,
+            );
+            // 面板位置（仅浮窗形态生效）
+            draw_label("浮窗位置", l.row_pos, l.seg_pos[0].left - ui::px(10.0, s), &app.fonts.body);
             draw_segment(
                 app,
                 hdc,
@@ -1427,7 +1450,23 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
             return;
         }
     }
-    // 面板呼出位置
+    // 窗口形态：浮窗 / 左侧边栏 / 右侧边栏
+    for (i, seg) in l.seg_mode.iter().enumerate() {
+        if hits(*seg, x, y) {
+            app.set_window_mode(i as u32);
+            let msg = match i {
+                1 => "窗口形态已改为左侧边栏：贴左全高，鼠标贴近左边缘可悬停唤出，移开自动收起"
+                    .into(),
+                2 => "窗口形态已改为右侧边栏：贴右全高，鼠标贴近右边缘可悬停唤出，移开自动收起"
+                    .into(),
+                _ => "窗口形态已切回标准浮窗".into(),
+            };
+            app.settings_note = Some((msg, false));
+            invalidate(app);
+            return;
+        }
+    }
+    // 面板呼出位置（浮窗形态）
     for (i, seg) in l.seg_pos.iter().enumerate() {
         if hits(*seg, x, y) {
             app.set_panel_pos(i as u32);

@@ -53,8 +53,9 @@ def click_pos(st, idx):
     l, t, r, bt = b.win_rect(st)
     sw = (r - l) / dpi(st)
     sc = dpi(st)
+    # v0.10 起通用组新增「窗口形态」行（第 5 行），浮窗位置顺延到第 6 行（索引 5）
     x = 440.0 + idx * 52.0
-    y = 276.0
+    y = 320.0
     s.click_l(st, x, y, sc); time.sleep(0.45)
 
 

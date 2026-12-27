@@ -23,7 +23,11 @@ pub const CF_DIBV5: u32 = 17;
 pub const CF_HDROP: u32 = 15;
 
 pub enum Clip {
-    Text(String),
+    Text {
+        text: String,
+        html: Option<Vec<u8>>,
+        rtf: Option<Vec<u8>>,
+    },
     Files(Vec<String>),
     Png(Vec<u8>),
     Jpeg(Vec<u8>),
@@ -52,6 +56,38 @@ pub fn png_format() -> u32 {
 pub fn jfif_format() -> u32 {
     static FMT: OnceLock<u32> = OnceLock::new();
     *FMT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("JFIF")) })
+}
+
+pub fn html_format() -> u32 {
+    static FMT: OnceLock<u32> = OnceLock::new();
+    *FMT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("HTML Format")) })
+}
+
+pub fn rtf_format() -> u32 {
+    static FMT: OnceLock<u32> = OnceLock::new();
+    *FMT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("Rich Text Format")) })
+}
+
+/// 读取已打开剪贴板中的自定义格式原始字节；去掉尾部 NUL，超过上限则放弃该格式。
+unsafe fn read_rich_locked(fmt: u32, max: usize) -> Option<Vec<u8>> {
+    if IsClipboardFormatAvailable(fmt).is_err() {
+        return None;
+    }
+    let h = GetClipboardData(fmt).ok()?;
+    let hg = HGLOBAL(h.0);
+    let size = GlobalSize(hg);
+    if size == 0 || size > max + 64 {
+        return None;
+    }
+    let ptr = GlobalLock(hg) as *const u8;
+    if ptr.is_null() {
+        return None;
+    }
+    let raw = std::slice::from_raw_parts(ptr, size);
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len()).min(max);
+    let bytes = if end > 0 { Some(raw[..end].to_vec()) } else { None };
+    let _ = GlobalUnlock(hg);
+    bytes
 }
 
 unsafe fn read_format_bytes(h: HANDLE, max: usize) -> Option<Vec<u8>> {
@@ -109,7 +145,10 @@ pub fn read_clipboard(hwnd: HWND) -> Option<Clip> {
                         let slice = std::slice::from_raw_parts(ptr, len);
                         let text = String::from_utf16_lossy(slice);
                         if !text.is_empty() {
-                            out = Some(Clip::Text(text));
+                            // 富文本格式与纯文本在同一段剪贴板事务里读取，避免二次打开丢失格式
+                            let html = read_rich_locked(html_format(), crate::rich::MAX_RICH_BYTES);
+                            let rtf = read_rich_locked(rtf_format(), crate::rich::MAX_RICH_BYTES);
+                            out = Some(Clip::Text { text, html, rtf });
                         }
                     }
                     let _ = GlobalUnlock(hg);
@@ -239,6 +278,41 @@ pub fn set_text_clipboard(hwnd: HWND, text: &str) -> bool {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
     write_clipboard_formats(hwnd, &[(CF_UNICODETEXT, bytes)])
+}
+
+/// 一次写入纯文本 + 可选的 HTML Format / Rich Text Format（原格式粘贴）。
+/// 纯文本始终存在，目标软件不支持富文本时会自动退回纯文本。
+pub fn set_text_with_rich_clipboard(
+    hwnd: HWND,
+    text: &str,
+    html: Option<&[u8]>,
+    rtf: Option<&[u8]>,
+) -> bool {
+    if html.is_none() && rtf.is_none() {
+        return set_text_clipboard(hwnd, text);
+    }
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let text_bytes: Vec<u8> = wide.iter().flat_map(|u| u.to_le_bytes()).collect();
+    let html_buf = html.filter(|b| !b.is_empty()).map(|b| {
+        let mut v = Vec::with_capacity(b.len() + 1);
+        v.extend_from_slice(b);
+        v.push(0);
+        v
+    });
+    let rtf_buf = rtf.filter(|b| !b.is_empty()).map(|b| {
+        let mut v = Vec::with_capacity(b.len() + 1);
+        v.extend_from_slice(b);
+        v.push(0);
+        v
+    });
+    let mut items: Vec<(u32, &[u8])> = vec![(CF_UNICODETEXT, text_bytes.as_slice())];
+    if let Some(ref v) = html_buf {
+        items.push((html_format(), v.as_slice()));
+    }
+    if let Some(ref v) = rtf_buf {
+        items.push((rtf_format(), v.as_slice()));
+    }
+    write_clipboard_formats(hwnd, &items)
 }
 
 /// 文件：CF_HDROP（资源管理器/聊天窗口可粘贴文件）+ 路径文本回退
