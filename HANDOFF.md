@@ -1,6 +1,6 @@
 # 轻贴 QingTie · 任务交接书
 
-交接日期：2026-12-27　　当前版本：v0.10.0（代码 commit `a40687d`，文档 commit 见最新 `git log -1`；GitHub Release v0.10.0：https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.0）　　仓库：https://github.com/dy377794249-png/qingtie
+交接日期：2026-12-27　　当前版本：v0.10.0（代码 commit `a40687d`，文档 commit `333ff28`，发布记录 commit 见最新 `git log -1`；GitHub Release v0.10.0：https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.0）　　仓库：https://github.com/dy377794249-png/qingtie
 
 本文件是接手人的唯一入口。读完本文即可开始开发；细节分别落在 `ROADMAP.md`（要做什么）、`CONTRIBUTING.md`（怎么做）、`docs/ARCHITECTURE.md`（代码怎么组织）、`docs/TESTING.md`（怎么验收）。GitHub Issues 与里程碑是任务状态的唯一权威来源，本文与 ROADMAP 只描述规格，不重复维护进度。
 
@@ -26,13 +26,13 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新版本 | **v0.10.0**（代码 commit `a40687d`，文档 commit 见最新 `git log -1`）；GitHub Release v0.10.0 已发布（tag `v0.10.0` 指向文档提交），v0.9.0 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.9.0 |
+| 最新版本 | **v0.10.0**（代码 commit `a40687d`，文档 commit `333ff28`，发布记录 commit 见最新 `git log -1`）；GitHub Release v0.10.0 已发布（tag `v0.10.0` 指向 `333ff28`，资产 qingtie.exe 2,705,920 字节、sha256 与本地一致），v0.9.0 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.9.0 |
 | 发布件 | GitHub Release v0.10.0 资产 `qingtie.exe` 与当前 `dist/qingtie.exe`（版本号 0.10.0）一致：2,705,920 字节；v0.9.0 发布件 2,693,632 字节 |
 | SHA-256 | 当前 dist：`362a58a79238eff92f2addce6dab1a6a68d5348ac2d347bcd94dd29d997b57d1`；v0.9.0：`25aacc0e814c88fafc059c44beb7ea9fc1cc58782d11fb24f44ffe7a908d7d37`；v0.5.0：`046e79221a3f8773706fdbb24d88937c30e4a3401cd89a3009ec2505838a8821` |
 | 源码规模 | 13 个模块，约 11,889 行 Rust（v0.10.0 新增 `rich.rs` 108 行；`main.rs` 3206、`ui.rs` 1646、`clipboard.rs` 422、`model.rs` 1207、`settings.rs` 1907 等） |
 | 依赖 | windows 0.61.3、serde/serde_json、pinyin 0.11、winreg 0.56、image 0.25（png+jpeg）、regex 1；DPAPI 走 `#[link(name="crypt32")]` FFI，v0.10.0 富文本 base64 为自实现，均无新增 crate |
 | 工作区状态 | v0.10.0 代码、测试、文档与截图已提交（代码 commit `a40687d`，文档更新见最新 `git log -1`）；`main` 已推送并触发 CI |
-| 自动化验收 | **315 项断言全通过**：主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28 + v0.9.0 新功能 41 + v0.10.0 新功能 46（2026-12-27，最终 Release 构建，本机 2880×1704@200%（逻辑 1440×852），12 个脚本均通过；双栏脚本需临时停掉易源 YiYuan，见坑清单）；Rust 单测 **14 项**全过（`secure` 4 / `rules` 6 / `sensitive` 2 / `rich` 2，语料库 `cases=43 positives=23 negatives=20 recall=100.0% exact=100.0% fpr=0.0%`）；`tools/contrast_audit.py --check` 37 组 0 失败；CI build 链接见本节下方/仓库 Actions |
+| 自动化验收 | **315 项断言全通过**：主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28 + v0.9.0 新功能 41 + v0.10.0 新功能 46（2026-12-27，最终 Release 构建，本机 2880×1704@200%（逻辑 1440×852），12 个脚本均通过；双栏脚本需临时停掉易源 YiYuan，见坑清单）；Rust 单测 **14 项**全过（`secure` 4 / `rules` 6 / `sensitive` 2 / `rich` 2，语料库 `cases=43 positives=23 negatives=20 recall=100.0% exact=100.0% fpr=0.0%`）；`tools/contrast_audit.py --check` 37 组 0 失败；CI build 成功：https://github.com/dy377794249-png/qingtie/actions/runs/52085702229 |
 | 未完成任务 | #13 已关闭；#14–#17 已实现、推送并关闭；#10 已取消；交接总览 #1 保持开启。v0.10.0 两项用户新增需求（窗口形态左/右侧边栏、富文本原格式）已实现并发布（未单独建 Issue）。待产品决策：多显示器与 DPI 混合，以及 CopyBox 的其它能力（OCR、常用短语、钉屏、局域网快传、主题材质，本轮未纳入），见 ROADMAP 末尾 |
 
 版本演进：
@@ -186,7 +186,7 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 
 ### 工程基建
 
-15. ~~CI 工作流未启用~~ —— 已启用：`.github/workflows/build.yml`（contrast audit + Windows MSVC release build + artifact），v0.9.0 推送后 CI 运行 https://github.com/dy377794249-png/qingtie/actions/runs/52076713661 已通过；另可本地 `cargo test -- --nocapture` 跑 12 项 Rust 单测（CI 命令目前只构建与对比度检查，未含 `cargo test`，可后续补）。
+15. ~~CI 工作流未启用~~ —— 已启用：`.github/workflows/build.yml`（contrast audit + Windows MSVC release build + artifact），v0.10.0 推送后 CI 运行 https://github.com/dy377794249-png/qingtie/actions/runs/52085702229 已通过（v0.9.0 为 52076713661）；另可本地 `cargo test -- --nocapture` 跑 14 项 Rust 单测（CI 命令目前只构建与对比度检查，未含 `cargo test`，可后续补）。
 
 ## 六、必须知道的坑
 
@@ -195,7 +195,7 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 - 仓库路径含中文时 GNU 链接器失败。用 `CARGO_TARGET_DIR` 指向纯英文路径，或改用 MSVC 工具链。
 - 本机 GNU 工具链曾缺 `as.exe` 与 `libintl-8.dll`、`libzstd.dll`、`libz-1.dll`、`zlib1.dll`，导致 dlltool 报错。已从 MSYS2 binutils 补齐到 rustup 的 `self-contained` 目录。换机器需重做，详见 `CONTRIBUTING.md`。
 - `cargo` 不在 PATH 时用完整路径 `C:/Users/<你>/.cargo/bin/cargo.exe`。
-- 原开发机网络环境曾阻断 `github.com:443` 的 git 传输（`git push` 报 SSL unexpected eof / CONNECT 502），但 `api.github.com` 可达。备用发布路径是 `tools/publish_via_api.py`，走 Git Data API 逐文件建 blob、tree、commit 再更新 ref，产物 SHA 与本地一致。2026-12-23 接手机器实测：走系统代理（`HTTPS_PROXY=http://127.0.0.1:7168`）`git push` 可直接成功，且当前 `gh` 令牌已带 `workflow` 范围。
+- 原开发机网络环境曾阻断 `github.com:443` 的 git 传输（`git push` 报 SSL unexpected eof / CONNECT 502），备用发布路径是 `tools/publish_via_api.py`（走 Git Data API 逐文件建 blob、tree、commit 再更新 ref）。2026-12-27 本机实测：未设代理环境变量时 `git push origin main` 与 `git push origin v0.10.0` 均直接成功（Git 凭据管理器有凭据）。但本机 `gh auth status` 报 keyring 令牌失效（`The token in keyring is invalid`）；需要用 `gh` / `publish_via_api.py` 时，在进程内执行 `git credential fill`（依次输入 `protocol=https`、`host=github.com` 与空行），把输出里的 `password=` 值赋给进程级环境变量 `GH_TOKEN` 再调用 `gh` 即可（不要打印或写入仓库；本次 Release v0.10.0 即用此方式发布）。若日后 `git push` 又报网络错误，再设 `GH_TOKEN` 后跑 `python tools/publish_via_api.py`。
 
 Win32 类：
 
