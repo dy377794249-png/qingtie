@@ -12,7 +12,7 @@
 | `tests/automation/test_preview_v06.py` | 预览窗口验收（Issue #7）：短文本/长文本/400×500 图片/文件列表四类高度收敛、编辑后「仅复制」与「复制并粘贴」路径、Esc 不写回、提示文案与按钮名静态核对 | 9 项，退出码非 0 即失败 |
 | `tests/automation/test_hotkey_v08.py` | 快捷键预设与 Win+V 接管验收（Issue #18）：三预设点击写盘、旧热键失效/新热键呼出、Win+V 注入接管且面板保持前台、自定义录制 Alt+K、恢复默认 | 14 项，退出码非 0 即失败 |
 | `tests/automation/test_columns_v08.py` | 面板单栏/双栏验收（Issue #19）：切双栏 920×556 与 14 条可见、右列点击与悬停操作命中、↓/→/PageDown/滚轮、切回单栏、最小宽 760、双栏扩展 920×828、设置页切换、恢复默认 | 16 项，退出码非 0 即失败 |
-| `tests/automation/test_position_v08.py` | 面板呼出位置验收（Issue #20）：居中/鼠标（含右边缘钳制）/左侧/右侧坐标断言、设置页写入、Esc 生效、重启持久化、恢复默认居中 | 13 项，退出码非 0 即失败 |
+| `tests/automation/test_position_v08.py` | 浮窗位置验收（Issue #20，v0.10.1 设置精简）：源码核对只保留「居中 / 鼠标」两段；居中/鼠标（含右边缘钳制）坐标断言、设置页写入与切回、Esc 生效、重启持久化、恢复默认居中、旧配置 `panel_pos=3` 启动退回居中 | 13 项，退出码非 0 即失败 |
 | `tests/automation/test_scrollbar_v07.py` | 自绘滚动条验收（Issue #9）：面板/短预览内容不足不显示、预览移除 `WS_VSCROLL`、面板滑块常态 6px/悬停 8px、拖拽到底/到顶、轨道上下翻页、滚轮同步、`End` 同步滚动；长文本预览 82 行（22 行/屏）拖拽、轨道翻页、滚轮 ±3 行；深色面板与长文预览截图 | 21 项，退出码非 0 即失败 |
 | `tests/automation/test_menu_v07.py` | 自绘上下文/托盘菜单验收（Issue #8）：行菜单弹出与高度（191/225 逻辑像素）、浅/深色背景与首项高亮、Esc/Enter/↑↓/End 键盘操作（置顶/仅复制/显示敏感/删除）、鼠标点预览、点击外部关闭不穿透、托盘菜单高度（243 逻辑像素）/Esc/Enter 打开轻贴、文案快捷键静态核对、原生菜单 API 已移除 | 31 项，退出码非 0 即失败 |
 | `tests/automation/test_blindspots_v13.py` | 验收盲区补齐（Issue #13）：JPEG（JFIF）捕获→PNG 落盘→预览→仅复制写回；真实资源管理器 `/select` 复制文件→轻贴捕获→粘贴回真实资源管理器目标文件夹（CF_HDROP）；真实提权目标窗口（宿主/目标 `TokenElevation=1`）分别搭配受限令牌非提权轻贴（`TokenElevation=0`，验证 UIPI 提示分支）与正常提权轻贴（自动粘贴成功）；保留 7 天启动清理 | 28 项，退出码非 0 即失败 |
@@ -45,7 +45,7 @@ python tools/contrast_audit.py --check
 cargo test -- --nocapture   # 14 项 Rust 单测（需先设置 CARGO_TARGET_DIR 与 GNU self-contained PATH）
 ```
 
-当前全量断言 **315 项** = 主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28 + v0.9.0 新功能 41 + v0.10.0 新功能 46（2026-12-27，本机 2880×1704@200%（逻辑 1440×852），12 个脚本均通过）；另 Rust 单元测试 **14 项**全过（`sensitive::tests` 输出 `cases=43 positives=23 negatives=20 recall=100.0% exact=100.0% fpr=0.0%`），`tools/contrast_audit.py --check` 37 组 0 失败。建议每个脚本之间先 `taskkill /IM qingtie.exe /F` 并等待 ≥1 秒再启动下一轮，避免上一进程刚退出时的焦点/剪贴板竞态造成偶发失败。`test_blindspots_v13.py` 需要在管理员/高完整性终端运行（需要创建真实受限令牌轻贴与真实提权目标；详见 4.12）。`test_v09_features.py` 注意导入顺序：先 `import test_panel_v05 as b` 再 `import test_settings_v06 as s`，否则 `SendInput` 的 `argtypes` 结构体类型会被覆盖。`test_columns_v08.py` 若出现多条 `got=''` 的连续失败，先确认易源 YiYuan 是否抢占前台（见 4.13），临时退出后单跑即 16/16。
+当前全量断言 **315 项** = 主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 浮窗位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28 + v0.9.0 新功能 41 + v0.10.0 新功能 46（2026-12-27 v0.10.1 重跑，本机 2880×1704@200%（逻辑 1440×852），12 个脚本均通过；`test_position_v08.py` 已改为验证浮窗位置仅两段与旧配置迁移，仍 13 项）；另 Rust 单元测试 **14 项**全过（`sensitive::tests` 输出 `cases=43 positives=23 negatives=20 recall=100.0% exact=100.0% fpr=0.0%`），`tools/contrast_audit.py --check` 37 组 0 失败。建议每个脚本之间先 `taskkill /IM qingtie.exe /F` 并等待 ≥1 秒再启动下一轮，避免上一进程刚退出时的焦点/剪贴板竞态造成偶发失败。`test_blindspots_v13.py` 需要在管理员/高完整性终端运行（需要创建真实受限令牌轻贴与真实提权目标；详见 4.12）。`test_v09_features.py` 注意导入顺序：先 `import test_panel_v05 as b` 再 `import test_settings_v06 as s`，否则 `SendInput` 的 `argtypes` 结构体类型会被覆盖。`test_columns_v08.py` 若出现多条 `got=''` 的连续失败，先确认易源 YiYuan 是否抢占前台（见 4.13），临时退出后单跑即 16/16。
 
 `test_panel_v06.py` 会在真实屏幕内：启动 25 条样本，拖面板右边缘缩窄到 480、拖下边缘缩到 3 行高，校验 `data/config.json` 写入 `panel_w/panel_h`，重启验证记忆；3 行高下滚轮 2 格后首行与选中项一致；480 宽下悬停第 2 行点「删除」命中正确；点「扩展」进入 920 宽视图并核对可见行数（本机 1440×852 逻辑工作区下为 11 行）、再点回标准；拖到最小约束 460×220、`QINGTIE_FORCE_WORK_AREA=800x600` 下最大约束 784×576；「恢复默认设置」清空面板记忆回到 560×556；`QINGTIE_FORCE_WORK_AREA=1600x1700` 下扩展达到 920×1336（20 行）并用 Home+PageDown+Enter 贴出第 21 条。`test_preview_v06.py` 用 `QINGTIE_EXE` 指向副本运行，清空 `data/` 后依次造短文本、80 行长文本、400×500 图片、2 个文件共 4 条，逐条打开预览量窗口逻辑尺寸，再分别验证「仅复制」写回不粘贴、「复制并粘贴」三处一致、Esc 不写回，并静态核对 `src/preview.rs` 文案。
 
@@ -231,23 +231,23 @@ F. 危险操作分区与恢复默认（Issue #4）+ 语义统一（Issue #5）
 
 人工核对截图：`docs/screenshots/v08_cols_01_single.png`、`02_double_920x556.png`、`03_hover_right_col.png`、`04_min_760.png`、`05_extended_920x828.png`、`06_settings_single_selected.png`——双栏两列卡片等宽、间隙 8、序号 1/2 同行排列、右列悬停四按钮不越列；760 最小宽下右列文字与按钮不重叠；footer「单栏 / 扩展 / 设置」不重叠。
 
-## 二之七、面板呼出位置验收的 13 项（test_position_v08.py）
+## 二之七、浮窗位置验收的 13 项（test_position_v08.py，v0.10.1 两段版）
 
-1. 默认配置 `panel_pos=0`（屏幕居中）
-2. 居中模式：水平居中 + 垂直约 18% 工作区高度（本机逻辑 440,153）
-3. 从居中面板打开设置窗口
-4. 设置页点击「鼠标」写入 `panel_pos=1`
-5. 鼠标模式：面板出现在指针右下方 12 逻辑像素处（300,160 → 312,172）
-6. 鼠标模式：指针靠近右边缘时钳制到工作区内（→ 880,172）
-7. 设置页点击「左侧」写入 `panel_pos=2`
-8. 左侧模式：贴工作区左边缘 16 逻辑像素、垂直居中（16,208）
-9. 设置页点击「右侧」写入 `panel_pos=3`
-10. 右侧模式：贴工作区右边缘 16 逻辑像素、垂直居中（864,208）
-11. 重启后仍按已保存的右侧位置呼出
-12. 恢复默认设置将 `panel_pos` 复位为 0
-13. 恢复默认后重新呼出回到屏幕居中位置
+1. 设置源码浮窗位置只保留「居中 / 鼠标」两段，无左侧/右侧选项
+2. 默认配置 `panel_pos=0`（屏幕居中）
+3. 居中模式：水平居中 + 垂直约 18% 工作区高度（本机逻辑 440,153）
+4. 从居中面板打开设置窗口
+5. 设置页点击「鼠标」写入 `panel_pos=1`
+6. 鼠标模式：面板出现在指针右下方 12 逻辑像素处（300,160 → 312,172）
+7. 鼠标模式：指针靠近右边缘时钳制到工作区内（→ 880,172）
+8. 设置页点击「居中」写回 `panel_pos=0`
+9. 切回居中后重新呼出：水平居中 + 垂直约 18% 工作区高度
+10. 重启后仍按已保存的鼠标位置呼出
+11. 恢复默认设置将 `panel_pos` 复位为 0
+12. 恢复默认后重新呼出回到屏幕居中位置
+13. 旧配置 `panel_pos=3` 启动后退回居中（不再贴右）
 
-人工核对截图：`docs/screenshots/v08_pos_00_center.png`、`01_mouse.png`、`02_mouse_clamped.png`、`03_left.png`、`04_right.png`、`05_settings_row.png`——四模式窗口均完整在工作区内、边缘留白一致；设置页「面板位置」四段居中/鼠标/左侧/右侧选中态正确。
+人工核对截图：`docs/screenshots/v08_pos_00_center.png`、`01_mouse.png`、`02_mouse_clamped.png`、`03_legacy_centered.png`、`05_settings_row.png`——浮窗位置仅「居中 / 鼠标」两段（每段宽 64，与列表分栏对齐）；居中/鼠标窗口均完整在工作区内；旧配置 `panel_pos=3` 启动后居中显示，不贴右。原 v0.8 的 `v08_pos_03_left.png` / `v08_pos_04_right.png` 已随选项移除删除（左右贴边改由窗口形态的左/右侧边栏承担，截图见 `v10_sidebar_left*.png` / `v10_sidebar_right.png`）。
 
 ## 二之八、自绘滚动条验收的 21 项（test_scrollbar_v07.py）
 
@@ -501,9 +501,11 @@ x64 下 `INPUT` 必须 40 字节，union pad 用 32 字节。写成 24 字节时
 
 ### 4.4 布局常量同步
 
-脚本顶部常量区必须与 `src/ui.rs`、`src/settings.rs`、`src/preview.rs` 一致：`PANEL_W=560`、`LIST_TOP=96`、`ROW_H=60`、`CARD_H=56`、`FILTER_TOP=60`、`FILTER_H=28`、`FOOTER_H=40`、`EMPTY_H=126`、`ACTION_BTN=24`、`ACTION_GAP=2`、`ACTION_COUNT=4`；面板缩放（#6）还需同步 `PANEL_MIN_W=460`、`PANEL_MAX_W=1100`、`PANEL_MIN_H=220`、`DEFAULT_ROWS=7`、`MAX_ROWS=30`、`EXT_W=920`、`EXT_ROWS=20`，footer 按钮中心 `(w-114*sc, h-20*sc)`（扩展）、`(w-44*sc, h-20*sc)`（设置），拖拽边缘带 6 逻辑像素；v0.8.0 新增 `PANEL_MIN_W_COL2=760`、`COL_GAP=8`，双栏列宽 `(w-16*sc-8*sc)/2`、左列内边距 8 逻辑像素，分栏按钮在扩展按钮左侧（宽 64、间隙 6，中心 `(w-184*sc, h-20*sc)`，显示文字随当前栏数切换「单栏 / 双栏」），双栏行优先 `fi = scroll + j*2 + col`、行内操作区相对本列右边计算；预览窗口（#7）需同步 `WIN_W=740`、`WIN_H=560`、`MIN_H=240`、`CHROME_H=118`、`LINE_H=22`、`TEXT_PAD_H=16`、`UNITS_PER_LINE=92`、`BTN_W_PASTE=96`、`BTN_W_COPY=66`、`BTN_W_CLOSE=66`，底栏按钮统一 `bottom = h-14*sc`、高 `32*sc`、间距 `10*sc`，从右向左「关闭」→「仅复制」→「复制并粘贴」；设置窗口验收还要同步 `WIN_W=660`、`WIN_H=540`、`MIN_W=420`、`MIN_H=360`、`SIDEBAR_W=168`、`BREAKPOINT=600`、`HEADER_WIDE=78`、`HEADER_NARROW=144`、`FOOTER_H=62`、`ROW_H=44`、`RH52=52`、`GAP=10` 以及 `GROUP_H=[324,180,136,352,148]`（v0.8.0 通用组新增 3 行后为 6×44+16=280；v0.10.0 再新增「窗口形态」行后 7×44+16=324；v0.9.0 内容处理组新增第 3 行自定义规则后 3×44+12+20+16=180）；v0.9.0 还需同步规则窗口常量（见上节）以及内容处理组管理按钮几何（右对齐 `card_r-14-88..card_r-14`、高 28，行中心 `row_cy(w,scroll,2)`）。通用组新控件坐标（逻辑，`y = 78 + row*44 + 22`）：快捷键框中心 `(552,100)`、快捷键方案行 `y=232` x `472/532/592`（每段宽 60）、窗口形态行 `y=276` x `442/514/586`（每段宽 72）、浮窗位置行 `y=320` x `440/492/544/596`（每段宽 52）、列表分栏行 `y=364` x `526/590`（每段宽 64）；`CARD3_TOP=232`（危险操作卡片相对内容起点顶部），组 3 几何：卡片 1 `0..132`、卡片 2（存储位置）`142..194`、危险标题 `210..228`、危险卡片 `232..336`（清空行中心 `232+26`，恢复默认行中心 `232+52+26`），按钮中心 x：清空 `card_r-48`、恢复默认 `card_r-52`、打开文件夹 `card_r-62`（宽 96 高 30），热键行中心 `card_r-14-70`。导航/控件坐标由 `nav_center(w,i)`、`seg_x(w,i)`、`toggle_xy`、`hotkey_xy`、`row_cy(w,scroll,i)`、`clear_cy(w,scroll)`、`reset_cy(w,scroll)`、`reset_x(w)` 按宽高推导，不要写死某一尺寸的像素。改布局后不同步，点击会落在错误位置，失败信息会误导成"功能坏了"。
+脚本顶部常量区必须与 `src/ui.rs`、`src/settings.rs`、`src/preview.rs` 一致：`PANEL_W=560`、`LIST_TOP=96`、`ROW_H=60`、`CARD_H=56`、`FILTER_TOP=60`、`FILTER_H=28`、`FOOTER_H=40`、`EMPTY_H=126`、`ACTION_BTN=24`、`ACTION_GAP=2`、`ACTION_COUNT=4`；面板缩放（#6）还需同步 `PANEL_MIN_W=460`、`PANEL_MAX_W=1100`、`PANEL_MIN_H=220`、`DEFAULT_ROWS=7`、`MAX_ROWS=30`、`EXT_W=920`、`EXT_ROWS=20`，footer 按钮中心 `(w-114*sc, h-20*sc)`（扩展）、`(w-44*sc, h-20*sc)`（设置），拖拽边缘带 6 逻辑像素；v0.8.0 新增 `PANEL_MIN_W_COL2=760`、`COL_GAP=8`，双栏列宽 `(w-16*sc-8*sc)/2`、左列内边距 8 逻辑像素，分栏按钮在扩展按钮左侧（宽 64、间隙 6，中心 `(w-184*sc, h-20*sc)`，显示文字随当前栏数切换「单栏 / 双栏」），双栏行优先 `fi = scroll + j*2 + col`、行内操作区相对本列右边计算；预览窗口（#7）需同步 `WIN_W=740`、`WIN_H=560`、`MIN_H=240`、`CHROME_H=118`、`LINE_H=22`、`TEXT_PAD_H=16`、`UNITS_PER_LINE=92`、`BTN_W_PASTE=96`、`BTN_W_COPY=66`、`BTN_W_CLOSE=66`，底栏按钮统一 `bottom = h-14*sc`、高 `32*sc`、间距 `10*sc`，从右向左「关闭」→「仅复制」→「复制并粘贴」；设置窗口验收还要同步 `WIN_W=660`、`WIN_H=540`、`MIN_W=420`、`MIN_H=360`、`SIDEBAR_W=168`、`BREAKPOINT=600`、`HEADER_WIDE=78`、`HEADER_NARROW=144`、`FOOTER_H=62`、`ROW_H=44`、`RH52=52`、`GAP=10` 以及 `GROUP_H=[324,180,136,352,148]`（v0.8.0 通用组新增 3 行后为 6×44+16=280；v0.10.0 再新增「窗口形态」行后 7×44+16=324；v0.9.0 内容处理组新增第 3 行自定义规则后 3×44+12+20+16=180）；v0.9.0 还需同步规则窗口常量（见上节）以及内容处理组管理按钮几何（右对齐 `card_r-14-88..card_r-14`、高 28，行中心 `row_cy(w,scroll,2)`）。通用组新控件坐标（逻辑，`y = 78 + row*44 + 22`）：快捷键框中心 `(552,100)`、快捷键方案行 `y=232` x `472/532/592`（每段宽 60）、窗口形态行 `y=276` x `442/514/586`（每段宽 72）、浮窗位置行 `y=320` x `526/590`（每段宽 64，v0.10.1 起仅「居中 / 鼠标」两段）、列表分栏行 `y=364` x `526/590`（每段宽 64）；`CARD3_TOP=232`（危险操作卡片相对内容起点顶部），组 3 几何：卡片 1 `0..132`、卡片 2（存储位置）`142..194`、危险标题 `210..228`、危险卡片 `232..336`（清空行中心 `232+26`，恢复默认行中心 `232+52+26`），按钮中心 x：清空 `card_r-48`、恢复默认 `card_r-52`、打开文件夹 `card_r-62`（宽 96 高 30），热键行中心 `card_r-14-70`。导航/控件坐标由 `nav_center(w,i)`、`seg_x(w,i)`、`toggle_xy`、`hotkey_xy`、`row_cy(w,scroll,i)`、`clear_cy(w,scroll)`、`reset_cy(w,scroll)`、`reset_x(w)` 按宽高推导，不要写死某一尺寸的像素。改布局后不同步，点击会落在错误位置，失败信息会误导成"功能坏了"。
 
 v0.10.0 新增布局常量：`SIDEBAR_W=360`、`SIDEBAR_MIN_W=300`、`SIDEBAR_MAX_W=560`（`src/ui.rs` 与 `src/main.rs::panel_dimensions` 同步）；侧边栏贴边全高（本机逻辑 1440×852），左侧边栏 footer 设置按钮仍右下角、固定按钮在其左侧，右侧边栏「设置 / 固定」按钮改锚定左下角（不要沿用浮窗 `(w-44, h-20)` 假设，测试用 `ui::settings_btn_rect` 等价几何或读截图确认）；边缘热区 6、重新武装区 24、唤出停留 120ms、离开收起 320ms、轮询 50ms；富文本胶囊由 `ui::paint_window` 记录在 `App.rich_pill_rects`，测试按 `entry.has_rich()` 的过滤后下标点击对应矩形。
+
+v0.10.1 布局精简：设置 → 通用「浮窗位置」移除「左侧 / 右侧」，仅保留「居中 / 鼠标」两段，`Layout.seg_pos` 由 `[RECT; 4]` 改为 `[RECT; 2]`，每段宽 64，中心 x `526/590`、y `320`（与列表分栏两段同宽对齐）；`Config.panel_pos` 仅接受 0/1，`load` 时把旧配置 2/3 归 0；`App::reposition` 仅保留 `0` 居中、`1` 鼠标两分支。`test_position_v08.py` 的 `click_pos(st, idx)` 改为 `x = 526.0 + idx * 64.0`，并新增源码静态核对与旧配置 `panel_pos=3` 退回居中验证。
 
 v0.7.0 新增常量：面板滚动条轨道宽 `SCROLLBAR_RAIL_W=8` 逻辑像素（轨道 `x=w-8sc..w`、`y=LIST_TOP+4sc..LIST_TOP+rows*ROW_H-4sc`），滑块绘制常态 6 / 悬停与拖拽 8 逻辑像素，最外侧 3 逻辑像素（`px(3.0,sc).max(2)` 物理像素）优先命中窗口右边缘缩放；菜单项高 `ITEM_H=34`、上下内边距 `PAD_Y=6`、左右内边距 `PAD_X=6`、分隔线 `SEP_H=9`，普通行菜单 191、敏感行菜单 225、托盘菜单 243 逻辑像素（详见二之九）。预览滚动条一屏行数由 `EM_GETRECT` 高度 ÷ EDIT 实际行高（`EM_LINEINDEX(1)` 与 `EM_POSFROMCHAR` 的 y 差）推导，不能再用 `CHROME_H`/`LINE_H` 估算。
 
