@@ -11,6 +11,7 @@ use windows::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
 use windows::Win32::System::Time::FileTimeToSystemTime;
 
 use crate::rules;
+use crate::secure;
 use crate::sensitive;
 
 pub const DEFAULT_MAX_ITEMS: usize = 300;
@@ -33,6 +34,26 @@ fn default_true() -> bool {
     true
 }
 
+/// 自定义自动规则（Issue #16）：文本内容包含关键词时追加标签，可选自动置顶。
+/// 仅作用在文本条目上；多条同时命中时全部生效，标签去重，任意一条要求置顶即置顶。
+pub const MAX_CUSTOM_RULES: usize = 20;
+pub const MAX_RULE_KEYWORD_CHARS: usize = 64;
+pub const MAX_RULE_TAG_CHARS: usize = 16;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct CustomRule {
+    #[serde(default)]
+    pub keyword: String,
+    #[serde(default)]
+    pub tag: String,
+    /// 命中该规则时自动置顶
+    #[serde(default)]
+    pub auto_pin: bool,
+    /// 停用的规则保留在配置中但不参与匹配
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Config {
     #[serde(default = "default_hotkey_mods")]
@@ -53,6 +74,9 @@ pub struct Config {
     pub max_mb: u32,
     #[serde(default = "default_true")]
     pub auto_rules: bool,
+    /// 自定义自动规则（按列表顺序匹配，全部命中生效；上限 MAX_CUSTOM_RULES 条）
+    #[serde(default)]
+    pub custom_rules: Vec<CustomRule>,
     /// 设置窗口记忆尺寸（逻辑像素）；0 表示使用默认尺寸
     #[serde(default)]
     pub settings_w: u32,
@@ -90,6 +114,7 @@ impl Default for Config {
             retention_days: 0,
             max_mb: 0,
             auto_rules: true,
+            custom_rules: Vec::new(),
             settings_w: 0,
             settings_h: 0,
             panel_w: 0,
@@ -482,9 +507,12 @@ fn entry_size(e: &Entry) -> u64 {
 impl Store {
     pub fn open(data_dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(data_dir.join("images"));
-        let mut entries: Vec<Entry> = fs::read_to_string(data_dir.join("history.json"))
+        // Issue #15：history.json 默认以 DPAPI 密文落盘；旧版明文文件读取后仍兼容，
+        // 随后的 configure() 保存会把明文迁移为密文。
+        let mut entries: Vec<Entry> = fs::read(data_dir.join("history.json"))
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
+            .and_then(|raw| secure::decode_history(&raw))
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         entries.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         let next_id = entries.iter().map(|e| e.id).max().unwrap_or(0).max(now_ms());
@@ -540,9 +568,12 @@ impl Store {
     fn save(&self) {
         let path = self.data_dir.join("history.json");
         let tmp = self.data_dir.join("history.json.tmp");
-        if let Ok(json) = serde_json::to_string(&self.entries) {
-            if fs::write(&tmp, json).is_ok() {
-                let _ = fs::rename(&tmp, &path);
+        if let Ok(json) = serde_json::to_vec(&self.entries) {
+            // 只写密文；DPAPI 失败时保留旧文件，绝不回退成明文落盘
+            if let Some(enc) = secure::encode_history(&json) {
+                if fs::write(&tmp, enc).is_ok() {
+                    let _ = fs::rename(&tmp, &path);
+                }
             }
         }
     }
@@ -649,7 +680,7 @@ impl Store {
         }
         let sensitive_labels = sensitive::detect(&text);
         let (mut tags, auto_pin) = if cfg.auto_rules {
-            rules::classify(app, "text", &text)
+            rules::classify(app, "text", &text, &cfg.custom_rules)
         } else {
             (Vec::new(), false)
         };
@@ -698,7 +729,7 @@ impl Store {
         let app = self.entries[pos].app.clone();
         let sensitive_labels = sensitive::detect(&text);
         let (tags, _auto_pin) = if cfg.auto_rules {
-            rules::classify(&app, "text", &text)
+            rules::classify(&app, "text", &text, &cfg.custom_rules)
         } else {
             (Vec::new(), false)
         };

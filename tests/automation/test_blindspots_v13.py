@@ -133,10 +133,8 @@ def clean_data():
 
 
 def read_hist():
-    try:
-        return json.load(open(HIST, encoding="utf-8")) or []
-    except Exception:
-        return []
+    from qt_history import read_history_file
+    return read_history_file(HIST)
 
 
 def read_debug():

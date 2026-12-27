@@ -16,11 +16,7 @@ OUT = b.OUT
 
 
 def hist_texts():
-    try:
-        with open(os.path.join(os.path.dirname(b.EXE), "data", "history.json"), encoding="utf-8") as f:
-            return [e.get("text", "") for e in (s.json.load(f) or [])]
-    except Exception:
-        return []
+    return [e.get("text", "") for e in s.read_history()]
 
 
 def dpi(hwnd):

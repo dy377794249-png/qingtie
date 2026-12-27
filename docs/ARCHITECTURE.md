@@ -1,6 +1,6 @@
 # 架构与实现说明
 
-对应版本 v0.5.0（commit `dd9fd24`）基线，已含 v0.6.0 第二批（#2–#7）、v0.7.0 第三批（#8/#9/#11）与 v0.8.0（#18–#20）改动。行号会随改动漂移，定位代码请按函数名检索。
+对应版本 v0.9.0 基线，已含 v0.6.0 第二批（#2–#7）、v0.7.0 第三批（#8/#9/#11）、v0.8.0（#18–#20）与 v0.9.0（#14–#17）改动。行号会随改动漂移，定位代码请按函数名检索。
 
 ## 一、技术选型与决策记录
 
@@ -9,7 +9,7 @@
 | 语言 | Rust | 用户指定；单文件、无运行时依赖、体积可控 |
 | UI 框架 | Win32 + GDI 自绘 | Tauri/WebView 会带进运行时与上百 MB 体积，Electron 更重；.NET 需运行时。目标是双击即用的单 exe |
 | 依赖窗口 | `windows` crate 0.61.3 | 官方绑定，按 feature 裁剪，避免全量引入 |
-| 存储 | JSON + 图片文件 | 可读、可迁移、删目录即清空；不引入 SQLite 以控体积 |
+| 存储 | JSON（`history.json` 用 Windows DPAPI 加密）+ 图片文件 + 队列 id 列表 | 保持可迁移、删目录即清空；不引入 SQLite 以控体积 |
 | 图片 | `image` 0.25，仅 png+jpeg feature | 只保留需要的编解码，避免默认 feature 拉进一堆格式 |
 | 拼音 | `pinyin` 0.11 | 中文首字母搜索是核心体验 |
 | 正则 | `regex` 1 | 搜索语法 `/正则/` 与敏感识别共用 |
@@ -28,6 +28,7 @@ release profile 体积优先（`opt-level="z"`、`lto`、`codegen-units=1`、`pa
 | `QingTieMenu` | 自绘上下文 / 托盘菜单弹窗（v0.7.0 #8） | `menu.rs` |
 | `QingTieSettings` | 设置窗口 | `settings.rs` |
 | `QingTiePreview` | 预览/编辑窗口 | `preview.rs` |
+| `QingTieRules` | 自定义自动规则编辑窗口（v0.9.0 #16） | `rulesdlg.rs` |
 
 面板为无边框 popup，自绘全部内容；搜索框是真实 EDIT 控件子类化（`edit_proc`），以便复用系统输入法与文本编辑。预览窗口的编辑区同理（`preview_edit_proc`）。
 
@@ -44,7 +45,7 @@ AddClipboardFormatListener(panel)
   → clipboard::read_clipboard 按优先级取格式
   → rules::classify 打标签 / sensitive::detect 标敏感
   → Store::add_text / add_image / add_files 去重入库
-  → 落盘 history.json + images\
+  → secure::encode_history(JSON) 写 history.json（DPAPI 密文）+ images\<图片>
 ```
 
 格式优先级：文件（CF_HDROP）→ 图片（PNG / JFIF / DIBV5 / DIB）→ 文本（CF_UNICODETEXT）。来源应用名由 `clipboard::foreground_app_name` 取前台进程可执行名并做友好化映射（如 chrome → 浏览器）。
@@ -85,11 +86,17 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 
 淘汰策略在 `Store::prune`：条数上限 → 保留天数 → 容量上限，按最旧优先，置顶条目永不自动清理。图片文件随条目删除一并清理（`cleanup_after_prune`）。
 
-### 3.4 队列
+### 3.4 队列（v0.9.0 #14 持久化）
 
-`App::queue: VecDeque<Entry>` 存的是加入时的内容副本，与历史解耦：删除历史不影响队列，退出进程即清空。`Ctrl+Alt+V` 在任意窗口贴出队首并弹出。
+`App::queue: VecDeque<Entry>` 是运行时队列，但落盘采用**历史条目 id 引用语义**：`data/queue.json` 只保存有序 id 数组（如 `[idA,idB]`），不保存内容副本。`App::queue_load()` 在启动注册热键之后、`refresh_list()` 之前执行：读取 id 数组，按 id 从 `store.entries` 重建 `VecDeque<Entry>`；不存在的 id 过滤掉，若有变化立即回写归一化后的数组。`App::queue_save()` 写 `queue.json.tmp` 后 rename，原子替换。
 
-### 3.5 自绘菜单（v0.7.0 #8，`menu.rs`）
+同步点：`queue_add_current` / `queue_paste_next` / `toggle_queue_entry` 增删时保存；`delete_id` 删除历史时同步移出队列；`cleanup_after_prune` 清理淘汰（含 `set_history_limit` / `set_retention_days` / `set_max_mb` 触发）后裁剪队列；`clear_all_with_confirm` 清空全部历史时清空队列；`restore_defaults_with_confirm` 不清队列（除非默认上限清理后队列成员失效）。撤销删除只恢复历史，不把条目放回队列。`Ctrl+Alt+V` 在任意窗口贴出队首并弹出。兼容提醒：`queue.json` 被手改/损坏时按空队列处理，不会影响历史。
+
+### 3.5 history.json 加密（v0.9.0 #15，`secure.rs`）
+
+`Store::save()` 把 `entries` 序列化为 JSON 字节后调用 `secure::encode_history`：用 `CryptProtectData`（当前用户作用域 + 固定 entropy `qingtie.history.v1`，`CRYPTPROTECT_UI_FORBIDDEN`）加密，输出 `MAGIC = b"QTHISTE1"`（8 字节）+ 密文，写 `history.json.tmp` 后 rename；DPAPI 失败时直接不覆盖旧文件，绝不回退明文。`Store::open()` 读文件先调 `secure::decode_history`：以 `QTHISTE1` 开头则 `CryptUnprotectData` 解密（失败返回空历史），否则按旧版明文 JSON 兼容读取；随后 `configure()` 的保存会把旧明文迁移为密文。加密始终开启无开关；`config.json`、`queue.json`、`data/images` 不加密；内存中仍是解密后的明文，搜索、拼音、敏感识别不受影响。
+
+### 3.6 自绘菜单（v0.7.0 #8，`menu.rs`）
 
 `QingTieMenu` 是独立 `WS_POPUP` 弹窗（`WS_EX_TOOLWINDOW | WS_EX_TOPMOST`、`CS_DROPSHADOW`、DWM 圆角 `DWMWCP_ROUND`），复用 `ui::Theme`、`Fonts` 与 `draw_action_icon`，不再调用原生 `TrackPopupMenu` / `AppendMenuW`。
 
@@ -97,6 +104,10 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 - 输入：鼠标悬停更新 `menu_selected` 并重绘；点击项调用 `activate(app, cmd)`；`SetCapture` 捕获鼠标，落在窗口外的点击触发 `dismiss`；`WM_ACTIVATE` 失活关闭；键盘 `↑/↓` 循环、`Home/End`、`Enter` 激活、`Esc` 关闭，`WM_CHAR` 吞掉避免叮声。`WM_KEYDOWN` 与 `dismiss` 是 `test_menu_v07.py` 静态核对点。
 - 交互：`activate(app, cmd)` 记录 `menu_pending = Some(cmd)`、隐藏菜单、若为行菜单且主面板可见则恢复主面板焦点，再 `PostMessageW(main_hwnd, WM_MENU_DONE)`；主窗口 `WM_MENU_DONE` 分支取走 `menu_pending` 并调用 `App::execute_menu_cmd(cmd)`。命令 ID：行菜单 `1` 置顶、`2` 仅复制、`3` 删除、`4` 预览、`5` 显示敏感内容、`6` 队列；托盘 `10` 打开轻贴、`11` 退出、`12` 暂停/恢复监听、`13` 清空历史、`14` 设置、`15` 关于。`WM_DESTROY` 时调用 `menu::close(app)`。
 - 构建函数：`App::context_menu_for_row(filtered_pos, x, y)` 普通条目 5 项 + 1 分隔线（191 逻辑高），敏感条目多一项「显示/隐藏敏感内容」为 6 项 + 1 分隔线（225 逻辑高）；`App::tray_menu()` 6 项 + 3 分隔线（243 逻辑高），首项快捷键列由 `hotkey_text()` 动态取当前呼出键。危险项（删除 / 清空历史… / 退出）用 `theme.danger_text`，选中项主色蓝底 + `selected_text` 白字。
+
+### 3.7 自定义规则窗口（v0.9.0 #16，`rulesdlg.rs`）
+
+`QingTieRules` 独立自绘 `WS_POPUP`（`WS_EX_TOOLWINDOW`、DWM 圆角 540×520 逻辑像素，顶部可拖动，右上角 X 关闭），打开时由 `settings::handle_click` 调 `rulesdlg::open(app)`，`close_settings` 调 `rulesdlg::hide(self)`。上半部列表 5 行（行高 40，列表区 top=80，滚轮按 5 行翻页，点击行回填表单）；下半部关键词/标签为两个原生 EDIT 子控件（支持中文输入法；`EM_SETCUEBANNER` 占位、`EM_SETLIMITTEXT` 限制 64/16 字符；子类化 `rule_edit_proc` 处理 Enter 保存、Esc 关闭）；`WM_CTLCOLOREDIT` 返回 `app.bg_brush`（与卡片 `field` 底区分），卡片内先画圆角描边再覆盖 EDIT；「自动置顶」「启用」自绘复选；底部新建 / 删除 / 保存修改（未选中时显示新增规则）/ 关闭。校验规则：`keyword` 与 `tag` 去首尾空白后均非空，上限 `MAX_CUSTOM_RULES=20`，超限提示不入库；点击行可加载并修改/停用/启用/删除，保存即写 `config.json` 并刷新列表/设置页与当前面板。`rules.rs::classify` 只对 text 条目按配置顺序应用已启用规则（大小写不敏感子串、标签去重、任一 auto_pin 即置顶），内置规则先应用。
 
 ## 四、数据结构
 
@@ -111,7 +122,8 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 | `burn_secs` | u32 | 0 | 0/30/60/300，敏感自动清除 |
 | `retention_days` | u32 | 0 | 7/30/90/0（永久） |
 | `max_mb` | u32 | 0 | 50/100/200/0（不限） |
-| `auto_rules` | bool | true | 自动标签与验证码置顶 |
+| `auto_rules` | bool | true | 自动标签与验证码置顶（总开关；关闭时自定义规则也不生效） |
+| `custom_rules` | Vec\<CustomRule\> | [] | 自定义自动规则数组：`{keyword, tag, auto_pin, enabled}`，默认 `enabled=true`；load 时逐条去首尾空白并过滤空关键词/空标签/超长（关键词 ≤64 字符、标签 ≤16 字符），截断到最多 20 条；「恢复默认设置」清空 |
 | `settings_w` | u32 | 0 | 设置窗口记忆宽度（逻辑像素），0 = 默认 660；非法值读取时归零；「恢复默认设置」清回 0 |
 | `settings_h` | u32 | 0 | 设置窗口记忆高度（逻辑像素），0 = 默认 540；非法值读取时归零；「恢复默认设置」清回 0 |
 | `panel_w` | u32 | 0 | 面板记忆宽度（逻辑像素），0 = 按视图取默认（标准 560 / 扩展 920）；load 校验 0 或 420..=2000，否则归 0；「恢复默认设置」清回 0 |
@@ -130,7 +142,15 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 
 ### Store
 
-`entries: Vec<Entry>` 全量在内存，`initials_cache` 缓存拼音首字母避免每次搜索重算，`max_bytes`/`retention_ms` 由 Config 推导。
+`entries: Vec<Entry>` 全量在内存，`initials_cache` 缓存拼音首字母避免每次搜索重算，`max_bytes`/`retention_ms` 由 Config 推导。`open()` 兼容解密旧明文，`save()` 写 DPAPI 密文（见 3.5）。
+
+### 队列文件（`queue.json`，v0.9.0 #14）
+
+纯 JSON 数字数组，元素是历史条目 `id` 的有序引用（队首在前），不含文本/图片。启动时重建并过滤失效 id；历史删除/清理/阅后即焚/清空会同步裁剪并落盘。文件缺失、空数组或损坏按空队列。真正的历史数据只在 `history.json`（密文）。
+
+### 敏感语料库（`tests/fixtures/sensitive_corpus.json`，v0.9.0 #17）
+
+43 条合成样本（id 均 `syn-` 开头，23 正例 / 20 负例），字段 `{id, text, labels}`；`labels` 为空表示负例，否则要求检出集合包含全部 `labels`。`sensitive::tests` 通过 `include_str!` 读取，断言标签级召回率 ≥95%、负例误报率 ≤5%、正例完全匹配率 ≥90%，当前输出 `recall=100.0% exact=100.0% fpr=0.0%`。`boundary_ok` 额外排除紧邻小数点的纯数字串，避免 `13800138000.50` 误报手机号/证件号/卡号。
 
 ## 五、面板几何（改布局必读）
 
@@ -189,7 +209,7 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 | `WHEEL_STEP` | 56 | 滚轮一格滚动距离 |
 | `RESIZE_BORDER` | 6 | 边缘缩放命中带 |
 | `GROUP_COUNT` / `GROUP_NAMES` | 5 组 | 通用、内容处理、隐私、存储与清理、关于 |
-| `group_content_h(g)` | 280/136/136/352/148 | 各组内容总高（含脚注与底部留白 16），超出视口即可滚动；组 0 自 v0.8.0 新增 3 行（快捷键方案 / 面板位置 / 列表分栏）为 6×44+16=280；组 3 为 352 = 3×44 + 10 + 52 + 16 + 18 + 4 + 2×52 + 16 |
+| `group_content_h(g)` | 280/180/136/352/148 | 各组内容总高（含脚注与底部留白 16），超出视口即可滚动；组 0 自 v0.8.0 新增 3 行（快捷键方案 / 面板位置 / 列表分栏）为 6×44+16=280；组 1 自 v0.9.0 新增自定义规则行为 3×44+12+20+16=180；组 3 为 352 = 3×44 + 10 + 52 + 16 + 18 + 4 + 2×52 + 16 |
 
 ### 预览 / 编辑窗口几何（`preview.rs` 常量，逻辑像素）
 
@@ -207,7 +227,9 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 - 文案与按钮（#7）：按钮固定为「仅复制」「复制并粘贴」「关闭」；底部提示按条目类型分别说明（文本「可直接修改文字，点「仅复制」或「复制并粘贴」后生效 · Esc 关闭」、文件「文件列表仅浏览，点「仅复制」或「复制并粘贴」使用原条目 · Esc 关闭」、图片等「点「复制并粘贴」立即贴回原窗口 · Esc 关闭」）。与 `test_preview_v06.py` 的静态核对一致。
 - 关闭语义保持：`Esc` / 「关闭」直接 `close(app, 0)` 不写回；「仅复制」`close(app, 1)` 写回历史并写剪贴板、不粘贴；「复制并粘贴」`close(app, 2)` 写回并 `restore_target(paste=true)`。编辑内容仅在 action != 0 时 `store.update_text` 写回。
 
-分组与收纳：0 通用（呼出快捷键、开机自启动、暂停监听、快捷键方案三预设、面板位置四选项、列表分栏两选项）· 1 内容处理（自动规则、链接净化 + 内置规则脚注）· 2 隐私（敏感信息遮罩、敏感自动清除 + 明文存储脚注）· 3 存储与清理（常规卡片：历史上限 / 历史保留 / 容量上限 + 存储位置；危险操作区：清空全部历史 / 恢复默认设置）· 4 关于（版本、离线运行、开源许可）。`paint_body` 按 `settings_group` 只画当前组；未激活组的控件矩形保持 `RECT::default()`，命中用 `hits()`（空矩形直接 false），不能直接用 `contains`（默认 RECT 左上角 0..12 会误命中）。
+分组与收纳：0 通用（呼出快捷键、开机自启动、暂停监听、快捷键方案三预设、面板位置四选项、列表分栏两选项）· 1 内容处理（自动规则、链接净化、自定义规则（已保存 N 条）+「管理…」按钮 + 内置/自定义规则脚注）· 2 隐私（敏感信息遮罩、敏感自动清除 + 已加密脚注）· 3 存储与清理（常规卡片：历史上限 / 历史保留 / 容量上限 + 存储位置；危险操作区：清空全部历史 / 恢复默认设置）· 4 关于（版本、离线运行、开源许可）。`paint_body` 按 `settings_group` 只画当前组；未激活组的控件矩形保持 `RECT::default()`，命中用 `hits()`（空矩形直接 false），不能直接用 `contains`（默认 RECT 左上角 0..12 会误命中）。
+
+内容处理组（v0.9.0）：`Layout` 新增 `row_custom`/`btn_custom`，第 3 行绘制“自定义规则”+“按关键词追加标签或自动置顶（已保存 N 条）”+右对齐 88×28「管理…」按钮（`btn_for` 定位），点击整行或按钮调 `rulesdlg::open(app)`；组高 180（`3*ROW_H + 12 + 20 + 16`）。隐私组脚注改为「遮罩只影响面板显示，history.json 已用 Windows 当前用户加密存储。」。
 
 通用组三段控件（v0.8.0）：`Layout` 新增 `row_preset`/`seg_preset[3]`（宽 60）、`row_pos`/`seg_pos[4]`（宽 52）、`row_cols`/`seg_cols[2]`（宽 64），均右对齐；`draw_segment(app, hdc, &[RECT], &[&str], selected, s)` 接收切片与选中下标（999 表示不高亮，如录制中或自定义快捷键在方案行）。行顺序保持 0 呼出快捷键、1 开机自启、2 暂停监听不变，新行追加在 3–5：点击预设调用 `apply_hotkey(mods, vk)`（Win+V 成功提示「呼出快捷键已切换为 Win+V（轻贴运行期间接管系统剪贴板历史）」）；点击位置调用 `set_panel_pos`；点击分栏调用 `set_panel_cols`（提示「列表已切换为双栏显示」/「列表已切换为单栏显示」）。物理坐标（逻辑，660×540）：快捷键框中心 `(552,100)`；方案行 `y=232`、`x=472/532/592`；位置行 `y=276`、`x=440/492/544/596`；分栏行 `y=320`、`x=526/590`。
 
@@ -264,8 +286,10 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 
 13. 管理员窗口受 UIPI 限制无法自动粘贴，走托盘提示，不是 bug。
 14. 预览/设置窗口关闭时必须还原原前台窗口，否则后续直贴目标错乱（`dismiss_panel` 的作用）。
-15. 队列项是副本，删除历史不影响队列，这是设计不是 bug。
-16. 敏感遮罩只影响显示，`history.json` 仍明文。
+15. 队列以历史条目 id 引用持久化到 `queue.json`，不是副本；删除历史/清理/阅后即焚/清空历史会同步移出队列，恢复默认设置不清队列，这是设计不是 bug。
+16. 敏感遮罩只影响显示；`history.json` 已用 DPAPI 加密（同 Windows 用户/进程仍可解密），`data/images` 图片文件与 `config.json` 未加密，防的是离线直接翻文件。
+16a. 自定义规则只支持关键词子串（大小写不敏感）+ 标签 + 自动置顶，仅文本条目，最多 20 条；不提供正则/来源/阅后即焚，且受「自动规则」总开关控制，这是产品口径不是缺陷。
+16b. `history.json` 文件头 `QTHISTE1` 后是 DPAPI 密文，不是 JSON；自动化脚本读历史需用 `tests/automation/qt_history.py`（entropy `qingtie.history.v1`）解密，旧明文仍可被程序读取并会在启动保存时自动迁移。
 
 ### 测试
 
@@ -277,6 +301,7 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 ## 九、扩展指引
 
 - 加一种剪贴板格式：改 `clipboard.rs` 的读写与 `Clip` 枚举，再在 `model.rs` 增加对应 kind 与存储，最后补 `ui.rs` 图标与 `preview.rs` 展示。
-- 加一条自动规则：改 `rules.rs`，注意 `looks_like_code` 是按内容识别、`app_tag` 是按来源识别，两者不要混。
+- 加一条自动规则：内置规则改 `rules.rs`（`looks_like_code` 按内容识别、`app_tag` 按来源识别，不要混）；用户可维护的关键词规则在设置 → 内容处理 → 自定义规则窗口（`rulesdlg.rs`，配置字段 `custom_rules`）。
+- 改历史落盘格式：同步 `secure.rs`（魔数/entropy/DPAPI 调用）与 `model.rs` 的 `Store::open/save`，并更新 `tests/automation/qt_history.py` 与全部读 `history.json` 的自动化脚本；旧明文兼容必须保留，DPAPI 失败不得回退明文。
 - 加一个设置项：`Config` 加字段（带 serde default）→ `main.rs` 加 `set_*` → `settings.rs` 加行与命中 → README 与 ROADMAP 同步。
 - 改面板布局：常量、绘制、命中三处同步，改完必跑 `tests/automation/test_panel_v05.py`（主回归）、`test_panel_v06.py`（缩放/扩展视图）与 `test_columns_v08.py`（双栏网格/键盘/滚轮）；改呼出位置或热键预设必跑 `test_position_v08.py`、`test_hotkey_v08.py`；改预览窗口文案或按钮几何必跑 `tests/automation/test_preview_v06.py`。

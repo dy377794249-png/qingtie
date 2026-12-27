@@ -6,6 +6,8 @@ mod menu;
 mod model;
 mod preview;
 mod rules;
+mod rulesdlg;
+mod secure;
 mod sensitive;
 mod settings;
 mod ui;
@@ -88,6 +90,8 @@ const EM_SETLIMITTEXT: u32 = 0x00C5;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_STATUS: usize = 1;
 const UNDO_WINDOW_MS: u64 = 5000;
+/// 粘贴队列持久化文件（Issue #14，只存有序的历史条目 id 引用）
+const QUEUE_FILE: &str = "queue.json";
 
 pub struct UndoDelete {
     pub entry: Entry,
@@ -175,6 +179,8 @@ pub struct App {
     pub last_clipboard_seq: u32,
     pub in_menu: bool,
     pub edit_brush: HBRUSH,
+    /// 子输入框（规则窗口）背景画刷，与卡片 field 底区分开
+    pub bg_brush: HBRUSH,
     pub tray_added: bool,
     pub suppress_change: bool,
     pub block_next_char: bool,
@@ -227,6 +233,17 @@ pub struct App {
     pub menu_selected: usize,
     pub menu_entry: Option<Entry>,
     pub menu_pending: Option<u32>,
+    /// 自定义自动规则编辑窗口（Issue #16）
+    pub rules_hwnd: HWND,
+    pub rules_key_edit: HWND,
+    pub rules_tag_edit: HWND,
+    pub rules_key_old: isize,
+    pub rules_tag_old: isize,
+    pub rules_sel: Option<usize>,
+    pub rules_pin: bool,
+    pub rules_enabled: bool,
+    pub rules_scroll: usize,
+    pub rules_msg: Option<(String, bool)>,
 }
 
 /// 验收用工作区覆盖：QINGTIE_FORCE_WORK_AREA=宽x高（逻辑像素），模拟小屏/高缩放或大屏
@@ -1040,6 +1057,12 @@ impl App {
         self.thumbs.borrow_mut().remove(&id);
         self.masks.borrow_mut().remove(&id);
         self.revealed.remove(&id);
+        // #14：引用语义下，历史条目删除即移出队列
+        if self.queue.iter().any(|q| q.id == id) {
+            self.queue.retain(|q| q.id != id);
+            self.queue_save();
+            self.update_tray_tip();
+        }
         if let Some(old) = self.undo.take() {
             self.store.drop_file(&old.entry);
         }
@@ -1460,6 +1483,7 @@ impl App {
         self.config.history_limit = n;
         self.config.save(&self.store.data_dir);
         self.store.configure(&self.config);
+        self.cleanup_after_prune();
         self.refresh_list();
         self.invalidate();
     }
@@ -1518,6 +1542,51 @@ impl App {
         self.thumbs.borrow_mut().retain(|k, _| live.contains(k));
         self.masks.borrow_mut().retain(|k, _| live.contains(k));
         self.revealed.retain(|k| live.contains(k));
+        // #14：队列采用历史条目引用语义；被清理/到期/删除的条目同步移出队列并持久化
+        let before = self.queue.len();
+        self.queue.retain(|q| live.contains(&q.id));
+        if self.queue.len() != before || !self.queue.is_empty() {
+            self.queue_save();
+        } else if self.store.data_dir.join(QUEUE_FILE).exists() {
+            self.queue_save();
+        }
+    }
+
+    // ---------- 粘贴队列（Issue #14：data/queue.json 持久化，存历史条目 id 引用） ----------
+
+    fn queue_load(&mut self) {
+        let path = self.store.data_dir.join(QUEUE_FILE);
+        let raw = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(_) => return,
+        };
+        let ids: Vec<u64> = serde_json::from_slice(&raw).unwrap_or_default();
+        let stored_len = ids.len();
+        self.queue.clear();
+        let mut seen: HashSet<u64> = HashSet::new();
+        for id in ids {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(e) = self.store.entries.iter().find(|e| e.id == id) {
+                self.queue.push_back(e.clone());
+            }
+        }
+        // 若文件里含有已被历史清理掉的旧 id，启动后顺手把 queue.json 归一化
+        if stored_len != self.queue.len() {
+            self.queue_save();
+        }
+    }
+
+    fn queue_save(&self) {
+        let path = self.store.data_dir.join(QUEUE_FILE);
+        let tmp = self.store.data_dir.join("queue.json.tmp");
+        let ids: Vec<u64> = self.queue.iter().map(|q| q.id).collect();
+        if let Ok(json) = serde_json::to_vec(&ids) {
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
     }
 
     // ---------- 粘贴队列 / 敏感遮罩 / 预览 ----------
@@ -1547,6 +1616,7 @@ impl App {
             return;
         }
         self.queue.push_back(entry);
+        self.queue_save();
         self.update_tray_tip();
         if visible {
             self.set_status(&format!("已加入粘贴队列，共 {} 条", self.queue.len()));
@@ -1566,6 +1636,7 @@ impl App {
             self.invalidate();
             return;
         };
+        self.queue_save();
         unsafe {
             wait_hotkey_released();
         }
@@ -1599,10 +1670,12 @@ impl App {
     fn toggle_queue_entry(&mut self, entry: &Entry) {
         if let Some(pos) = self.queue.iter().position(|q| q.id == entry.id) {
             self.queue.remove(pos);
+            self.queue_save();
             self.update_tray_tip();
             self.set_status("已移出粘贴队列");
         } else {
             self.queue.push_back(entry.clone());
+            self.queue_save();
             self.update_tray_tip();
             self.set_status(&format!("已加入粘贴队列，共 {} 条", self.queue.len()));
         }
@@ -1746,6 +1819,7 @@ impl App {
         self.masks.borrow_mut().clear();
         self.revealed.clear();
         self.queue.clear();
+        self.queue_save();
         self.update_tray_tip();
         self.status = None;
         self.finish_timer_if_idle();
@@ -1882,6 +1956,7 @@ impl App {
             self.settings_recording = false;
             self.resume_hotkey();
         }
+        rulesdlg::hide(self);
         self.settings_note = None;
         if !self.settings_hwnd.0.is_null() {
             self.settings_scroll = 0;
@@ -2745,6 +2820,7 @@ fn main() {
         };
         let fonts = Fonts::new(scale);
         let edit_brush = CreateSolidBrush(theme.field);
+        let bg_brush = CreateSolidBrush(theme.bg);
 
         let mut boxed = Box::new(App {
             hwnd,
@@ -2766,6 +2842,7 @@ fn main() {
             last_clipboard_seq: GetClipboardSequenceNumber(),
             in_menu: false,
             edit_brush,
+            bg_brush,
             tray_added: false,
             suppress_change: false,
             block_next_char: false,
@@ -2807,6 +2884,16 @@ fn main() {
             menu_selected: 0,
             menu_entry: None,
             menu_pending: None,
+            rules_hwnd: HWND(ptr::null_mut()),
+            rules_key_edit: HWND(ptr::null_mut()),
+            rules_tag_edit: HWND(ptr::null_mut()),
+            rules_key_old: 0,
+            rules_tag_old: 0,
+            rules_sel: None,
+            rules_pin: true,
+            rules_enabled: true,
+            rules_scroll: 0,
+            rules_msg: None,
         });
         let app_ptr: *mut App = &mut *boxed;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
@@ -2897,6 +2984,8 @@ fn main() {
             MOD_CONTROL | MOD_ALT,
             b'V' as u32,
         );
+        app.queue_load();
+        app.update_tray_tip();
         app.refresh_list();
 
         // 便于调试与首次使用：带 --show 启动时直接呼出面板
@@ -2912,6 +3001,7 @@ fn main() {
 
         // 清理字体与画刷（进程退出前）
         let _ = DeleteObject(HGDIOBJ(app.edit_brush.0));
+        let _ = DeleteObject(HGDIOBJ(app.bg_brush.0));
         app.fonts.destroy();
         let _ = boxed;
     }

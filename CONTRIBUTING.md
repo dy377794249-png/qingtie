@@ -70,13 +70,13 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 
 `dist/` 与 `target/` 均已 gitignore，发布件只通过 GitHub Releases 分发，不入库。
 
-运行数据在 exe 同目录 `data\`：`history.json`、`images\`、`config.json`。设 `QINGTIE_DEBUG=1` 会额外写 `debug.log`。测试前建议清掉 `dist/data` 保证可复现，测试后必须清掉再发布。
+运行数据在 exe 同目录 `data\`：`history.json`（DPAPI 密文，文件头 `QTHISTE1`）、`queue.json`（粘贴队列有序 id 引用，不含文本）、`images\`、`config.json`（含 `custom_rules`）。设 `QINGTIE_DEBUG=1` 会额外写 `debug.log`。测试前建议清掉 `dist/data` 保证可复现，测试后必须清掉再发布。
 
 release profile 为体积优先：`opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`。不要为了调试方便改这些值后直接发布。
 
 ## 三、测试
 
-没有 Rust 单元测试框架，验收靠 Python + ctypes 驱动真实窗口。脚本在 `tests/automation/`，方法与踩坑见 `docs/TESTING.md`。
+除 v0.9.0 起的少量 Rust 单测（DPAPI 加密、自定义规则、敏感识别语料库，共 12 项）外，核心行为验收靠 Python + ctypes 驱动真实窗口与剪贴板。脚本在 `tests/automation/`，方法与踩坑见 `docs/TESTING.md`。
 
 ```bash
 pip install pillow
@@ -90,15 +90,18 @@ python tests/automation/test_position_v08.py  # 面板呼出位置，13 项断�
 python tests/automation/test_scrollbar_v07.py # 自绘滚动条，21 项断言
 python tests/automation/test_menu_v07.py      # 自绘上下文/托盘菜单，31 项断言
 python tests/automation/test_blindspots_v13.py # 验收盲区（管理员窗口/真实资源管理器/JPEG/保留天数），28 项断言，需管理员终端
+python tests/automation/test_v09_features.py  # v0.9.0 加密/队列持久化/自定义规则，41 项断言
 python tests/automation/test_dark_theme.py    # 深色主题截图
 python tools/contrast_audit.py --check        # 37 组对比度，0 失败
+cargo test -- --nocapture                     # 12 项 Rust 单测（DPAPI 4 / 自定义规则 6 / 敏感语料 2）
 ```
 
-合计 228 项断言 + 37 组对比度审计（`test_blindspots_v13.py` 的 28 项含真实管理员窗口与真实资源管理器，需在管理员/高完整性终端运行）。脚本之间先结束 `qingtie.exe` 并等待 ≥1 秒再跑下一个，减少焦点/剪贴板竞态（见 `docs/TESTING.md` 4.7）。
+合计 269 项断言 + 12 项 Rust 单测 + 37 组对比度审计（`test_blindspots_v13.py` 的 28 项含真实管理员窗口与真实资源管理器，需在管理员/高完整性终端运行）。脚本之间先结束 `qingtie.exe` 并等待 ≥1 秒再跑下一个，减少焦点/剪贴板竞态（见 `docs/TESTING.md` 4.7）。注意本机后台工具可能占用 `F1` / `Alt+Q` / `Ctrl+Alt+C` 等全局热键（见 4.13），跑快捷键/主回归前先关闭占用程序。自动化读 `history.json` 需用 `tests/automation/qt_history.py` 的 DPAPI 解密辅助，不要直接 `json.loads`。
 
 规则：
 
 - 改 UI 几何、命中判定、快捷键、粘贴链路，必须跑主回归并核对截图；改双栏布局必跑 `test_columns_v08.py`，改快捷键预设必跑 `test_hotkey_v08.py`，改呼出位置必跑 `test_position_v08.py`，改滚动条或面板缩放必跑 `test_scrollbar_v07.py` 与 `test_panel_v06.py`，改右键/托盘菜单必跑 `test_menu_v07.py`。
+- 改 `history.json` / 队列 / 自动规则 / 敏感识别，必跑 `cargo test -- --nocapture` 与 `test_v09_features.py`；改落盘格式或敏感语料需同步更新 `qt_history.py`、旧脚本读取历史的 helper 与 `tests/fixtures/sensitive_corpus.json` 指标。
 - 改主题令牌，必须跑 `python tools/contrast_audit.py --check` 并同步 `docs/CONTRAST.md`，再跑深色脚本，浅色深色都要看。
 - 新增交互必须补断言，不能只靠肉眼。
 - 脚本会真实操作剪贴板与前台窗口，运行期间不要动鼠标键盘。

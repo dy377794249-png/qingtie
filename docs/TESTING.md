@@ -1,6 +1,6 @@
 # 验收与测试
 
-本项目没有 Rust 单元测试框架，验收靠 Python + ctypes 驱动真实窗口、真实剪贴板、真实按键。原因：核心行为（全局热键、跨进程焦点还原、SendInput 粘贴、剪贴板多格式）无法在进程内单测里复现。
+除少量 Rust 单元测试（v0.9.0 起：`secure::tests` 4 项 DPAPI 加密、`rules::tests` 6 项自定义规则、`sensitive::tests` 2 项语料库指标，共 12 项）外，核心行为（全局热键、跨进程焦点还原、SendInput 粘贴、剪贴板多格式、窗口布局与交互）靠 Python + ctypes 驱动真实窗口、真实剪贴板、真实按键验收。
 
 ## 一、脚本清单
 
@@ -16,6 +16,8 @@
 | `tests/automation/test_scrollbar_v07.py` | 自绘滚动条验收（Issue #9）：面板/短预览内容不足不显示、预览移除 `WS_VSCROLL`、面板滑块常态 6px/悬停 8px、拖拽到底/到顶、轨道上下翻页、滚轮同步、`End` 同步滚动；长文本预览 82 行（22 行/屏）拖拽、轨道翻页、滚轮 ±3 行；深色面板与长文预览截图 | 21 项，退出码非 0 即失败 |
 | `tests/automation/test_menu_v07.py` | 自绘上下文/托盘菜单验收（Issue #8）：行菜单弹出与高度（191/225 逻辑像素）、浅/深色背景与首项高亮、Esc/Enter/↑↓/End 键盘操作（置顶/仅复制/显示敏感/删除）、鼠标点预览、点击外部关闭不穿透、托盘菜单高度（243 逻辑像素）/Esc/Enter 打开轻贴、文案快捷键静态核对、原生菜单 API 已移除 | 31 项，退出码非 0 即失败 |
 | `tests/automation/test_blindspots_v13.py` | 验收盲区补齐（Issue #13）：JPEG（JFIF）捕获→PNG 落盘→预览→仅复制写回；真实资源管理器 `/select` 复制文件→轻贴捕获→粘贴回真实资源管理器目标文件夹（CF_HDROP）；真实提权目标窗口（宿主/目标 `TokenElevation=1`）分别搭配受限令牌非提权轻贴（`TokenElevation=0`，验证 UIPI 提示分支）与正常提权轻贴（自动粘贴成功）；保留 7 天启动清理 | 28 项，退出码非 0 即失败 |
+| `tests/automation/test_v09_features.py` | v0.9.0 产品决策四项验收（Issue #14/#15/#16/#17）：DPAPI 密文落盘与旧明文自动迁移；设置→自定义规则管理窗口（原生 EDIT×2、增删改/启停/置顶、命中与应用、总开关、恢复默认清空）；队列 `queue.json` id 引用持久化、FIFO、重启贴出、删除/清空同步；恢复默认后历史仍密文 | 41 项，退出码非 0 即失败 |
+| `tests/automation/qt_history.py` | v0.9.0 辅助模块：用 Python ctypes 按同一 entropy `qingtie.history.v1` 调 `CryptUnprotectData`，供自动化脚本读取 DPAPI 密文 `history.json`（旧明文 JSON 也兼容） | 被 `test_settings_v06.py`、`test_v09_features.py` 等引用 |
 | `tests/automation/test_dark_theme.py` | 深色主题截图（`QINGTIE_FORCE_DARK`，不改系统设置） | 无断言，人工核对 5 张截图（含设置危险操作区） |
 | `tools/contrast_audit.py` | 深浅色对比度审计（Issue #11）：解析 `Theme::light()/dark()` 实际 `rgb()`，核算 37 组（20 文字 / 9 图形 / 8 装饰豁免）WCAG AA，`--check` 有失败退出码 1 | 37 组，0 失败 |
 
@@ -35,11 +37,13 @@ python tests/automation/test_position_v08.py
 python tests/automation/test_scrollbar_v07.py
 python tests/automation/test_menu_v07.py
 python tests/automation/test_blindspots_v13.py
+python tests/automation/test_v09_features.py
 python tests/automation/test_dark_theme.py
 python tools/contrast_audit.py --check
+cargo test -- --nocapture   # 12 项 Rust 单测（需先设置 CARGO_TARGET_DIR 与 GNU self-contained PATH）
 ```
 
-当前全量断言 228 项：主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28（2026-12-23，本机 2880×1800@200%，10 个脚本均通过）；另 `tools/contrast_audit.py --check` 37 组 0 失败。建议每个脚本之间先 `taskkill /IM qingtie.exe /F` 并等待 ≥1 秒再启动下一轮，避免上一进程刚退出时的焦点/剪贴板竞态造成偶发失败。`test_blindspots_v13.py` 需要在管理员/高完整性终端运行（需要创建真实受限令牌轻贴与真实提权目标；详见 4.12）。
+当前全量断言 **269 项** = 主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 呼出位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28 + v0.9.0 新功能 41（2026-12-27，本机 2880×1800@200%，11 个脚本均通过）；另 Rust 单元测试 **12 项**全过（`sensitive::tests` 输出 `cases=43 positives=23 negatives=20 recall=100.0% exact=100.0% fpr=0.0%`），`tools/contrast_audit.py --check` 37 组 0 失败。建议每个脚本之间先 `taskkill /IM qingtie.exe /F` 并等待 ≥1 秒再启动下一轮，避免上一进程刚退出时的焦点/剪贴板竞态造成偶发失败。`test_blindspots_v13.py` 需要在管理员/高完整性终端运行（需要创建真实受限令牌轻贴与真实提权目标；详见 4.12）。`test_v09_features.py` 注意导入顺序：先 `import test_panel_v05 as b` 再 `import test_settings_v06 as s`，否则 `SendInput` 的 `argtypes` 结构体类型会被覆盖。
 
 `test_panel_v06.py` 会在真实屏幕内：启动 25 条样本，拖面板右边缘缩窄到 480、拖下边缘缩到 3 行高，校验 `data/config.json` 写入 `panel_w/panel_h`，重启验证记忆；3 行高下滚轮 2 格后首行与选中项一致；480 宽下悬停第 2 行点「删除」命中正确；点「扩展」进入 920 宽视图并核对可见行数（本机 1440×852 逻辑工作区下为 11 行）、再点回标准；拖到最小约束 460×220、`QINGTIE_FORCE_WORK_AREA=800x600` 下最大约束 784×576；「恢复默认设置」清空面板记忆回到 560×556；`QINGTIE_FORCE_WORK_AREA=1600x1700` 下扩展达到 920×1336（20 行）并用 Home+PageDown+Enter 贴出第 21 条。`test_preview_v06.py` 用 `QINGTIE_EXE` 指向副本运行，清空 `data/` 后依次造短文本、80 行长文本、400×500 图片、2 个文件共 4 条，逐条打开预览量窗口逻辑尺寸，再分别验证「仅复制」写回不粘贴、「复制并粘贴」三处一致、Esc 不写回，并静态核对 `src/preview.rs` 文案。
 
@@ -356,6 +360,63 @@ D. 保留天数启动清理（2 项）
 
 人工核对截图：`v13_jpeg_preview.png`（JFIF 捕获后预览，740×268 逻辑尺寸，红蓝双色图）、`v13_explorer_pasted.png`（真实资源管理器目标文件夹内出现粘贴后的 `q13_sample.txt`）。脚本会在测试输出目录同级创建 `v13_explorer/` 测试文件并从自身环境移除 `QINGTIE_SIMULATE_UIPI`。
 
+## 二之十、v0.9.0 `test_v09_features.py` 覆盖的 41 项
+
+### A. history.json 落盘加密（7 项）
+
+1. `history.json` 以密文魔数 `QTHISTE1` 开头
+2. 密文中不出现剪贴板明文
+3. 测试辅助（`qt_history.py`）可按当前用户 DPAPI 解密并读到明文条目
+4. 解密后 JSON 为合法数组且不含魔数
+5. 旧版明文 `history.json` 初始为明文 JSON（无魔数）
+6. 启动后旧明文自动迁移为 DPAPI 密文
+7. 迁移后历史内容保留
+
+### B. 自定义自动规则与规则窗口（共 16 项）
+
+8. 设置窗口可打开
+9. 点击「管理…」打开 `QingTieRules` 规则窗口
+10. 规则窗口包含关键词与标签两个原生 EDIT 输入框
+11. 新增规则 1 写入 `config.json`（关键词/标签/置顶/启用）
+12. 新增规则 2 且自动置顶可取消
+13. 选中已有规则可修改并保存（停用）
+14. 重新启用并保存
+15. 规则窗口关闭后隐藏
+16. 文本命中多条规则标签全部追加（财务/会议）
+17. 命中自动置顶规则时条目置顶
+18. 只命中会议规则时仅追加标签不置顶
+19. 自动规则总开关关闭写入配置
+20. 总开关关闭时不应用自定义规则
+21. 总开关可恢复开启
+22. 设置窗口可收起
+23. 恢复默认设置后 `custom_rules` 清空为 `[]`
+
+### C. 粘贴队列持久化（15 项，另设置窗口开关 2 项计入 B/公共）
+
+24. 队列项持久化到 `data/queue.json`
+25. `queue.json` 只存 id 引用，不存剪贴板明文
+26. 连续加入按先入先出顺序保存 id
+27. 重启后 `queue.json` 保留两条 id
+28. 重启后可呼出主面板
+29. 重启后首次 `Ctrl+Alt+V` 贴出队列首条（甲）
+30. 贴出后队首出队并落盘（仅剩乙）
+31. 再次贴出队列第二条（乙）
+32. 队列清空后 `queue.json` 为 `[]`
+33. 第三条加入队列
+34. 删除历史条目后同步移出队列并落盘
+35. 历史中该条已删除
+36. 清空前队列非空
+37. 打开清空全部历史确认框
+38. 清空全部历史后队列与 `queue.json` 同步清空
+39. 清空全部历史后历史列表为空
+
+### D. 恢复默认后的加密保持（2 项，另确认框出现 1 项计入）
+
+40. 恢复默认设置确认框出现
+41. 恢复默认设置后历史仍为加密落盘（`history.json` 仍以 `QTHISTE1` 开头且可解密）
+
+人工核对截图：`v09_rules_empty.png`（空规则窗口，原生输入框白底与灰色卡片区清晰区分）、`v09_rules_two.png`（两条规则：财务+置顶、会议不置顶）、`v09_settings_custom_rules.png`（设置→内容处理第 3 行“自定义规则（已保存 2 条）+ 管理…”）、`v09_queue_persisted.png`（重启后队列过滤视图保留 2 条，序号 1/2）。规则窗口常量（逻辑像素，`rulesdlg.rs`）：窗口 540×520；列表区 top=80、5 行×40（行 0 中心 `(270,100)`，行 1 `(270,140)`）；关键词 EDIT `(120,318,506,346)`、标签 EDIT `(120,362,506,390)`（实际子控件内缩 2px）；自动置顶复选中心 `(112,420)`、启用 `(248,420)`；按钮中心：新建 `(56,478)`、删除 `(128,478)`、保存/新增 `(386,478)`、关闭 `(480,478)`、右上 X `(502,30)`；设置页「内容处理」管理按钮中心 `x = card_r - 14 - 44`、`y = row_cy(w,0,2)`（660 宽下 `(578,188)`）。测试中队列入队改用面板 `Ctrl+Q`：本机 `Ctrl+Alt+C` 被后台工具占用，`RegisterHotKey` 拿不到；贴出热键 `Ctrl+Alt+V` 正常。
+
 ## 三、造数据的方式
 
 脚本直接写系统剪贴板，轻贴通过 `WM_CLIPBOARDUPDATE` 自然捕获，不走任何内部接口：
@@ -382,7 +443,7 @@ x64 下 `INPUT` 必须 40 字节，union pad 用 32 字节。写成 24 字节时
 
 ### 4.4 布局常量同步
 
-脚本顶部常量区必须与 `src/ui.rs`、`src/settings.rs`、`src/preview.rs` 一致：`PANEL_W=560`、`LIST_TOP=96`、`ROW_H=60`、`CARD_H=56`、`FILTER_TOP=60`、`FILTER_H=28`、`FOOTER_H=40`、`EMPTY_H=126`、`ACTION_BTN=24`、`ACTION_GAP=2`、`ACTION_COUNT=4`；面板缩放（#6）还需同步 `PANEL_MIN_W=460`、`PANEL_MAX_W=1100`、`PANEL_MIN_H=220`、`DEFAULT_ROWS=7`、`MAX_ROWS=30`、`EXT_W=920`、`EXT_ROWS=20`，footer 按钮中心 `(w-114*sc, h-20*sc)`（扩展）、`(w-44*sc, h-20*sc)`（设置），拖拽边缘带 6 逻辑像素；v0.8.0 新增 `PANEL_MIN_W_COL2=760`、`COL_GAP=8`，双栏列宽 `(w-16*sc-8*sc)/2`、左列内边距 8 逻辑像素，分栏按钮在扩展按钮左侧（宽 64、间隙 6，中心 `(w-184*sc, h-20*sc)`，显示文字随当前栏数切换「单栏 / 双栏」），双栏行优先 `fi = scroll + j*2 + col`、行内操作区相对本列右边计算；预览窗口（#7）需同步 `WIN_W=740`、`WIN_H=560`、`MIN_H=240`、`CHROME_H=118`、`LINE_H=22`、`TEXT_PAD_H=16`、`UNITS_PER_LINE=92`、`BTN_W_PASTE=96`、`BTN_W_COPY=66`、`BTN_W_CLOSE=66`，底栏按钮统一 `bottom = h-14*sc`、高 `32*sc`、间距 `10*sc`，从右向左「关闭」→「仅复制」→「复制并粘贴」；设置窗口验收还要同步 `WIN_W=660`、`WIN_H=540`、`MIN_W=420`、`MIN_H=360`、`SIDEBAR_W=168`、`BREAKPOINT=600`、`HEADER_WIDE=78`、`HEADER_NARROW=144`、`FOOTER_H=62`、`ROW_H=44`、`RH52=52`、`GAP=10` 以及 `GROUP_H=[280,136,136,352,148]`（v0.8.0 通用组新增 3 行后 6×44+16=280）；通用组新控件坐标（逻辑）：快捷键框中心 `(552,100)`、快捷键方案行 `y=232` x `472/532/592`（每段宽 60）、面板位置行 `y=276` x `440/492/544/596`（每段宽 52）、列表分栏行 `y=320` x `526/590`（每段宽 64）；`CARD3_TOP=232`（危险操作卡片相对内容起点顶部），组 3 几何：卡片 1 `0..132`、卡片 2（存储位置）`142..194`、危险标题 `210..228`、危险卡片 `232..336`（清空行中心 `232+26`，恢复默认行中心 `232+52+26`），按钮中心 x：清空 `card_r-48`、恢复默认 `card_r-52`、打开文件夹 `card_r-62`（宽 96 高 30），热键行中心 `card_r-14-70`。导航/控件坐标由 `nav_center(w,i)`、`seg_x(w,i)`、`toggle_xy`、`hotkey_xy`、`row_cy(w,scroll,i)`、`clear_cy(w,scroll)`、`reset_cy(w,scroll)`、`reset_x(w)` 按宽高推导，不要写死某一尺寸的像素。改布局后不同步，点击会落在错误位置，失败信息会误导成"功能坏了"。
+脚本顶部常量区必须与 `src/ui.rs`、`src/settings.rs`、`src/preview.rs` 一致：`PANEL_W=560`、`LIST_TOP=96`、`ROW_H=60`、`CARD_H=56`、`FILTER_TOP=60`、`FILTER_H=28`、`FOOTER_H=40`、`EMPTY_H=126`、`ACTION_BTN=24`、`ACTION_GAP=2`、`ACTION_COUNT=4`；面板缩放（#6）还需同步 `PANEL_MIN_W=460`、`PANEL_MAX_W=1100`、`PANEL_MIN_H=220`、`DEFAULT_ROWS=7`、`MAX_ROWS=30`、`EXT_W=920`、`EXT_ROWS=20`，footer 按钮中心 `(w-114*sc, h-20*sc)`（扩展）、`(w-44*sc, h-20*sc)`（设置），拖拽边缘带 6 逻辑像素；v0.8.0 新增 `PANEL_MIN_W_COL2=760`、`COL_GAP=8`，双栏列宽 `(w-16*sc-8*sc)/2`、左列内边距 8 逻辑像素，分栏按钮在扩展按钮左侧（宽 64、间隙 6，中心 `(w-184*sc, h-20*sc)`，显示文字随当前栏数切换「单栏 / 双栏」），双栏行优先 `fi = scroll + j*2 + col`、行内操作区相对本列右边计算；预览窗口（#7）需同步 `WIN_W=740`、`WIN_H=560`、`MIN_H=240`、`CHROME_H=118`、`LINE_H=22`、`TEXT_PAD_H=16`、`UNITS_PER_LINE=92`、`BTN_W_PASTE=96`、`BTN_W_COPY=66`、`BTN_W_CLOSE=66`，底栏按钮统一 `bottom = h-14*sc`、高 `32*sc`、间距 `10*sc`，从右向左「关闭」→「仅复制」→「复制并粘贴」；设置窗口验收还要同步 `WIN_W=660`、`WIN_H=540`、`MIN_W=420`、`MIN_H=360`、`SIDEBAR_W=168`、`BREAKPOINT=600`、`HEADER_WIDE=78`、`HEADER_NARROW=144`、`FOOTER_H=62`、`ROW_H=44`、`RH52=52`、`GAP=10` 以及 `GROUP_H=[280,180,136,352,148]`（v0.8.0 通用组新增 3 行后 6×44+16=280；v0.9.0 内容处理组新增第 3 行自定义规则后 3×44+12+20+16=180）；v0.9.0 还需同步规则窗口常量（见上节）以及内容处理组管理按钮几何（右对齐 `card_r-14-88..card_r-14`、高 28，行中心 `row_cy(w,scroll,2)`）。通用组新控件坐标（逻辑）：快捷键框中心 `(552,100)`、快捷键方案行 `y=232` x `472/532/592`（每段宽 60）、面板位置行 `y=276` x `440/492/544/596`（每段宽 52）、列表分栏行 `y=320` x `526/590`（每段宽 64）；`CARD3_TOP=232`（危险操作卡片相对内容起点顶部），组 3 几何：卡片 1 `0..132`、卡片 2（存储位置）`142..194`、危险标题 `210..228`、危险卡片 `232..336`（清空行中心 `232+26`，恢复默认行中心 `232+52+26`），按钮中心 x：清空 `card_r-48`、恢复默认 `card_r-52`、打开文件夹 `card_r-62`（宽 96 高 30），热键行中心 `card_r-14-70`。导航/控件坐标由 `nav_center(w,i)`、`seg_x(w,i)`、`toggle_xy`、`hotkey_xy`、`row_cy(w,scroll,i)`、`clear_cy(w,scroll)`、`reset_cy(w,scroll)`、`reset_x(w)` 按宽高推导，不要写死某一尺寸的像素。改布局后不同步，点击会落在错误位置，失败信息会误导成"功能坏了"。
 
 v0.7.0 新增常量：面板滚动条轨道宽 `SCROLLBAR_RAIL_W=8` 逻辑像素（轨道 `x=w-8sc..w`、`y=LIST_TOP+4sc..LIST_TOP+rows*ROW_H-4sc`），滑块绘制常态 6 / 悬停与拖拽 8 逻辑像素，最外侧 3 逻辑像素（`px(3.0,sc).max(2)` 物理像素）优先命中窗口右边缘缩放；菜单项高 `ITEM_H=34`、上下内边距 `PAD_Y=6`、左右内边距 `PAD_X=6`、分隔线 `SEP_H=9`，普通行菜单 191、敏感行菜单 225、托盘菜单 243 逻辑像素（详见二之九）。预览滚动条一屏行数由 `EM_GETRECT` 高度 ÷ EDIT 实际行高（`EM_LINEINDEX(1)` 与 `EM_POSFROMCHAR` 的 y 差）推导，不能再用 `CHROME_H`/`LINE_H` 估算。
 
@@ -431,6 +492,13 @@ v0.7.0 新增常量：面板滚动条轨道宽 `SCROLLBAR_RAIL_W=8` 逻辑像素
 - 真实资源管理器测试：用 `explorer.exe /select,<源文件路径>` 打开源目录窗口（标题含目录名），仅 `SetForegroundWindow` 后发 Ctrl+C，不要在源窗口内容区点击（会取消文件选中）；目标文件夹用 `explorer.exe <目录>` 打开，需在内容区点击一次取得文件列表焦点，再让轻贴呼出并粘贴。测试前后按窗口标题关闭本用例的 `CabinetWClass` 窗口。Explorer 粘贴文件为异步，需轮询目标文件落盘（≤8 秒）。
 - 保留天数测试通过预置 `history.json` 的旧 `created_at`（8 天前）+ `config.json` 的 `retention_days=7` 重启验证启动清理，不改系统时间。
 
+### 4.13 外部全局热键/截图工具干扰与 DPAPI 测试要点
+
+- 本机后台工具会占用全局热键：Snow Shot 占用 `F1`（截图浮层会抢焦点并残留工具栏）、YiYuan（易源）占用 `Alt+Q` 与 `Ctrl+Alt+C`。`test_panel_v05.py` 的 F1 帮助验证改用 `PostMessageW(panel, WM_KEYDOWN, VK_F1, 0)` 发给面板，避免触发系统截图工具；`test_hotkey_v08.py` 要求 `Alt+Q` 空闲，若失败提示「该快捷键已被其他程序占用」先退出占用程序；`test_v09_features.py` 入队改用面板 `Ctrl+Q`。这些是宿主环境冲突，不是轻贴功能回归。
+- `QingTieRules` 的原生输入框类名是 `Edit`（不是 `EDIT`）；用 `EnumChildWindows` 枚举时回调原型用 `WINFUNCTYPE(c_int, HWND, LPARAM)`，回调返回 1 继续枚举，且先设置好 `argtypes/restype`。
+- 自动化读 `history.json` 必须走 `qt_history.read_history_file()` / `read_history()`：文件头 `QTHISTE1` + DPAPI 密文（entropy `qingtie.history.v1`，`CRYPTPROTECT_UI_FORBIDDEN=0x1`）；直接 `json.loads` 会失败。写旧明文模拟迁移时直接写 JSON 数组即可，程序启动保存会自动换成密文。
+- `test_settings_v06.py` / `test_v09_features.py` 清理测试数据时同时删除 `history.json`、`config.json`、`queue.json` 与 `images/`，避免上一轮队列残留影响断言。
+
 ## 五、未覆盖的场景
 
 以下尚未自动化，改动相关代码时需人工验证：
@@ -445,6 +513,9 @@ v0.7.0 新增常量：面板滚动条轨道宽 `SCROLLBAR_RAIL_W=8` 逻辑像素
 - Win+V 与其他已占用该热键的软件（如第三方剪贴板工具）同时运行时的冲突场景：仅验证了本机系统剪贴板历史可被 `RegisterHotKey` 接管；若注册失败会按冲突提示回退（未单独模拟失败）
 - 面板呼出位置在真实多显示器/混合 DPI 下的跨屏行为：本机单屏 200% 通过工作区坐标断言；多屏场景用 `MonitorFromPoint`/`MonitorFromWindow` 逻辑实现，尚未实机覆盖
 - 双栏下窗口缩到小于 760 的极小屏（如工作区逻辑宽 < 776）：`panel_dimensions` 用 `max(min_w, work-16)` 兜底，未在真实极小屏验证
+- `Ctrl+Alt+C`（队列入队全局热键）在与其他程序冲突时的行为未自动化：本机该热键被 YiYuan 占用，`test_v09_features.py` 改用面板 `Ctrl+Q` 等价入队；`Ctrl+Alt+V` 贴出正常
+- 自定义规则窗口的中文输入法组词（IME composition）与 20 条上限满额后的滚轮翻页交互只做人工/截图核对，未写自动化断言
+- DPAPI 密钥随 Windows 用户迁移/重装后的密文不可解场景：当前按空历史处理（不崩溃），未单独自动化
 
 ## 六、新增断言的要求
 

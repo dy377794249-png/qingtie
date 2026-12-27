@@ -64,8 +64,8 @@ pub const GROUP_DESCS: [&str; GROUP_COUNT] = [
     "历史保留多久、占用多少空间",
     "版本、离线声明与开源许可",
 ];
-const GROUP_1_FOOTNOTE: &str = "自动规则为内置规则，暂不支持自定义。";
-const GROUP_2_FOOTNOTE: &str = "遮罩只影响面板显示，history.json 仍为明文存储。";
+const GROUP_1_FOOTNOTE: &str = "内置规则始终生效；自定义规则按关键词追加标签或自动置顶。";
+const GROUP_2_FOOTNOTE: &str = "遮罩只影响面板显示，history.json 已用 Windows 当前用户加密存储。";
 
 const WHITE: COLORREF = COLORREF(0x00FF_FFFF);
 
@@ -104,6 +104,9 @@ pub struct Layout {
     pub toggle_rules: RECT,
     pub row_clean: RECT,
     pub toggle_clean: RECT,
+    /// 自定义自动规则管理入口（Issue #16）
+    pub row_custom: RECT,
+    pub btn_custom: RECT,
     // 隐私
     pub row_mask: RECT,
     pub toggle_mask: RECT,
@@ -166,7 +169,7 @@ fn header_bottom(w: i32, s: f32) -> i32 {
 pub fn group_content_h(group: usize) -> f32 {
     match group {
         0 => 6.0 * ROW_H + 16.0,
-        1 => 2.0 * ROW_H + 12.0 + 20.0 + 16.0,
+        1 => 3.0 * ROW_H + 12.0 + 20.0 + 16.0,
         2 => 2.0 * ROW_H + 12.0 + 20.0 + 16.0,
         3 => 3.0 * ROW_H + GAP + ROW_H2 + 16.0 + 18.0 + 4.0 + 2.0 * ROW_H2 + 16.0,
         4 => 3.0 * ROW_H + 16.0,
@@ -473,6 +476,8 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
     let mut toggle_rules = RECT::default();
     let mut row_clean = RECT::default();
     let mut toggle_clean = RECT::default();
+    let mut row_custom = RECT::default();
+    let mut btn_custom = RECT::default();
     let mut row_mask = RECT::default();
     let mut toggle_mask = RECT::default();
     let mut row_burn = RECT::default();
@@ -531,13 +536,15 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
             }
         }
         1 => {
-            let c1 = RECT { bottom: ct + 2 * row_h, ..card_top };
+            let c1 = RECT { bottom: ct + 3 * row_h, ..card_top };
             cards[0] = c1;
             card_count = 1;
             row_rules = row(ct, 0);
             row_clean = row(ct, 1);
+            row_custom = row(ct, 2);
             toggle_rules = toggle_for(row_rules);
             toggle_clean = toggle_for(row_clean);
+            btn_custom = btn_for(row_custom, row_h, 88.0, 28.0);
             footnote = note_rect(c1);
         }
         2 => {
@@ -650,6 +657,8 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
         toggle_rules,
         row_clean,
         toggle_clean,
+        row_custom,
+        btn_custom,
         row_mask,
         toggle_mask,
         row_burn,
@@ -871,6 +880,7 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
         }
         1 => {
             sep_at(l.row_clean.top, l.cards[0]);
+            sep_at(l.row_custom.top, l.cards[0]);
             let (t, d) = two_line(l.row_rules, s);
             ui::draw_text(hdc, "自动规则", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
             ui::draw_text(
@@ -893,6 +903,20 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
                 DT_LEFT | DT_VCENTER,
             );
             draw_toggle(hdc, l.toggle_clean, app.config.clean_links, th, s);
+            let (t, d) = two_line(l.row_custom, s);
+            ui::draw_text(hdc, "自定义规则", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+            ui::draw_text(
+                hdc,
+                &format!(
+                    "按关键词追加标签或自动置顶（已保存 {} 条）",
+                    app.config.custom_rules.len()
+                ),
+                d,
+                &app.fonts.small,
+                th.secondary,
+                DT_LEFT | DT_VCENTER,
+            );
+            draw_button(hdc, l.btn_custom, "管理…", th.bg, th.text, Some(th.separator), app);
             ui::draw_text(
                 hdc,
                 GROUP_1_FOOTNOTE,
@@ -1475,6 +1499,10 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
             false,
         ));
         invalidate(app);
+        return;
+    }
+    if hits(l.row_custom, x, y) || hits(inflate(l.btn_custom, ui::px(4.0, s)), x, y) {
+        crate::rulesdlg::open(app);
         return;
     }
 

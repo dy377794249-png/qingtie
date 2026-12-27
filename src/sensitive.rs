@@ -87,7 +87,13 @@ fn boundary_ok(text: &str, start: usize, end: usize, allow_hyphen_space: bool) -
         false
     };
     // 允许中文（UTF-8 字节 >= 0x80）紧邻
-    !prev.map(|b| bad(b)).unwrap_or(false) && !next.map(|b| bad(b)).unwrap_or(false)
+    if prev.map(|b| bad(b)).unwrap_or(false) || next.map(|b| bad(b)).unwrap_or(false) {
+        return false;
+    }
+    // 小数点紧邻数字（如 13800138000.50）视为金额/数据，不当作手机号、证件号或卡号
+    let prev_decimal = prev == Some(b'.') && start >= 2 && bytes[start - 2].is_ascii_digit();
+    let next_decimal = next == Some(b'.') && end + 1 < bytes.len() && bytes[end + 1].is_ascii_digit();
+    !prev_decimal && !next_decimal
 }
 
 fn id18_valid(s: &str) -> bool {
@@ -335,4 +341,127 @@ pub fn mask_text(text: &str) -> String {
     }
     out.push_str(&text[last..]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Deserialize;
+    use std::collections::BTreeSet;
+
+    #[derive(Deserialize)]
+    struct Case {
+        id: String,
+        text: String,
+        labels: Vec<String>,
+    }
+
+    fn corpus() -> Vec<Case> {
+        // issue #17：全部为合成样本（id 以 syn- 开头），不含任何真实个人信息
+        let raw = include_str!("../tests/fixtures/sensitive_corpus.json");
+        let cases: Vec<Case> = serde_json::from_str(raw).expect("语料 JSON 应为合法数组");
+        assert!(!cases.is_empty());
+        for c in &cases {
+            assert!(c.id.starts_with("syn-"), "语料应为合成样本: {}", c.id);
+        }
+        cases
+    }
+
+    /// Issue #17 验收指标：
+    /// - 标签级召回率（所有正例期望标签被命中的比例）≥ 95%
+    /// - 负例误报率（无反例被误判为敏感信息的比例）≤ 5%
+    /// - 正例完全匹配率（检出标签集合与期望集合完全一致）≥ 90%
+    #[test]
+    fn corpus_recall_and_false_positive_metrics() {
+        let cases = corpus();
+        let mut expected_total = 0usize;
+        let mut expected_hit = 0usize;
+        let mut positives = 0usize;
+        let mut exact_positive = 0usize;
+        let mut negatives = 0usize;
+        let mut false_positive_cases = 0usize;
+        let mut misses: Vec<String> = Vec::new();
+        let mut false_positives: Vec<String> = Vec::new();
+
+        for c in &cases {
+            let got = detect(&c.text);
+            let got_set: BTreeSet<&str> = got.iter().map(String::as_str).collect();
+            let want_set: BTreeSet<&str> = c.labels.iter().map(String::as_str).collect();
+            if c.labels.is_empty() {
+                negatives += 1;
+                if !got.is_empty() {
+                    false_positive_cases += 1;
+                    false_positives.push(format!("{} -> {:?}", c.id, got));
+                }
+            } else {
+                positives += 1;
+                for want in &c.labels {
+                    expected_total += 1;
+                    if got_set.contains(want.as_str()) {
+                        expected_hit += 1;
+                    } else {
+                        misses.push(format!("{} 缺少 {}", c.id, want));
+                    }
+                }
+                if got_set == want_set {
+                    exact_positive += 1;
+                } else {
+                    false_positives.push(format!("{} got={:?} want={:?}", c.id, got, c.labels));
+                }
+            }
+        }
+
+        let recall = expected_hit as f64 / expected_total.max(1) as f64;
+        let exact = exact_positive as f64 / positives.max(1) as f64;
+        let fpr = false_positive_cases as f64 / negatives.max(1) as f64;
+        eprintln!(
+            "sensitive corpus: cases={} positives={} negatives={} recall={:.1}% exact={:.1}% fpr={:.1}%",
+            cases.len(),
+            positives,
+            negatives,
+            recall * 100.0,
+            exact * 100.0,
+            fpr * 100.0
+        );
+        assert!(expected_total >= 20, "正例标签覆盖不足: {expected_total}");
+        assert!(negatives >= 15, "负例覆盖不足: {negatives}");
+        assert!(
+            recall >= 0.95,
+            "标签级召回率 {:.1}% 低于 95%: misses={misses:?}",
+            recall * 100.0
+        );
+        assert!(
+            fpr <= 0.05,
+            "负例误报率 {:.1}% 高于 5%: false_positives={false_positives:?}",
+            fpr * 100.0
+        );
+        assert!(
+            exact >= 0.90,
+            "正例完全匹配率 {:.1}% 低于 90%: {false_positives:?}",
+            exact * 100.0
+        );
+
+        // 每类敏感信息至少有 3 条正例，避免只测单一类型
+        for label in ["手机号", "身份证", "银行卡", "密钥", "密码"] {
+            let n = cases
+                .iter()
+                .filter(|c| c.labels.iter().any(|l| l == label))
+                .count();
+            assert!(n >= 3, "语料中 {label} 正例仅 {n} 条，应至少 3 条");
+        }
+    }
+
+    #[test]
+    fn mask_preserves_surrounding_text_and_hides_secrets() {
+        let raw = "客户身份证 110101199003070011，手机 13800138000，密码：Qwerty@2026";
+        let masked = mask_text(raw);
+        assert!(masked.contains("客户身份证 "));
+        assert!(masked.contains("，手机 "));
+        assert!(!masked.contains("110101199003070011"));
+        assert!(!masked.contains("13800138000"));
+        assert!(!masked.contains("Qwerty@2026"));
+        assert!(masked.contains("110101********0011"));
+        assert!(masked.contains("138****8000"));
+        assert!(masked.contains("密码：******"));
+    }
 }

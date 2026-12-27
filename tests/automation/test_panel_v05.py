@@ -435,7 +435,8 @@ def main():
     tap(0x09); tap(0x09); time.sleep(0.3); shot(panel, "v05_11_tab2")
     hotkey(0x09, ctrl=True, shift=True); time.sleep(0.4); shot(panel, "v05_12_ctrlshifttab")
     hotkey(0x09, ctrl=True); time.sleep(0.4)
-    tap(0x70); time.sleep(0.3); shot(panel, "v05_13_f1_help")  # F1
+    # F1 用 PostMessage 发给面板，避免系统截图工具（Snow Shot 等）注册的全局 F1 抢占焦点
+    u.PostMessageW(panel, 0x0100, 0x70, 0); time.sleep(0.3); shot(panel, "v05_13_f1_help")  # F1
     tap(0x22); time.sleep(0.3)                                # PageDown
     tap(0x21); time.sleep(0.3)                                # PageUp
 

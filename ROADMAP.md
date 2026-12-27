@@ -1,6 +1,6 @@
 # 轻贴 · 路线图
 
-任务状态以 GitHub Issues 与里程碑为准，本文件只定义规格与验收标准。批次划分沿用 2026-12-23 的 UI 诊断结论：第一批（交互可发现性与信息层级）已在 v0.5.0 完成；第二批（v0.6.0 窗口适配与设置重构）已完成；第三批 v0.7.0（风格统一与对比度审计）已完成；另按 2026-12-23 用户新增需求设立 v0.8.0（快捷键预设、双栏视图、呼出位置）并已完成。
+任务状态以 GitHub Issues 与里程碑为准，本文件只定义规格与验收标准。批次划分沿用 2026-12-23 的 UI 诊断结论：第一批（交互可发现性与信息层级）已在 v0.5.0 完成；第二批（v0.6.0 窗口适配与设置重构）已完成；第三批 v0.7.0（风格统一与对比度审计）已完成；另按 2026-12-23 用户新增需求设立 v0.8.0（快捷键预设、双栏视图、呼出位置）并已完成；2026-12-27 完成 v0.9.0（粘贴队列持久化、history.json 落盘加密、自定义自动规则、敏感识别语料库，Issue #14–#17）。
 
 优先级定义：P0 影响可用性、必须做；P1 影响体验一致性；P2 增强项，需产品决策后再排期。
 
@@ -170,14 +170,54 @@
 
 验收：四模式坐标逐项断言（居中 440,153；鼠标指针 (300,160) 偏移 12 → (312,172)；靠近右边缘钳制到 880,172；左侧 16,208；右侧 864,208，均逻辑像素）；设置页点击写盘、Esc 后呼出生效；重启后保持右侧；恢复默认复位为居中；`test_position_v08.py` 13/13 通过，截图见 `docs/screenshots/v08_pos_*.png`。
 
-## 待产品决策（P2，未排期）
+## 里程碑 v0.9.0 · 产品决策四项 ✅ 已完成（2026-12-27，见 Issue #14 / #15 / #16 / #17）
+
+主题：把交接时留下的四项待产品决策落地。验收脚本 `tests/automation/test_v09_features.py`（41 项）；Rust 单元测试 12 项（`secure::tests` 4、`rules::tests` 6、`sensitive::tests` 2）；全量回归 269 项通过（旧 10 个脚本 228 项 + 新增 41 项），`python tools/contrast_audit.py --check` 37 组 0 失败。版本号升至 `0.9.0`。v0.9.0 截图见 `docs/screenshots/v09_*.png`。
+
+### 14. 粘贴队列持久化（P2）✅ 已完成（见 Issue #14）
+
+目标：粘贴队列跨重启保留，仍保持轻量、纯本地。
+
+产品口径：采用**历史条目 id 引用语义**。`data/queue.json` 只保存有序 id 数组（如 `[idA,idB]`），不保存文本/图片内容；启动时按 id 从 `history.json` 重建队列，失效 id 自动过滤并归一化。删除历史条目、检索清理淘汰、阅后即焚、清空全部历史都会同步移出队列并落盘；「恢复默认设置」不清空队列（除非历史被默认上限清理）；撤销删除只恢复历史、不恢复队列。`queue.json` 通过临时文件写入后 rename，避免半截文件。
+
+实现：`main.rs` 新增 `QUEUE_FILE="queue.json"`、`App::queue_load()` / `App::queue_save()`，在启动注册热键后加载；`queue_add_current`、`queue_paste_next`、`toggle_queue_entry`、`delete_id`、`cleanup_after_prune`、`clear_all_with_confirm` 等路径同步落盘。队列过滤视图与历史可见性保持一致。
+
+验收：`test_v09_features.py` C 段覆盖首次入队落盘、`queue.json` 不含明文、FIFO 顺序、重启恢复、`Ctrl+Alt+V` 依次贴出并出队、队列清空写 `[]`、删除历史同步移出、清空全部历史同步清空；截图 `v09_queue_persisted.png` 显示重启后队列过滤视图仍有 2 条（队列序号 1/2）。注：测试机 `Ctrl+Alt+C` 被其他程序占用，自动化改用面板 `Ctrl+Q` 等价入队路径；该全局热键注册逻辑未改。
+
+### 15. history.json 落盘加密（P2）✅ 已完成（见 Issue #15）
+
+目标：避免本地磁盘上的 `history.json` 直接可读，同时不破坏「删除 data 目录即彻底清空」。
+
+产品口径：**始终开启**（不新增设置开关）。整份 `history.json` 用 Windows DPAPI 加密，作用域为当前登录用户，附加固定 entropy `qingtie.history.v1`；文件格式为 8 字节魔数 `QTHISTE1` + `CryptProtectData` 密文。密钥由 Windows 用户凭据托管，不落盘、无需口令。读取旧版明文 JSON 兼容，`Store::configure()` 启动保存自动迁移为密文；DPAPI 失败时只保留旧文件，绝不回退写明文。内存中仍解密为明文，搜索/拼音与敏感识别行为不变；`data/images` 图片文件本身、`config.json`、`queue.json`（仅 id）未加密。
+
+实现：新增 `src/secure.rs`（`MAGIC`、`encode_history` / `decode_history`，原生 FFI 链接 `crypt32` 的 `CryptProtectData` / `CryptUnprotectData`，`LocalFree` 释放；无新增 Cargo 依赖/feature）；`model.rs` 的 `Store::open` / `Store::save` 接入；自动化测试新增 `tests/automation/qt_history.py`（同 entropy 的 Python ctypes 解密辅助），旧脚本读取历史统一改走该 helper。
+
+验收：Rust 单测 `secure::tests` 4 项通过（DPAPI 往返 + 魔数、旧明文直通、篡改密文失败、截断密文失败）；`test_v09_features.py` A 段 7 项通过（落盘魔数、密文无明文、DPAPI 解密成功、解密 JSON 合法、旧明文写入、重启自动迁移、迁移后内容保留）；恢复默认设置后历史仍为密文。限制已写入 README：同一 Windows 用户/进程仍可解密，防的是离线翻文件，不是同账号恶意程序。
+
+### 16. 自定义自动规则（P2）✅ 已完成（见 Issue #16）
+
+目标：在内置自动规则之外，允许用户维护关键词规则，补足轻量可扩展性。
+
+产品口径：`Config.custom_rules: Vec<CustomRule>`（`keyword` / `tag` / `auto_pin` / `enabled`），上限 20 条、关键词 ≤64 字符、标签 ≤16 字符。仅作用于 text 条目；关键词大小写不敏感、忽略首尾空白子串匹配；内置规则先应用，自定义规则按列表顺序全部命中生效，标签去重，任意一条 `auto_pin` 即置顶；必须在 `auto_rules=true` 时生效；不提供正则/来源匹配/脚本/阅后即焚。设置 → 内容处理新增第 3 行「自定义规则（已保存 N 条）」+「管理…」按钮，打开独立自绘 `QingTieRules` 窗口（列表 5 行可滚动、关键词/标签原生 EDIT 子控件支持中文输入法、自动置顶/启用复选、新建/删除/保存修改/关闭，Enter 保存、Esc 关闭，20 条上限提示）；「恢复默认设置」清空 `custom_rules`。
+
+实现：`model.rs` 新增 `CustomRule` / 常量 / 配置字段；`rules.rs::classify` 增加 `custom: &[CustomRule]` 匹配与 6 个单测；新增 `src/rulesdlg.rs`（`QingTieRules` 窗口、子类化输入框、`rulesdlg::open/hide`）；`main.rs` 增加规则窗口状态与关闭设置时隐藏；`settings.rs` 内容处理组增至 3 行（`group_content_h(1)=3*ROW_H+12+20+16=180`）、绘制与点击入口、更新隐私组脚注（已加密）。
+
+验收：Rust 单测 `rules::tests` 6 项通过；`test_v09_features.py` B/D 段覆盖管理入口打开规则窗口、原生输入框 2 个、新增 2 条规则写入配置、修改停用/启用、关闭隐藏、命中多规则标签全部追加、自动置顶、不置顶分支、总开关关闭不应用/恢复开启、恢复默认清空 `custom_rules`；截图 `v09_rules_empty.png`、`v09_rules_two.png`、`v09_settings_custom_rules.png`。
+
+### 17. 敏感识别语料库与误报指标（P2）✅ 已完成（见 Issue #17）
+
+目标：给敏感识别正则建立可回归的合成语料与量化门槛，降低改正则时漏报/误报风险。
+
+产品口径：全部使用合成样本（id 以 `syn-` 开头），不引入真实 PII；`tests/fixtures/sensitive_corpus.json` 共 43 条（23 正例、20 负例），覆盖手机号、身份证、银行卡、密钥、密码与常见负例。验收门槛：标签级召回率 ≥95%、负例误报率 ≤5%、正例完全匹配率 ≥90%，每类敏感信息至少 3 条正例；不新增按类型识别开关。另修复 `boundary_ok`：紧邻小数点的数字（如 `13800138000.50`）不再误报为手机号/证件号/卡号。
+
+实现：`sensitive.rs` 新增 `#[cfg(test)]` 语料加载与指标断言测试、掩码保留周围文本测试；`boundary_ok` 增加小数点邻接判定；语料文件通过 `include_str!` 打进测试（不增加发布二进制内容）。
+
+验收：`cargo test -- --nocapture` 中 `sensitive::tests` 2 项通过，输出 `cases=43 positives=23 negatives=20 recall=100.0% exact=100.0% fpr=0.0%`（满足 ≥95% / ≤5% / ≥90% 门槛）。
+
+## 其它待产品决策（P2，未排期）
 
 | 项 | 说明 | 决策点 |
 | --- | --- | --- |
-| 队列持久化 | 当前仅内存，退出即失 | 持久化后是否仍保持"副本语义"、是否随历史清理 |
-| 落盘加密 | `history.json` 明文，遮罩只影响显示 | 加密方案与密钥存放；是否会破坏"删目录即清空"的简单性 |
-| 自定义自动规则 | 当前内置规则不可扩展 | 规则 UI 复杂度与轻量定位的平衡 |
-| 敏感识别语料库 | 正则存在漏报误报，无回归语料 | 是否引入测试语料与误报率指标 |
 | 多显示器与 DPI 混合 | 当前按主屏 DPI 缩放 | 跨屏拖动时的重缩放策略 |
 
 ## 已完成（归档）

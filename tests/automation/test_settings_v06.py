@@ -62,6 +62,7 @@ EXE = os.environ.get("QINGTIE_EXE") or os.path.join(REPO, "dist", "qingtie.exe")
 OUT = os.environ.get("QINGTIE_OUT") or os.path.join(HERE, "_out")
 DATA = os.path.join(os.path.dirname(EXE), "data")
 os.makedirs(OUT, exist_ok=True)
+from qt_history import read_history as _read_history  # noqa: E402  (Issue #15 DPAPI 解密)
 
 # ---------- 布局常量（必须与 src/settings.rs 同步，单位逻辑像素） ----------
 WIN_W, WIN_H = 660.0, 540.0
@@ -72,10 +73,10 @@ HEADER_WIDE, HEADER_NARROW = 78.0, 144.0
 FOOTER_H = 62.0
 ROW_H, RH52, GAP = 44.0, 52.0, 10.0
 GROUP_COUNT = 5
-# 各组内容总高：通用 / 内容处理 / 隐私 / 存储与清理 / 关于
+# 各组内容总高：通用 / 内容处理（Issue #16 新增自定义规则行，3 行）/ 隐私 / 存储与清理 / 关于
 # 存储与清理（352）= 卡片1(3×44=132) + 间距10 + 存储位置(52) + 危险区间距16 + 标题18 + 间距4 + 危险卡片(2×52=104) + 底部留白16
 CARD3_TOP = 3 * ROW_H + GAP + RH52 + 16.0 + 18.0 + 4.0  # 232：危险操作卡片顶（相对内容起点）
-GROUP_H = [3 * ROW_H + 16.0, 2 * ROW_H + 32.0, 2 * ROW_H + 32.0,
+GROUP_H = [3 * ROW_H + 16.0, 3 * ROW_H + 12.0 + 20.0 + 16.0, 2 * ROW_H + 12.0 + 20.0 + 16.0,
            3 * ROW_H + GAP + RH52 + 16.0 + 18.0 + 4.0 + 2 * RH52 + 16.0, 3 * ROW_H + 16.0]
 
 def is_wide(w): return w >= BREAKPOINT
@@ -251,7 +252,7 @@ def kill_app():
 
 def clear_data(keep_history=False):
     if not os.path.isdir(DATA): return
-    for f in (["config.json", "debug.log"] if keep_history else ["history.json", "config.json", "debug.json", "debug.log"]):
+    for f in (["config.json", "debug.log"] if keep_history else ["history.json", "queue.json", "config.json", "debug.json", "debug.log"]):
         p = os.path.join(DATA, f)
         if os.path.isfile(p): os.remove(p)
     if not keep_history:
@@ -288,12 +289,7 @@ def read_config():
         return {}
 
 def read_history():
-    p = os.path.join(DATA, "history.json")
-    if not os.path.isfile(p): return []
-    try:
-        with open(p, encoding="utf-8") as f: return json.load(f)
-    except Exception:
-        return []
+    return _read_history(DATA)
 
 def verify_pause(st, w, cy, sc, label):
     """按实际行为验证「暂停监听」开关：暂停期间新复制不入库，恢复后入库一条"""
