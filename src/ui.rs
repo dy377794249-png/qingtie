@@ -867,11 +867,28 @@ pub unsafe fn draw_action_icon(
     let old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
     match a {
         0 => {
-            // 图钉
-            let rad = px(3.5, s);
-            let _ = windows::Win32::Graphics::Gdi::Ellipse(hdc, cx - rad, cy - px(5.0, s) - rad, cx + rad, cy - px(5.0, s) + rad);
-            line(hdc, cx, cy - px(2.0, s), cx, cy + px(5.0, s));
-            line(hdc, cx - px(4.0, s), cy + px(1.0, s), cx + px(4.0, s), cy + px(1.0, s));
+            // 图钉：宽圆帽 + 细颈 + 宽底座 + 底部针尖（常规置顶符号）
+            let head = RECT {
+                left: cx - px(3.6, s),
+                top: cy - px(7.2, s),
+                right: cx + px(3.6, s),
+                bottom: cy - px(4.9, s),
+            };
+            stroke_round(hdc, head, px(1.0, s), color, px(1.5, s).max(1));
+            let _ = windows::Win32::Graphics::Gdi::MoveToEx(
+                hdc,
+                cx - px(2.4, s),
+                cy - px(4.9, s),
+                None,
+            );
+            let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, cx - px(2.4, s), cy - px(0.4, s));
+            let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, cx - px(4.6, s), cy + px(1.7, s));
+            let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, cx - px(4.6, s), cy + px(3.4, s));
+            let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, cx + px(4.6, s), cy + px(3.4, s));
+            let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, cx + px(4.6, s), cy + px(1.7, s));
+            let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, cx + px(2.4, s), cy - px(0.4, s));
+            let _ = windows::Win32::Graphics::Gdi::LineTo(hdc, cx + px(2.4, s), cy - px(4.9, s));
+            line(hdc, cx, cy + px(3.4, s), cx, cy + px(7.3, s));
         }
         1 => {
             // 眼睛
