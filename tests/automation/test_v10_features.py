@@ -190,9 +190,9 @@ def pill_xy(panel_w=560.0):
 
 def open_settings_from_panel(panel):
     _x, _y, lw, lh, sc = logical_rect(panel)
-    # 右侧边栏把设置按钮改到左下角，避开系统输入法浮条
-    sx = 44.0 if s.read_config().get("window_mode") == 2 else lw - 44.0
-    click_logical(panel, sx, lh - 20.0, sc, pause=0.9)
+    # v0.11.1：三种窗口形态的设置按钮都在顶部工具栏最右侧（中心距右缘 26、垂直中心 32）
+    sx = lw - 26.0
+    click_logical(panel, sx, 32.0, sc, pause=0.9)
     st = b.find_cls("QingTieSettings")
     if st:
         u.SetForegroundWindow(st)
@@ -406,7 +406,7 @@ def test_sidebar():
     panel = b.find_cls("QingTiePanel")
     check("准备测试固定：左侧边栏已再次唤出", is_visible(panel))
     lw, lh, sc = logical_rect(panel)[2], logical_rect(panel)[3], logical_rect(panel)[4]
-    pin_x, pin_y = lw - 44.0 - 6.0 - 34.0, lh - 20.0
+    pin_x, pin_y = lw - 58.0, 32.0  # v0.11.1 顶部工具栏：固定按钮在设置左侧第二个（中心距右缘 58）
     click_logical(panel, pin_x, pin_y, sc)
     b.shot(panel, "v10_06_sidebar_left_pinned")
     u.SetCursorPos(int((wl / sc0 + 150.0) * sc0), int((wt_ / sc0 + 300.0) * sc0)); time.sleep(0.18)
@@ -441,7 +441,7 @@ def test_sidebar():
     check("收起后再次悬停左边缘仍可唤出（450 宽前为 420）", is_visible(panel) and abs(lw - 420) <= 3,
           f"w={lw:.0f}")
     st = open_settings_from_panel(panel)
-    check("从侧边栏底部设置按钮可打开设置", is_visible(st))
+    check("从侧边栏顶部工具栏设置按钮可打开设置", is_visible(st))
     if not st:
         return
     click_mode_segment(st, 2)

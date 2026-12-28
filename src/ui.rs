@@ -223,6 +223,10 @@ pub const CARD_GAP_Y: f32 = 4.0;
 const PAD: f32 = 12.0;
 const SEARCH_TOP: f32 = 12.0;
 const SEARCH_H: f32 = 40.0;
+/// 顶部工具栏图标按钮（28×28 逻辑像素，间隔 4，与搜索框同排、贴右对齐；v0.11.1）
+pub const TOOLBAR_BTN: f32 = 28.0;
+pub const TOOLBAR_GAP: f32 = 4.0;
+const SEARCH_TOOLBAR_GAP: f32 = 8.0;
 const FILTER_TOP: f32 = 60.0;
 const FILTER_H: f32 = 28.0;
 pub const LIST_TOP: f32 = 96.0;
@@ -560,27 +564,54 @@ pub fn visible_list_bottom(app: &App, client_w: i32) -> i32 {
     top
 }
 
-pub fn edit_rect(client_w: i32, scale: f32) -> RECT {
+/// 顶部工具栏按钮数：浮窗 4 个（密度 / 分栏 / 扩展 / 设置），侧边栏 3 个（密度 / 固定 / 设置）
+pub fn toolbar_button_count(window_mode: u32) -> usize {
+    if window_mode == 0 { 4 } else { 3 }
+}
+
+/// 顶部工具栏第 idx 个按钮（从右往左数：0 = 最右侧的设置）
+pub fn toolbar_btn_rect(client_w: i32, scale: f32, idx_from_right: usize) -> RECT {
+    let w = px(TOOLBAR_BTN, scale);
+    let gap = px(TOOLBAR_GAP, scale);
+    let right = client_w - px(PAD, scale) - idx_from_right as i32 * (w + gap);
+    let top = px(SEARCH_TOP + (SEARCH_H - TOOLBAR_BTN) / 2.0, scale);
+    RECT {
+        left: right - w,
+        top,
+        right,
+        bottom: top + w,
+    }
+}
+
+/// 顶部工具栏按钮组左边界
+pub fn toolbar_block_left(client_w: i32, window_mode: u32, scale: f32) -> i32 {
+    toolbar_btn_rect(client_w, scale, toolbar_button_count(window_mode) - 1).left
+}
+
+/// 搜索输入框（原生 EDIT）区域：与顶部工具栏同排并给按钮留出空间
+pub fn edit_rect(client_w: i32, window_mode: u32, scale: f32) -> RECT {
+    let sr = search_rect(client_w, window_mode, scale);
     RECT {
         left: px(PAD + 38.0, scale),
         top: px(SEARCH_TOP + 7.0, scale),
-        right: client_w - px(PAD + 30.0, scale),
+        right: sr.right - px(30.0, scale),
         bottom: px(SEARCH_TOP + SEARCH_H - 7.0, scale),
     }
 }
 
-pub fn search_rect(client_w: i32, scale: f32) -> RECT {
+pub fn search_rect(client_w: i32, window_mode: u32, scale: f32) -> RECT {
     RECT {
         left: px(PAD, scale),
         top: px(SEARCH_TOP, scale),
-        right: client_w - px(PAD, scale),
+        right: toolbar_block_left(client_w, window_mode, scale) - px(SEARCH_TOOLBAR_GAP, scale),
         bottom: px(SEARCH_TOP + SEARCH_H, scale),
     }
 }
 
-pub fn clear_center(client_w: i32, scale: f32) -> (i32, i32) {
+pub fn clear_center(client_w: i32, window_mode: u32, scale: f32) -> (i32, i32) {
+    let sr = search_rect(client_w, window_mode, scale);
     (
-        client_w - px(PAD + 20.0, scale),
+        sr.right - px(20.0, scale),
         px(SEARCH_TOP + SEARCH_H / 2.0, scale),
     )
 }
@@ -702,7 +733,7 @@ pub fn hit_clear(app: &App, x: i32, y: i32) -> bool {
     if app.query.is_empty() {
         return false;
     }
-    let (cx, cy) = clear_center(app.panel_w(), app.scale);
+    let (cx, cy) = clear_center(app.panel_w(), app.config.window_mode, app.scale);
     let r = px(14.0, app.scale);
     (x - cx).pow(2) + (y - cy).pow(2) <= r * r
 }
@@ -800,115 +831,64 @@ pub fn content_right(app: &App, j: usize, col: usize, cols: usize, client_w: i32
     rr.right - px(12.0 + ACTION_AREA_W, app.scale)
 }
 
-/// footer 设置按钮（右侧边栏贴近屏幕右下角，可能被输入法浮条遮挡，改放到左下角）
-pub fn settings_btn_rect(client_w: i32, client_h: i32, scale: f32, right_sidebar: bool) -> RECT {
-    let w = px(52.0, scale);
-    let h = px(28.0, scale);
-    let fr = footer_rect(client_h, scale);
-    let top = fr.top + ((fr.bottom - fr.top) - h) / 2;
-    let left = if right_sidebar {
-        px(PAD, scale)
-    } else {
-        client_w - px(PAD, scale) - w
-    };
-    RECT {
-        left,
-        top,
-        right: left + w,
-        bottom: top + h,
-    }
+/// 顶部工具栏设置按钮（最右侧，v0.11.1 从底栏移到搜索框右侧）
+pub fn settings_btn_rect(client_w: i32, _client_h: i32, scale: f32, _right_sidebar: bool) -> RECT {
+    toolbar_btn_rect(client_w, scale, 0)
 }
 
-pub fn hit_settings(app: &App, x: i32, y: i32, client_h: i32) -> bool {
-    let r = settings_btn_rect(app.panel_w(), client_h, app.scale, app.config.window_mode == 2);
+pub fn hit_settings(app: &App, x: i32, y: i32, _client_h: i32) -> bool {
+    let r = settings_btn_rect(app.panel_w(), 0, app.scale, app.config.window_mode == 2);
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-/// footer 扩展视图切换按钮（位于设置按钮左侧，间隔 4；v0.11 #33 底栏减负：按钮收窄为 52，给提示留出空间）
-pub fn ext_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
-    let sb = settings_btn_rect(client_w, client_h, scale, false);
-    let w = px(52.0, scale);
-    let gap = px(4.0, scale);
-    RECT {
-        left: sb.left - gap - w,
-        top: sb.top,
-        right: sb.left - gap,
-        bottom: sb.bottom,
-    }
+/// 顶部工具栏扩展视图按钮（设置左侧第二个）
+pub fn ext_btn_rect(client_w: i32, _client_h: i32, scale: f32) -> RECT {
+    toolbar_btn_rect(client_w, scale, 1)
 }
 
-pub fn hit_ext(app: &App, x: i32, y: i32, client_h: i32) -> bool {
+pub fn hit_ext(app: &App, x: i32, y: i32, _client_h: i32) -> bool {
     if app.config.window_mode != 0 {
         return false;
     }
-    let r = ext_btn_rect(app.panel_w(), client_h, app.scale);
+    let r = ext_btn_rect(app.panel_w(), 0, app.scale);
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-/// footer 分栏切换按钮（位于扩展按钮左侧，间隔 4）
-pub fn cols_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
-    let eb = ext_btn_rect(client_w, client_h, scale);
-    let w = px(52.0, scale);
-    let gap = px(4.0, scale);
-    RECT {
-        left: eb.left - gap - w,
-        top: eb.top,
-        right: eb.left - gap,
-        bottom: eb.bottom,
-    }
+/// 顶部工具栏分栏按钮（浮窗：设置左侧第三个）
+pub fn cols_btn_rect(client_w: i32, _client_h: i32, scale: f32) -> RECT {
+    toolbar_btn_rect(client_w, scale, 2)
 }
 
-pub fn hit_cols(app: &App, x: i32, y: i32, client_h: i32) -> bool {
+pub fn hit_cols(app: &App, x: i32, y: i32, _client_h: i32) -> bool {
     if app.config.window_mode != 0 {
         return false;
     }
-    let r = cols_btn_rect(app.panel_w(), client_h, app.scale);
+    let r = cols_btn_rect(app.panel_w(), 0, app.scale);
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-/// footer 卡片密度按钮（浮窗形态：位于分栏按钮左侧，间隔 4）
-pub fn density_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
-    let cb = cols_btn_rect(client_w, client_h, scale);
-    let w = px(52.0, scale);
-    let gap = px(4.0, scale);
-    RECT {
-        left: cb.left - gap - w,
-        top: cb.top,
-        right: cb.left - gap,
-        bottom: cb.bottom,
-    }
+/// 顶部工具栏卡片密度按钮（浮窗：最左侧，距右缘第 4 个）
+pub fn density_btn_rect(client_w: i32, _client_h: i32, scale: f32) -> RECT {
+    toolbar_btn_rect(client_w, scale, 3)
 }
 
-/// 侧边栏底部卡片密度按钮：左侧边栏在固定按钮左侧；右侧边栏在固定按钮右侧
+/// 侧边栏顶部工具栏密度按钮（设置、固定左侧）
 pub fn sidebar_density_btn_rect(
     client_w: i32,
-    client_h: i32,
+    _client_h: i32,
     scale: f32,
-    right_sidebar: bool,
+    _right_sidebar: bool,
 ) -> RECT {
-    let pb = pin_btn_rect(client_w, client_h, scale, right_sidebar);
-    let w = px(48.0, scale);
-    let gap = px(4.0, scale);
-    let left = if right_sidebar {
-        pb.right + gap
-    } else {
-        pb.left - gap - w
-    };
-    RECT {
-        left,
-        top: pb.top,
-        right: left + w,
-        bottom: pb.bottom,
-    }
+    toolbar_btn_rect(client_w, scale, 2)
 }
 
-pub fn hit_density(app: &App, x: i32, y: i32, client_h: i32) -> bool {
+pub fn hit_density(app: &App, x: i32, y: i32, _client_h: i32) -> bool {
     let r = if app.config.window_mode == 0 {
-        density_btn_rect(app.panel_w(), client_h, app.scale)
+        density_btn_rect(app.panel_w(), 0, app.scale)
     } else {
         sidebar_density_btn_rect(
             app.panel_w(),
-            client_h,
+            0,
             app.scale,
             app.config.window_mode == 2,
         )
@@ -916,62 +896,110 @@ pub fn hit_density(app: &App, x: i32, y: i32, client_h: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-/// 绘制底部卡片密度按钮（浮窗与侧边栏共用；显示当前档位，点击循环切换）
-pub unsafe fn draw_density_button(
-    hdc: windows::Win32::Graphics::Gdi::HDC,
-    app: &App,
-    r: RECT,
-    sc: f32,
-) {
-    let theme = &app.theme;
-    let hot = app.hover_action == Some((usize::MAX, 4));
-    let (bg, fg, border) = if hot {
-        (theme.badge_bg, theme.text, None)
-    } else {
-        (theme.bg, theme.secondary, Some(theme.separator))
-    };
-    fill_round(hdc, r, px(7.0, sc), bg);
-    if let Some(b) = border {
-        stroke_round(hdc, r, px(7.0, sc), b, 1);
-    }
-    draw_text(
-        hdc,
-        density_label(app.config.panel_density),
-        r,
-        &app.fonts.badge,
-        fg,
-        DT_CENTER | DT_VCENTER,
-    );
+/// 侧边栏顶部工具栏“固定/已固定”按钮（设置左侧第二个；左右侧边栏位置一致）
+pub fn pin_btn_rect(client_w: i32, _client_h: i32, scale: f32, _right_sidebar: bool) -> RECT {
+    toolbar_btn_rect(client_w, scale, 1)
 }
 
-/// 侧边栏形态底部“固定/已固定”按钮：左侧边栏在设置按钮左侧，右侧边栏随设置按钮移到左下角后改到其右侧
-pub fn pin_btn_rect(client_w: i32, client_h: i32, scale: f32, right_sidebar: bool) -> RECT {
-    let sb = settings_btn_rect(client_w, client_h, scale, right_sidebar);
-    let w = px(64.0, scale);
-    let gap = px(4.0, scale);
-    if right_sidebar {
-        RECT {
-            left: sb.right + gap,
-            top: sb.top,
-            right: sb.right + gap + w,
-            bottom: sb.bottom,
-        }
-    } else {
-        RECT {
-            left: sb.left - gap - w,
-            top: sb.top,
-            right: sb.left - gap,
-            bottom: sb.bottom,
-        }
-    }
-}
-
-pub fn hit_pin(app: &App, x: i32, y: i32, client_h: i32) -> bool {
+pub fn hit_pin(app: &App, x: i32, y: i32, _client_h: i32) -> bool {
     if app.config.window_mode == 0 {
         return false;
     }
-    let r = pin_btn_rect(app.panel_w(), client_h, app.scale, app.config.window_mode == 2);
+    let r = pin_btn_rect(app.panel_w(), 0, app.scale, app.config.window_mode == 2);
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+/// 顶部工具栏图标按钮（v0.11.1）：kind 沿用 hover_action 编号
+/// 0 设置 / 1 扩展 / 2 分栏 / 3 固定 / 4 密度；active 用浅主色底突出非默认状态
+pub unsafe fn draw_toolbar_button(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    app: &App,
+    r: RECT,
+    kind: usize,
+    hot: bool,
+    active: bool,
+) {
+    let theme = &app.theme;
+    let sc = app.scale;
+    let (bg, fg) = if active {
+        (Some(theme.pill_bg), theme.pill_text)
+    } else if hot {
+        (Some(theme.badge_bg), theme.text)
+    } else {
+        (None, theme.secondary)
+    };
+    if let Some(b) = bg {
+        fill_round(hdc, r, px(7.0, sc), b);
+    }
+    let cx = (r.left + r.right) / 2;
+    let cy = (r.top + r.bottom) / 2;
+    let pen = CreatePen(PS_SOLID, px(1.5, sc).max(1), fg);
+    let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
+    let old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    match kind {
+        0 => {
+            // 齿轮：圆 + 四向齿
+            let gr = px(3.6, sc);
+            stroke_circle(hdc, cx, cy, gr, fg, px(1.4, sc).max(1));
+            let t = px(2.0, sc);
+            line(hdc, cx, cy - gr - t, cx, cy - gr);
+            line(hdc, cx, cy + gr, cx, cy + gr + t);
+            line(hdc, cx - gr - t, cy, cx - gr, cy);
+            line(hdc, cx + gr, cy, cx + gr + t, cy);
+        }
+        1 => {
+            // 扩展：对角双向箭头
+            let d = px(5.0, sc);
+            line(hdc, cx - d, cy + d, cx + d, cy - d);
+            line(hdc, cx + d, cy - d, cx + d - px(3.5, sc), cy - d);
+            line(hdc, cx + d, cy - d, cx + d, cy - d + px(3.5, sc));
+            line(hdc, cx - d, cy + d, cx - d + px(3.5, sc), cy + d);
+            line(hdc, cx - d, cy + d, cx - d, cy + d - px(3.5, sc));
+        }
+        2 => {
+            // 分栏：按当前列数画 1~3 个竖栏
+            let n = grid_cols(app).clamp(1, 3) as i32;
+            let total = px(14.0, sc);
+            let gap = px(2.0, sc);
+            let bw = ((total - gap * (n - 1)) / n).max(px(2.0, sc));
+            let x0 = cx - total / 2;
+            let top = cy - px(6.0, sc);
+            let bot = cy + px(6.0, sc);
+            for i in 0..n {
+                let l = x0 + i * (bw + gap);
+                let box_r = RECT {
+                    left: l,
+                    top,
+                    right: l + bw,
+                    bottom: bot,
+                };
+                stroke_round(hdc, box_r, px(1.2, sc), fg, px(1.4, sc).max(1));
+            }
+        }
+        3 => {
+            // 置顶/固定：复用行内图钉图标
+            draw_action_icon(hdc, r, 0, fg, sc);
+        }
+        _ => {
+            // 卡片密度：三张堆叠的卡片（圆角矩形），避免与「菜单」三横线图标混淆
+            let left = cx - px(6.0, sc);
+            let right = cx + px(6.0, sc);
+            let bar_h = px(3.4, sc);
+            for i in 0..3 {
+                let top = cy + px((i as f32 - 1.0) * 5.4, sc) - bar_h / 2;
+                let box_r = RECT {
+                    left,
+                    top,
+                    right,
+                    bottom: top + bar_h,
+                };
+                stroke_round(hdc, box_r, px(1.2, sc), fg, px(1.3, sc).max(1));
+            }
+        }
+    }
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    let _ = DeleteObject(HGDIOBJ(pen.0));
 }
 
 // ---------- 滚动条（设置 / 面板 / 预览共用，v0.7.0 统一自绘） ----------
@@ -1608,8 +1636,32 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
     // 细描边：让浅色桌面上也能看清面板边界
     stroke_round(hdc, bg, px(14.0, sc), theme.separator, 1);
 
+    // 顶部工具栏（v0.11.1）：与搜索框同排、贴右对齐；关键操作不再放底栏
+    {
+        let wm = app.config.window_mode;
+        let ha = app.hover_action;
+        if wm == 0 {
+            let db = density_btn_rect(w, h, sc);
+            let cb = cols_btn_rect(w, h, sc);
+            let eb = ext_btn_rect(w, h, sc);
+            let sb = settings_btn_rect(w, h, sc, false);
+            draw_toolbar_button(hdc, app, db, 4, ha == Some((usize::MAX, 4)), app.config.panel_density != 0);
+            draw_toolbar_button(hdc, app, cb, 2, ha == Some((usize::MAX, 2)), cols_mode(app.config.panel_cols) != 1);
+            draw_toolbar_button(hdc, app, eb, 1, ha == Some((usize::MAX, 1)), app.config.panel_ext);
+            draw_toolbar_button(hdc, app, sb, 0, ha == Some((usize::MAX, 0)), false);
+        } else {
+            let right_sidebar = wm == 2;
+            let db = sidebar_density_btn_rect(w, h, sc, right_sidebar);
+            let pb = pin_btn_rect(w, h, sc, right_sidebar);
+            let sb = settings_btn_rect(w, h, sc, right_sidebar);
+            draw_toolbar_button(hdc, app, db, 4, ha == Some((usize::MAX, 4)), app.config.panel_density != 0);
+            draw_toolbar_button(hdc, app, pb, 3, ha == Some((usize::MAX, 3)), app.sidebar_pinned);
+            draw_toolbar_button(hdc, app, sb, 0, ha == Some((usize::MAX, 0)), false);
+        }
+    }
+
     // 搜索框
-    let sr = search_rect(w, sc);
+    let sr = search_rect(w, app.config.window_mode, sc);
     let sr_in = RECT {
         left: sr.left,
         top: sr.top,
@@ -1641,7 +1693,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
 
     // 清除按钮
     if !app.query.is_empty() {
-        let (ccx, ccy) = clear_center(w, sc);
+        let (ccx, ccy) = clear_center(w, app.config.window_mode, sc);
         let arm = px(4.0, sc);
         let pen = CreatePen(PS_SOLID, px(1.6, sc).max(1), theme.secondary);
         let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
@@ -2057,7 +2109,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         }
     }
 
-    // 底部：状态提示 + 设置入口 + Esc
+    // 底部状态栏（v0.11.1）：只保留快捷键提示 / 状态与列表计数，关键操作全部在顶部工具栏
     if h >= px(FOOTER_H + 24.0, sc) {
         let fr = footer_rect(h, sc);
         let now = now_ms();
@@ -2082,80 +2134,47 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 ),
                 theme.text,
             )
-        } else if app.config.window_mode != 0 {
-            (String::new(), theme.secondary)
         } else {
             (String::new(), theme.secondary)
         };
-        // 仅空闲态使用可自适应长度的操作提示；状态提示/暂停/队列消息保持原样（超长时省略号）
         let adaptive = !status_active && !app.paused && app.queue.is_empty();
 
-        let right_sidebar = app.config.window_mode == 2;
-        let sb = settings_btn_rect(w, h, sc, right_sidebar);
-        let pb = pin_btn_rect(w, h, sc, right_sidebar);
-        let sidebar = app.config.window_mode != 0;
-        if sidebar {
-            let sdb = sidebar_density_btn_rect(w, h, sc, right_sidebar);
-            let (hint_l, hint_r, hint_fmt) = if right_sidebar {
-                (sdb.right + px(8.0, sc), fr.right, DT_RIGHT | DT_VCENTER | DT_END_ELLIPSIS)
-            } else {
-                (fr.left, sdb.left - px(8.0, sc), DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS)
-            };
-            let hint_text = if adaptive {
+        // 右侧只显示当前列表统计，不放任何可点击控件
+        let stats = format!("共 {} 条", app.filtered.len());
+        let stats_right = w - px(PAD + 2.0, sc);
+        let stats_left = stats_right - text_width(hdc, &stats, &app.fonts.small);
+        draw_text(
+            hdc,
+            &stats,
+            RECT {
+                left: stats_left - px(4.0, sc),
+                top: fr.top,
+                right: stats_right,
+                bottom: fr.bottom - px(2.0, sc),
+            },
+            &app.fonts.small,
+            theme.secondary,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
+        let hint_r = stats_left - px(12.0, sc);
+        let hint_text = if adaptive {
+            if app.config.window_mode != 0 {
                 if app.sidebar_pinned {
-                    fit_hint(hdc, &app.fonts.small, (hint_r - hint_l).max(0), &["已固定 · 再点取消"])
+                    fit_hint(
+                        hdc,
+                        &app.fonts.small,
+                        (hint_r - fr.left).max(0),
+                        &["已固定 · 点右上角取消", "已固定 · 点顶部取消"],
+                    )
                 } else {
                     fit_hint(
                         hdc,
                         &app.fonts.small,
-                        (hint_r - hint_l).max(0),
+                        (hint_r - fr.left).max(0),
                         &["Esc 关闭 · 移开自动收起", "Esc 关闭 · 移开收起", "移开自动收起"],
                     )
                 }
             } else {
-                &hint
-            };
-            draw_text(
-                hdc,
-                hint_text,
-                RECT {
-                    left: hint_l,
-                    top: fr.top,
-                    right: hint_r,
-                    bottom: fr.bottom - px(2.0, sc),
-                },
-                &app.fonts.small,
-                hint_color,
-                hint_fmt,
-            );
-            // 固定按钮：显示当前状态（未固定 / 已固定），固定后鼠标移开不自动收起
-            let pin_hot = app.hover_action == Some((usize::MAX, 3));
-            let (pbg, pfg, pborder) = if app.sidebar_pinned {
-                (theme.selected, theme.selected_text, None)
-            } else if pin_hot {
-                (theme.badge_bg, theme.text, None)
-            } else {
-                (theme.bg, theme.secondary, Some(theme.separator))
-            };
-            fill_round(hdc, pb, px(7.0, sc), pbg);
-            if let Some(b) = pborder {
-                stroke_round(hdc, pb, px(7.0, sc), b, 1);
-            }
-            draw_text(
-                hdc,
-                if app.sidebar_pinned { "已固定" } else { "未固定" },
-                pb,
-                &app.fonts.badge,
-                pfg,
-                DT_CENTER | DT_VCENTER,
-            );
-            draw_density_button(hdc, app, sdb, sc);
-        } else {
-            let eb = ext_btn_rect(w, h, sc);
-            let cb = cols_btn_rect(w, h, sc);
-            let db = density_btn_rect(w, h, sc);
-            let hint_r = db.left - px(8.0, sc);
-            let hint_text = if adaptive {
                 fit_hint(
                     hdc,
                     &app.fonts.small,
@@ -2166,104 +2185,22 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                         "↑↓ 选择 · Enter 粘贴",
                     ],
                 )
-            } else {
-                &hint
-            };
-            draw_text(
-                hdc,
-                hint_text,
-                RECT {
-                    left: fr.left,
-                    top: fr.top,
-                    right: hint_r,
-                    bottom: fr.bottom - px(2.0, sc),
-                },
-                &app.fonts.small,
-                hint_color,
-                DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
-            );
-
-            // 卡片密度切换按钮（显示当前密度，点击循环切换）
-            draw_density_button(hdc, app, db, sc);
-
-            // 分栏切换按钮（显示当前档位，不再显示点击后的去向）
-            let cols_hot = app.hover_action == Some((usize::MAX, 2));
-            let (cbg, cfg, cborder) = if cols_hot {
-                (theme.badge_bg, theme.text, None)
-            } else {
-                (theme.bg, theme.secondary, Some(theme.separator))
-            };
-            fill_round(hdc, cb, px(7.0, sc), cbg);
-            if let Some(b) = cborder {
-                stroke_round(hdc, cb, px(7.0, sc), b, 1);
             }
-            draw_text(
-                hdc,
-                cols_mode_label(app.config.panel_cols),
-                cb,
-                &app.fonts.badge,
-                cfg,
-                DT_CENTER | DT_VCENTER,
-            );
-
-            // 扩展视图切换按钮（显示当前档位：标准 / 扩展）
-            let ext_hot = app.hover_action == Some((usize::MAX, 1));
-            let (ebg, efg, eborder) = if ext_hot {
-                (theme.badge_bg, theme.text, None)
-            } else {
-                (theme.bg, theme.secondary, Some(theme.separator))
-            };
-            fill_round(hdc, eb, px(7.0, sc), ebg);
-            if let Some(b) = eborder {
-                stroke_round(hdc, eb, px(7.0, sc), b, 1);
-            }
-            draw_text(
-                hdc,
-                if app.config.panel_ext { "扩展" } else { "标准" },
-                eb,
-                &app.fonts.badge,
-                efg,
-                DT_CENTER | DT_VCENTER,
-            );
-        }
-
-        // 设置按钮
-        let hot = app.hover_action == Some((usize::MAX, 0));
-        let (bg, fg, border) = if hot {
-            (theme.badge_bg, theme.text, None)
         } else {
-            (theme.bg, theme.secondary, Some(theme.separator))
+            &hint
         };
-        fill_round(hdc, sb, px(7.0, sc), bg);
-        if let Some(b) = border {
-            stroke_round(hdc, sb, px(7.0, sc), b, 1);
-        }
-        // 齿轮：圆 + 四向齿
-        let gcx = sb.left + px(14.0, sc);
-        let gcy = (sb.top + sb.bottom) / 2;
-        let gr = px(4.0, sc);
-        stroke_circle(hdc, gcx, gcy, gr, fg, px(1.4, sc).max(1));
-        let pen = CreatePen(PS_SOLID, px(1.4, sc).max(1), fg);
-        let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
-        let t = px(2.0, sc);
-        line(hdc, gcx, gcy - gr - t, gcx, gcy - gr);
-        line(hdc, gcx, gcy + gr, gcx, gcy + gr + t);
-        line(hdc, gcx - gr - t, gcy, gcx - gr, gcy);
-        line(hdc, gcx + gr, gcy, gcx + gr + t, gcy);
-        SelectObject(hdc, old_p);
-        let _ = DeleteObject(HGDIOBJ(pen.0));
         draw_text(
             hdc,
-            "设置",
+            hint_text,
             RECT {
-                left: gcx + px(8.0, sc),
-                top: sb.top,
-                right: sb.right - px(4.0, sc),
-                bottom: sb.bottom,
+                left: fr.left,
+                top: fr.top,
+                right: hint_r,
+                bottom: fr.bottom - px(2.0, sc),
             },
-            &app.fonts.badge,
-            fg,
-            DT_LEFT | DT_VCENTER,
+            &app.fonts.small,
+            hint_color,
+            DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
         );
     }
 
@@ -2289,7 +2226,7 @@ fn hover_anchor(app: &App, w: i32, h: i32) -> Option<(RECT, bool)> {
             }
             _ => return None,
         };
-        return Some((rect, true));
+        return Some((rect, false));
     }
     let cols = grid_cols(app);
     let rel = row.checked_sub(app.scroll)?;
@@ -2691,23 +2628,27 @@ mod tests {
     #[test]
     fn sidebar_density_button_fits_at_min_width_without_overlap() {
         for w in [300.0f32, 360.0, 560.0] {
-            for right in [false, true] {
-                let w_px = px(w, 1.0);
-                let sb = settings_btn_rect(w_px, 900, 1.0, right);
-                let pb = pin_btn_rect(w_px, 900, 1.0, right);
-                let db = sidebar_density_btn_rect(w_px, 900, 1.0, right);
-                assert!(db.right <= sb.left || db.left >= sb.right, "density overlaps settings: {:?} {:?}", db, sb);
-                assert!(db.right <= pb.left || db.left >= pb.right, "density overlaps pin: {:?} {:?}", db, pb);
-                assert!(db.left >= 12 && db.right <= w_px - 12, "density outside padding: {:?} w={}", db, w_px);
-                assert_eq!(db.top, pb.top);
-                assert_eq!(db.bottom, pb.bottom);
-                assert_eq!(db.bottom - db.top, 28);
-            }
+            let w_px = px(w, 1.0);
+            let sb = settings_btn_rect(w_px, 900, 1.0, false);
+            let pb = pin_btn_rect(w_px, 900, 1.0, false);
+            let db = sidebar_density_btn_rect(w_px, 900, 1.0, false);
+            // 三个按钮全部位于顶部搜索栏内，互不重叠且不遮挡搜索框
+            assert!(db.right + 4 == pb.left, "density/pin gap");
+            assert!(pb.right + 4 == sb.left, "pin/settings gap");
+            assert!(sb.right <= w_px - 12, "settings outside right padding");
+            assert_eq!(db.left, toolbar_block_left(w_px, 1, 1.0));
+            assert!(db.top >= px(SEARCH_TOP, 1.0) && sb.bottom <= px(SEARCH_TOP + SEARCH_H, 1.0));
+            assert_eq!(db.bottom - db.top, 28);
+            let sr = search_rect(w_px, 1, 1.0);
+            assert_eq!(db.left - sr.right, 8);
+            assert!(sr.right - sr.left >= 170, "sidebar min search width {}", sr.right - sr.left);
+            let er = edit_rect(w_px, 1, 1.0);
+            assert!(er.right > er.left, "edit rect collapsed at w={w}");
         }
     }
 
     #[test]
-    fn action_buttons_and_footer_follow_v11_sizes() {
+    fn action_buttons_and_toolbar_follow_v111_sizes() {
         assert_eq!((ACTION_BTN, ACTION_GAP, ACTION_AREA_W), (28.0, 4.0, 124.0));
         let total = ACTION_BTN * ACTION_COUNT as f32
             + ACTION_GAP * (ACTION_COUNT as f32 - 1.0);
@@ -2716,20 +2657,23 @@ mod tests {
         let eb = ext_btn_rect(560, 470, 1.0);
         let cb = cols_btn_rect(560, 470, 1.0);
         let db = density_btn_rect(560, 470, 1.0);
-        assert_eq!(sb.bottom - sb.top, 28);
-        assert_eq!(eb.bottom - eb.top, 28);
-        assert_eq!(sb.right - sb.left, 52);
-        assert_eq!(eb.right - eb.left, 52);
-        assert_eq!(cb.right - cb.left, 52);
-        assert_eq!(db.right - db.left, 52);
+        // 顶部工具栏 4 个 28×28 图标按钮，间距 4，全部与搜索框同一行
+        for r in [sb, eb, cb, db] {
+            assert_eq!(r.bottom - r.top, 28);
+            assert_eq!(r.right - r.left, 28);
+            assert!(r.top >= px(SEARCH_TOP, 1.0) && r.bottom <= px(SEARCH_TOP + SEARCH_H, 1.0));
+        }
         assert_eq!(sb.left - eb.right, 4);
         assert_eq!(eb.left - cb.right, 4);
         assert_eq!(cb.left - db.right, 4);
-        // 底栏减负：默认 560 宽下，提示区至少 300 逻辑像素；最小 460 宽下至少 200
-        let avail560 = db.left - px(8.0, 1.0) - footer_rect(470, 1.0).left;
-        let avail460 = density_btn_rect(460, 470, 1.0).left - px(8.0, 1.0) - footer_rect(470, 1.0).left;
-        assert!(avail560 >= 300, "560 hint area {avail560}");
-        assert!(avail460 >= 200, "460 hint area {avail460}");
+        let sr560 = search_rect(560, 0, 1.0);
+        assert_eq!(db.left - sr560.right, 8);
+        assert_eq!(sr560.right - sr560.left, 404);
+        let sr460 = search_rect(460, 0, 1.0);
+        assert_eq!(sr460.right - sr460.left, 304);
+        // 左侧所有控件（列表、过滤条、搜索框）都在页脚之上；底栏只留给文字提示与计数
+        assert!(sb.bottom < px(FILTER_TOP, 1.0));
+        assert!(footer_rect(470, 1.0).top > px(LIST_TOP, 1.0));
     }
 
     #[test]

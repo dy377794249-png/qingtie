@@ -500,7 +500,7 @@ impl App {
         self.hover_action = None;
         unsafe {
             if !self.edit.0.is_null() {
-                let er = ui::edit_rect(w, self.scale);
+                let er = ui::edit_rect(w, self.config.window_mode, self.scale);
                 let _ = SetWindowPos(
                     self.edit,
                     None,
@@ -651,7 +651,7 @@ impl App {
                 h,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
-            let er = ui::edit_rect(w, self.scale);
+            let er = ui::edit_rect(w, self.config.window_mode, self.scale);
             let _ = SetWindowPos(
                 self.edit,
                 None,

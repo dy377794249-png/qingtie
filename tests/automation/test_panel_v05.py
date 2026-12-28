@@ -319,7 +319,8 @@ def filter_xy(i, w, sc):
     seg = total / 6
     return 12 * sc + i * seg + seg / 2, (FILTER_TOP + FILTER_H / 2) * sc
 def settings_xy(w, h, sc):
-    return w - 38 * sc, h - 20 * sc
+    # v0.11.1：设置按钮移到顶部搜索栏右侧（距右缘 12 + 14 = 26，垂直中心 12 + 20 = 32）
+    return w - 26 * sc, 32 * sc
 def row_center(j, w, sc):
     return w / 2, row_top(j, sc) + CARD_H * sc / 2
 
@@ -464,10 +465,10 @@ def main():
     w, h, sc = geom(panel)
     sx, sy = settings_xy(w, h, sc)
     move(panel, sx, sy)
-    shot(panel, "v05_08_footer_settings_hover")
+    shot(panel, "v05_08_top_settings_hover")
     click(panel, sx, sy); time.sleep(1.0)
     st = find_cls("QingTieSettings")
-    check("footer 设置按钮打开设置", st != 0 and u.IsWindowVisible(st) != 0)
+    check("顶部工具栏设置按钮打开设置", st != 0 and u.IsWindowVisible(st) != 0)
     if st: shot(st, "v05_09_settings")
     tap(0x1B); time.sleep(0.5)
 

@@ -37,14 +37,14 @@ def show_alt_v():
 
 def cols_btn_click(hwnd):
     lw, lh, sc = panel_logical(hwnd)
-    # v0.11 #33：浮窗底栏按钮宽 52、间距 4（密度/分栏/扩展/设置），分栏按钮中心距右缘 150
-    b.click(hwnd, (lw - 150.0) * sc, (lh - 20.0) * sc)
+    # v0.11.1 顶部工具栏：28×28 图标按钮，间距 4；设置/扩展/分栏/密度中心距右缘 26/58/90/122
+    b.click(hwnd, (lw - 90.0) * sc, 32.0 * sc)
     time.sleep(0.6)
 
 
 def ext_btn_click(hwnd):
     lw, lh, sc = panel_logical(hwnd)
-    b.click(hwnd, (lw - 114.0) * sc, (lh - 20.0) * sc)
+    b.click(hwnd, (lw - 58.0) * sc, 32.0 * sc)
     time.sleep(0.6)
 
 

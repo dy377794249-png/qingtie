@@ -119,12 +119,12 @@ def wheel(hwnd, notches):
 
 
 def ext_center(w, h, sc):
-    # settings 按钮中心 x = w-44sc；ext 按钮在其左侧 gap 6sc + 自身宽 64sc → 中心 w-114sc
-    return w - 114.0 * sc, h - 20.0 * sc
+    # v0.11.1 顶部工具栏：设置中心 w-26sc，扩展在其左侧 32sc；搜索栏垂直中心 32sc
+    return w - 58.0 * sc, 32.0 * sc
 
 
 def settings_center(w, h, sc):
-    return w - 44.0 * sc, h - 20.0 * sc
+    return w - 26.0 * sc, 32.0 * sc
 
 
 def find_dialog(title):
@@ -255,7 +255,7 @@ def main():
     w, h, sc = rrect(panel)
     ex, ey = ext_center(w, h, sc)
     b.move(panel, ex, ey)
-    b.shot(panel, "v06_panel_04_footer_ext_hover")
+    b.shot(panel, "v06_panel_04_topbar_ext_hover")
     b.click(panel, ex, ey)
     time.sleep(0.6)
     w, h, sc = rrect(panel)

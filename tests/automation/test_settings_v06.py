@@ -273,8 +273,9 @@ def open_settings():
     l, t, r, b = win_rect(panel)
     w, h = r - l, b - t
     sc = w / 560.0
-    sx = w - 12 * sc - 32 * sc
-    sy = h - 40 * sc + (40 * sc - 26 * sc) / 2 + 13 * sc
+    # v0.11.1：设置按钮在顶部工具栏最右侧（中心距右缘 26、垂直中心 32）
+    sx = w - 26 * sc
+    sy = 32 * sc
     click_client(panel, sx, sy); time.sleep(0.9)
     st = find_cls("QingTieSettings")
     if st: u.SetForegroundWindow(st); time.sleep(0.15)
