@@ -84,6 +84,32 @@ def row_of_kind(kind):
     return next((i for i, e in enumerate(texts) if e.get("kind") == kind), -1)
 
 
+def card_height_v11(entry):
+    """v0.11 舒适档卡片高度：图片 88 / 文件 68；文本按 350 逻辑宽估算 1/2/3 行 → 56/74/92。"""
+    kind = entry.get("kind", "text")
+    if kind == "image":
+        return 88.0
+    if kind == "file":
+        return 68.0
+    units_per_line = 43
+    lines = 0
+    for raw in entry.get("text", "").split("\n"):
+        raw = raw.rstrip("\r")
+        used = 0
+        any_ch = False
+        for ch in raw:
+            u_ = 1 if ord(ch) < 128 else 2
+            if used > 0 and used + u_ > units_per_line:
+                lines += 1
+                used = 0
+            used += u_
+            any_ch = True
+        if any_ch or raw == "":
+            lines += 1
+    lines = max(1, min(3, lines))
+    return {1: 56.0, 2: 74.0}.get(lines, 92.0)
+
+
 def open_preview_idx(idx):
     """聚焦目标窗口 → 呼出面板 → 点击第 idx 行的预览按钮 → 返回预览窗句柄"""
     b.focus_target()
@@ -94,9 +120,12 @@ def open_preview_idx(idx):
     w = r - l
     if idx < 0 or idx >= 7:
         return 0
-    cx, cy = b.row_center(idx, w, sc)
+    hs = [card_height_v11(e) for e in read_hist()]
+    if idx >= len(hs):
+        return 0
+    cx, cy = b.row_center_h(hs, idx, w, sc)
     b.move(panel, cx, cy)
-    ax, ay = b.action_xy(idx, 1, w, sc)
+    ax, ay = b.action_xy_h(hs, idx, 1, w, sc)
     b.click(panel, ax, ay)
     time.sleep(0.85)
     return b.find_cls("QingTiePreview")

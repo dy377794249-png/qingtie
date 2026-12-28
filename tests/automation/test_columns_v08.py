@@ -37,7 +37,8 @@ def show_alt_v():
 
 def cols_btn_click(hwnd):
     lw, lh, sc = panel_logical(hwnd)
-    b.click(hwnd, (lw - 184.0) * sc, (lh - 20.0) * sc)
+    # v0.11 #33：浮窗底栏按钮宽 52、间距 4（密度/分栏/扩展/设置），分栏按钮中心距右缘 150
+    b.click(hwnd, (lw - 150.0) * sc, (lh - 20.0) * sc)
     time.sleep(0.6)
 
 
@@ -157,8 +158,15 @@ def main():
     b.check("双栏滚轮 1 格滚动 4 条，首行左列点击贴出第 5 条",
             b.target_text().strip() == exp.strip(), f"got={b.target_text()[:20]!r} exp={exp!r}")
 
-    # 8) 切回单栏：回到 560×556，config.panel_cols=1
+    # 8) 再点分栏按钮：双栏 → 自动（v0.11 #35），再点一次 → 单栏 560×556
     panel = show_alt_v()
+    cols_btn_click(panel)
+    lw, lh, sc = panel_logical(panel)
+    cfg = s.read_config()
+    b.check("点击分栏按钮切到「自动」：920 宽且 config.panel_cols=0",
+            abs(lw - 920) <= 2 and cfg.get("panel_cols") == 0,
+            f"{lw:.0f}x{lh:.0f} cols={cfg.get('panel_cols')}")
+    b.shot(panel, "v08_cols_02b_auto_920")
     cols_btn_click(panel)
     lw, lh, sc = panel_logical(panel)
     cfg = s.read_config()
@@ -180,8 +188,10 @@ def main():
     # 10) 双栏 + 扩展视图：920×828（本机工作区下 11 行 × 2 列）
     ext_btn_click(panel)
     lw, lh, sc = panel_logical(panel)
-    b.check("双栏扩展视图：920×828（11 行 × 2 列可见）",
-            abs(lw - 920) <= 2 and abs(lh - 828) <= 3, f"{lw:.0f}x{lh:.0f}")
+    wl_, wt_, wr_, wb_ = s.work_area()
+    exp_h = min(828.0, (wb_ - wt_) / sc - 24.0)  # 扩展视图上限 = 工作区逻辑高 - 24（小工作区下收敛）
+    b.check("双栏扩展视图：920 宽、高度收敛到工作区上限",
+            abs(lw - 920) <= 2 and abs(lh - exp_h) <= 3, f"{lw:.0f}x{lh:.0f} exp_h={exp_h:.0f}")
     b.shot(panel, "v08_cols_05_extended_920x828")
 
     # 11) 从设置页「通用 → 列表分栏 → 单栏」切回，并验证恢复默认清空设置
@@ -195,7 +205,7 @@ def main():
     if st:
         # 设置页通用组「列表分栏」第二段（双栏）当前选中；点第一段「单栏」
         # v0.10 起通用组新增「窗口形态」行（第 5 行），列表分栏顺延到第 7 行（索引 6）
-        x_cols0 = (sw - 24.0 - 14.0) - 2 * 64.0 + 32.0
+        x_cols0 = (sw - 24.0 - 14.0) - 3 * 64.0 + 32.0  # v0.11 #35：单栏 / 双栏 / 自动 三段，第一段中心
         y_cols = 78.0 + 6 * 44.0 + 22.0
         s.click_l(st, x_cols0, y_cols, ssc); time.sleep(0.5)
         cfg = s.read_config()

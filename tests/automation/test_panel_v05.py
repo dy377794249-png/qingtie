@@ -256,6 +256,8 @@ FILTER_TOP, FILTER_H = 60.0, 28.0
 FOOTER_H = 40.0
 EMPTY_H = 126.0
 ACTION_BTN, ACTION_GAP, ACTION_COUNT = 28.0, 4.0, 4
+# v0.11 卡片密度：舒适档内容自适应高度（1 行文本 56 / 文件 68 / 图片 88），行距 4
+CARD_GAP_Y, IMG_CARD_H, FILE_CARD_H = 4.0, 88.0, 68.0
 
 def geom(hwnd):
     l, t, r, b = win_rect(hwnd)
@@ -264,6 +266,46 @@ def geom(hwnd):
     return w, b - t, sc
 
 def row_top(j, sc): return (LIST_TOP + j * ROW_H + (ROW_H - CARD_H) / 2) * sc
+def row_top_h(heights, j):
+    return LIST_TOP + CARD_GAP_Y / 2.0 + sum(h + CARD_GAP_Y for h in heights[:j])
+def row_center_h(heights, j, w, sc):
+    return w / 2, (row_top_h(heights, j) + heights[j] / 2.0) * sc
+def action_xy_h(heights, j, a, w, sc):
+    rr_right = w - 8 * sc
+    area_right = rr_right - 12 * sc
+    d, gap = ACTION_BTN * sc, ACTION_GAP * sc
+    right = area_right - (ACTION_COUNT - 1 - a) * (d + gap)
+    left = right - d
+    cy = (row_top_h(heights, j) + heights[j] / 2.0) * sc
+    return left + d / 2, cy
+def card_height_comfort(entry, content_w=352.0):
+    """v0.11 舒适档单卡高度：图片 88 / 文件 68；文本按估算行数 1/2/3 行 → 56/74/92。"""
+    kind = entry.get("kind", "text")
+    if kind == "image":
+        return IMG_CARD_H
+    if kind == "file":
+        return FILE_CARD_H
+    units_per_line = max(8, int((max(content_w, 80.0) / 8.0) // 1))
+    lines = 0
+    for raw in entry.get("text", "").split("\n"):
+        raw = raw.rstrip("\r")
+        used = 0
+        any_ch = False
+        for ch in raw:
+            u_ = 1 if ord(ch) < 128 else 2
+            if used > 0 and used + u_ > units_per_line:
+                lines += 1
+                if lines >= 4:
+                    break
+                used = 0
+            used += u_
+            any_ch = True
+        if lines >= 4:
+            break
+        if any_ch or raw == "":
+            lines += 1
+    lines = max(1, min(3, lines))
+    return 56.0 if lines == 1 else (74.0 if lines == 2 else 92.0)
 def action_xy(j, a, w, sc):
     rr_right = w - 8 * sc
     area_right = rr_right - 12 * sc
@@ -277,7 +319,7 @@ def filter_xy(i, w, sc):
     seg = total / 6
     return 12 * sc + i * seg + seg / 2, (FILTER_TOP + FILTER_H / 2) * sc
 def settings_xy(w, h, sc):
-    return w - 12 * sc - 32 * sc, h - FOOTER_H * sc + (FOOTER_H * sc - 26 * sc) / 2 + 13 * sc
+    return w - 38 * sc, h - 20 * sc
 def row_center(j, w, sc):
     return w / 2, row_top(j, sc) + CARD_H * sc / 2
 
@@ -301,12 +343,13 @@ def main():
     time.sleep(1.3)
 
     # 造数据：文本 5 条 + 图片 1 张 + 文件 1 组
+    # v0.11 样本保持单行舒适档高度（文本 56），便于按固定行距核对布局；长文本与换行见 #31 专项截图
     samples = [
-        "老板，明天上午十点的会议改到下午两点，会议室换到三楼小会议室。",
-        "https://item.jd.com/100012043978.html?utm_source=weixin&spm=a21wu.10013406",
-        "【验证码】您的验证码是 483920，5分钟内有效。",
+        "明天上午十点开会改到下午两点",
+        "https://example.com/a?utm_source=x",
+        "验证码 483920，5分钟内有效",
         "13800138000",
-        "SELECT id, name FROM orders WHERE status = 'paid' ORDER BY created_at DESC;",
+        "SELECT id, name FROM orders;",
     ]
     for s in samples:
         set_text(s); time.sleep(0.35)
@@ -336,19 +379,19 @@ def main():
     shot(panel, "v05_02_filter_text")
     rows_text = round((h / sc - LIST_TOP - FOOTER_H) / ROW_H)
     check("文本过滤生效(5 行)", rows_text == 5, f"rows={rows_text}")
+    check("文本过滤面板高度 = 5×56 + 间距 + 顶栏底栏", abs(h / sc - (LIST_TOP + 5 * CARD_H + 5 * CARD_GAP_Y + FOOTER_H)) < 3, f"h={h/sc:.0f}")
 
-    # 图片
+    # 图片（舒适档大缩略图卡片高 88）
     fx, fy = filter_xy(2, w, sc); click(panel, fx, fy); time.sleep(0.4)
     w, h, sc = geom(panel)
-    rows_img = round((h / sc - LIST_TOP - FOOTER_H) / ROW_H)
-    check("图片过滤生效(1 行)", rows_img == 1, f"rows={rows_img}")
+    check("图片过滤生效(1 行，高 88)", abs(h / sc - (LIST_TOP + IMG_CARD_H + CARD_GAP_Y + FOOTER_H)) < 3, f"h={h/sc:.0f}")
     shot(panel, "v05_03_filter_image")
 
-    # 文件
+    # 文件（舒适档文件类型块卡片高 68）
     fx, fy = filter_xy(3, w, sc); click(panel, fx, fy); time.sleep(0.4)
     w, h, sc = geom(panel)
-    rows_file = round((h / sc - LIST_TOP - FOOTER_H) / ROW_H)
-    check("文件过滤生效(1 行)", rows_file == 1, f"rows={rows_file}")
+    hh = LIST_TOP + FILE_CARD_H + CARD_GAP_Y + FOOTER_H
+    check("文件过滤生效(1 行，高 68)", abs(h / sc - max(hh, 220.0)) < 3, f"h={h/sc:.0f}")
 
     # 队列（应为空）
     fx, fy = filter_xy(5, w, sc); click(panel, fx, fy); time.sleep(0.4)
@@ -361,19 +404,21 @@ def main():
     fx, fy = filter_xy(0, w, sc); click(panel, fx, fy); time.sleep(0.4)
     w, h, sc = geom(panel)
 
-    # 悬停出操作按钮
-    move(panel, *row_center(0, w, sc))
+    # 悬停出操作按钮（v0.11 舒适档高度：文件 68 / 图片 88 / 文本 56；最新在前）
+    h_all = [FILE_CARD_H, IMG_CARD_H, CARD_H, CARD_H, CARD_H, CARD_H, CARD_H]
+    h_del = [FILE_CARD_H, CARD_H, CARD_H, CARD_H, CARD_H, CARD_H]
+    move(panel, *row_center_h(h_all, 0, w, sc))
     shot(panel, "v05_05_hover_actions")
 
     # 置顶按钮不触发粘贴
-    ax, ay = action_xy(0, 0, w, sc)
+    ax, ay = action_xy_h(h_all, 0, 0, w, sc)
     click(panel, ax, ay); time.sleep(0.5)
     w, h, sc = geom(panel)
     shot(panel, "v05_06_after_pin")
 
     # 删除按钮：剪贴板不变 + 行数减一
     before = get_text()
-    ax, ay = action_xy(1, 3, w, sc)
+    ax, ay = action_xy_h(h_all, 1, 3, w, sc)
     click(panel, ax, ay); time.sleep(0.5)
     after = get_text()
     check("删除按钮不触发粘贴", before == after, f"{before[:20]!r} -> {after[:20]!r}")
@@ -391,8 +436,8 @@ def main():
     print("  target after paste:", repr(target_text()[:40]))
     hotkey(0x56, alt=True); time.sleep(0.7)
     w, h, sc = geom(panel)
-    move(panel, *row_center(2, w, sc))
-    ax, ay = action_xy(2, 2, w, sc)
+    move(panel, *row_center_h(h_del, 2, w, sc))
+    ax, ay = action_xy_h(h_del, 2, 2, w, sc)
     click(panel, ax, ay); time.sleep(0.5)
     np_text = target_text()
     cb = get_text()
@@ -404,8 +449,8 @@ def main():
     if not u.IsWindowVisible(panel):
         hotkey(0x56, alt=True); time.sleep(0.6)
     w, h, sc = geom(panel)
-    move(panel, *row_center(0, w, sc))
-    ax, ay = action_xy(0, 1, w, sc)
+    move(panel, *row_center_h(h_del, 0, w, sc))
+    ax, ay = action_xy_h(h_del, 0, 1, w, sc)
     click(panel, ax, ay); time.sleep(0.9)
     pv = find_cls("QingTiePreview")
     check("预览按钮打开预览窗", pv != 0 and u.IsWindowVisible(pv) != 0)
@@ -440,8 +485,14 @@ def main():
     tap(0x22); time.sleep(0.3)                                # PageDown
     tap(0x21); time.sleep(0.3)                                # PageUp
 
-    # Enter 直贴回归
-    focus_target()
+    # Enter 直贴回归（先收起可能残留的面板，确保从目标窗口重新呼出）
+    focus_target(); time.sleep(0.35)
+    if u.IsWindowVisible(panel):
+        u.PostMessageW(panel, 0x0100, 0x1B, 1); u.PostMessageW(panel, 0x0101, 0x1B, 1)
+        time.sleep(0.4)
+    if u.IsWindowVisible(panel):
+        hotkey(0x56, alt=True); time.sleep(0.4)
+    target_clear(); time.sleep(0.1)
     hotkey(0x56, alt=True); time.sleep(0.7)
     tap(0x24); time.sleep(0.2)
     tap(0x28); tap(0x28); time.sleep(0.2)  # Down x2 → 第 3 行

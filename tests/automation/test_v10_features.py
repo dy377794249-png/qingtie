@@ -346,7 +346,8 @@ def test_sidebar():
         b.start_target()
     b.focus_target()
     wl, wt_, wr, wb = work_area_phys()
-    sc0 = 2.0
+    # 按当前机器 DPI 换算逻辑工作区，避免写死 200%（v0.11 #34）
+    sc0 = dpi_of(b.find_cls("QingTiePanel")) if b.find_cls("QingTiePanel") else 1.0
     W, H = (wr - wl) / sc0, (wb - wt_) / sc0
     print(f"  work area={wl},{wt_},{wr},{wb} logical={W:.0f}x{H:.0f}")
 
@@ -519,7 +520,7 @@ def main():
     for f in s.FAIL:
         print("  FAILED:", f)
     print("截图目录:", OUT)
-    return 1 if b.FAIL else 0
+    return 1 if s.FAIL else 0
 
 
 if __name__ == "__main__":

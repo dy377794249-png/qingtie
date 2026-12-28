@@ -443,8 +443,9 @@ def phase_jpeg():
 
     panel = open_panel()
     w, h, sc = b.geom(panel)
-    b.move(panel, *b.row_center(0, w, sc))
-    ax, ay = b.action_xy(0, 1, w, sc)
+    hs = [b.card_height_comfort(e) for e in read_hist()]
+    b.move(panel, *b.row_center_h(hs, 0, w, sc))
+    ax, ay = b.action_xy_h(hs, 0, 1, w, sc)
     b.click(panel, ax, ay)
     time.sleep(0.85)
     pv = b.find_cls("QingTiePreview")

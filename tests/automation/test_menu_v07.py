@@ -34,7 +34,8 @@ ITEM_H, PAD_Y, SEP_H = 34.0, 6.0, 9.0
 
 
 def px(v, sc):
-    return int(round(v * sc))
+    # Rust f32::round 半入远离零（与 src/menu.rs 的 px() 一致）；Python round 是银行家舍入
+    return int(v * sc + 0.5)
 
 
 def kill():
@@ -124,6 +125,11 @@ def open_tray_menu(main_hwnd, sx=900, sy=420):
     return 0
 
 
+def menu_expected_h(items, seps, sc):
+    """菜单按元素逐项 px() 取整后累加（与 src/menu.rs 一致），不能对总和取整。"""
+    return 2 * px(PAD_Y, sc) + items * px(ITEM_H, sc) + seps * px(SEP_H, sc)
+
+
 def item_center_y(idx, sep_index):
     """逻辑像素：第 idx 项中心 y；sep_index 为带 separator_before 的首项下标"""
     return PAD_Y + idx * ITEM_H + (SEP_H if idx >= sep_index else 0.0) + ITEM_H / 2
@@ -164,7 +170,7 @@ def main():
         sc = dpi_scale(menu)
         mw_norm, mh_norm = win_size(menu)
         check("行菜单尺寸符合 6 项 + 2 分隔线（234 逻辑像素）",
-              abs(mh_norm - px(12.0 + 6 * ITEM_H + 2 * SEP_H, sc)) <= 3,
+              abs(mh_norm - menu_expected_h(6, 2, sc)) <= 3,
               f"size={mw_norm}x{mh_norm} sc={sc}")
         img = grab_client(menu)
         bg = img.getpixel((mw_norm // 2, mh_norm - 6))
@@ -239,7 +245,7 @@ def main():
         sc = dpi_scale(menu)
         mw_s, mh_s = win_size(menu)
         check("敏感条目菜单多 1 项（268 逻辑像素）且高于普通菜单",
-              abs(mh_s - px(12.0 + 7 * ITEM_H + 2 * SEP_H, sc)) <= 3 and mh_s > mh_norm,
+              abs(mh_s - menu_expected_h(7, 2, sc)) <= 3 and mh_s > mh_norm,
               f"size={mw_s}x{mh_s} normal_h={mh_norm}")
         b.shot(menu, "v07_menu_02_row_sensitive_light")
         # ↓↓↓ 选中第 4 项「显示敏感内容」并 Enter
@@ -275,7 +281,7 @@ def main():
         sc = dpi_scale(menu)
         tw, th = win_size(menu)
         check("托盘菜单尺寸符合 7 项 + 3 分隔线（277 逻辑像素）",
-              abs(th - px(12.0 + 7 * ITEM_H + 3 * SEP_H, sc)) <= 3,
+              abs(th - menu_expected_h(7, 3, sc)) <= 3,
               f"size={tw}x{th} sc={sc}")
         b.shot(menu, "v07_menu_04_tray_light")
         close_menu_with_esc()

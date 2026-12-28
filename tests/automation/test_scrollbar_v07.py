@@ -135,12 +135,43 @@ def open_preview_idx(idx):
     l, t, r, bt = b.win_rect(panel)
     w = r - l
     sc = dpi_scale(panel)
-    _, cy = b.row_center(idx, w, sc)
-    b.move(panel, w * 0.5, cy)
-    ax, ay = b.action_xy(idx, 1, w, sc)
+    hs = [b.card_height_comfort(e) for e in read_hist()]
+    if idx >= len(hs):
+        return 0
+    cx, cy = b.row_center_h(hs, idx, w, sc)
+    b.move(panel, cx, cy)
+    ax, ay = b.action_xy_h(hs, idx, 1, w, sc)
     b.click(panel, ax, ay)
     time.sleep(0.95)
     return b.find_cls("QingTiePreview")
+
+
+def stable_max_scroll(heights, panel_h_logical):
+    """按 v0.11 可变卡片高度迭代求底部最大滚动偏移（与 main.rs clamp_scroll 一致）。"""
+    avail_bottom = panel_h_logical - FOOTER_H
+
+    def rows_at(scroll):
+        top = LIST_TOP
+        rows = 0
+        for j in range(20):
+            idx = scroll + j
+            if idx >= len(heights):
+                break
+            rh = heights[idx] + 4.0  # CARD_GAP_Y
+            if top + rh > avail_bottom + 1.6:
+                break
+            top += rh
+            rows += 1
+        return max(1, rows)
+
+    s = 0
+    for _ in range(10):
+        cap = rows_at(s)
+        ns = max(0, len(heights) - cap)
+        if ns == s:
+            return s
+        s = ns
+    return s
 
 
 def row_of(substr):
@@ -335,7 +366,7 @@ def main():
     b.shot(panel, "v07_scroll_03_panel_hover")
     check(
         "面板滚动条出现（常态约 6 逻辑像素宽）",
-        thumb_h > 0 and 8 <= w_normal <= px(7.0, sc),
+        thumb_h > 0 and px(5.0, sc) <= w_normal <= px(7.0, sc),
         f"width={w_normal}px thumb_h={thumb_h} total={total}",
     )
     check(
@@ -350,11 +381,13 @@ def main():
     b.click(panel, w * 0.4, b.row_center(0, w, sc)[1])
     time.sleep(0.95)
     got = b.target_text()
-    expect = hist_text(total - cap)
+    heights_now = [b.card_height_comfort(e) for e in read_hist()]
+    ms = stable_max_scroll(heights_now, h / sc)
+    expect = hist_text(ms)
     check(
-        "拖拽滑块到底后首行滚到最大偏移（行优先第 14 条）",
+        "拖拽滑块到底后首行滚到最大偏移",
         expect in got,
-        f"expect_index={total - cap} got={got[:24]!r}",
+        f"expect_index={ms} got={got[:24]!r}",
     )
 
     # A3. 点击轨道向下翻一页

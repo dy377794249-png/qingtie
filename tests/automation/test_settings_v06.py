@@ -403,7 +403,7 @@ def main():
 
     # ---------- C. 真实拖拽缩放：宽→窄 断点切换 + 尺寸记忆 ----------
     cw, ch = client_size(st)
-    drag_client(st, cw - 3, ch // 2, cw - 3 - 200, ch // 2)   # 右边缘左拖 100 逻辑像素：660→560
+    drag_client(st, cw - 3, ch // 2, cw - 3 - 100 * sc, ch // 2)   # 右边缘左拖 100 逻辑像素：660→560
     cw2, ch2 = client_size(st)
     check("拖拽右边缘可调整宽度(660→560)", abs(cw2 / sc - 560) <= 2, f"{cw2 / sc:.0f}")
     lw2, lh2 = cw2 / sc, ch2 / sc
@@ -411,7 +411,7 @@ def main():
     click_l(st, *nav_center(lw2, 0), sc)  # 顶部标签「通用」
     verify_pause(st, lw2, row_cy(lw2, 0, 2), sc, "窄模式顶部标签可切换分组且开关可点")
     click_l(st, *nav_center(lw2, 3), sc)  # 回到存储与清理
-    drag_client(st, cw2 // 2, ch2 - 3, cw2 // 2, ch2 - 3 - 240)  # 下边缘上拖 120 逻辑像素：540→420
+    drag_client(st, cw2 // 2, ch2 - 3, cw2 // 2, ch2 - 3 - 120 * sc)  # 下边缘上拖 120 逻辑像素：540→420
     cw3, ch3 = client_size(st)
     check("拖拽下边缘可调整高度(540→420)", abs(ch3 / sc - 420) <= 2, f"{ch3 / sc:.0f}")
     shot(st, "v06_07_settings_narrow_560x420")
@@ -549,7 +549,7 @@ def main():
     lwF, lhF, scF = logical_size(st3)
     # 先拖宽到 640 写一次尺寸记忆，验证恢复默认会清掉尺寸记忆
     cwF, chF = client_size(st3)
-    drag_client(st3, cwF - 3, chF // 2, cwF - 3 - 40, chF // 2)
+    drag_client(st3, cwF - 3, chF // 2, cwF - 3 - 20 * scF, chF // 2)
     cwF2, _ = client_size(st3)
     wF = round(cwF2 / scF)
     cfg = read_config()

@@ -83,7 +83,8 @@ def main():
     time.sleep(0.3)
     b.start_target(); b.focus_target()
     wl, wtp, wr, wb = work_area()
-    sc0 = 2.0
+    # v0.11 #34：按当前机器 DPI 换算逻辑工作区，避免写死 200% 缩放
+    sc0 = dpi(b.find_cls("QingTiePanel"))
     W, H = (wr - wl) / sc0, (wb - wtp) / sc0
     print(f"  work area 逻辑: {W:.0f}x{H:.0f}")
     cfg = s.read_config()
