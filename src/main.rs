@@ -310,16 +310,9 @@ fn forced_work_area() -> Option<(f32, f32)> {
 }
 
 impl App {
-    /// 当前列表分栏数
+    /// 当前列表实际分栏数（1 / 2 / 3）：随窗口形态、分栏模式与当前面板宽度解析
     pub fn grid_cols(&self) -> usize {
-        if self.config.window_mode != 0 {
-            return 1;
-        }
-        if self.config.panel_cols == 2 {
-            2
-        } else {
-            1
-        }
+        ui::grid_cols(self)
     }
 
     /// 当前一屏可容纳的条目数 = 每个纵列行数 × 列数
@@ -419,18 +412,20 @@ impl App {
             return (w, h);
         }
         let (wl, wh) = self.work_logical();
-        let cols = self.grid_cols();
-        let min_w = if cols == 2 { ui::PANEL_MIN_W_COL2 } else { ui::PANEL_MIN_W };
+        let mode = ui::cols_mode(self.config.panel_cols);
+        let min_w = ui::panel_min_width(0, mode);
         let max_w = (wl - 16.0).max(min_w).min(ui::PANEL_MAX_W);
         let max_h = (wh - 24.0).max(ui::PANEL_MIN_H);
         let ext = self.config.panel_ext;
-        let def_w = if ext || cols == 2 { ui::EXT_W } else { ui::PANEL_W };
+        // 自动与手动双栏默认 920 宽；单栏保持 560
+        let def_w = if ext || mode == 0 || mode == 2 { ui::EXT_W } else { ui::PANEL_W };
         let lw = if self.config.panel_w != 0 {
             self.config.panel_w as f32
         } else {
             def_w
         };
         let lw = lw.clamp(min_w.min(max_w), max_w);
+        let cols = ui::resolve_cols(0, mode, lw);
         let density = ui::density_tier(self.config.panel_density);
         let raw_h = if self.config.panel_h != 0 {
             self.config.panel_h as f32
@@ -539,9 +534,10 @@ impl App {
         self.set_status(msg);
     }
 
-    /// 切换列表分栏（单栏 ↔ 双栏）：清空记忆尺寸并写回 panel_cols，随后按新布局刷新并重新定位
+    /// 切换列表分栏（单栏 → 双栏 → 自动 → 单栏）：清空记忆尺寸并写回 panel_cols，随后按新布局刷新并重新定位
     fn toggle_cols_view(&mut self) {
-        self.config.panel_cols = if self.config.panel_cols == 2 { 1 } else { 2 };
+        let nx = ui::cols_mode_next(self.config.panel_cols);
+        self.config.panel_cols = nx;
         self.config.panel_w = 0;
         self.config.panel_h = 0;
         self.config.save(&self.store.data_dir);
@@ -550,12 +546,15 @@ impl App {
         self.refresh_list();
         self.reposition();
         self.invalidate();
-        let msg = if self.config.panel_cols == 2 {
-            "已切换为双栏视图 · 拖动边缘可调整大小"
-        } else {
-            "已切换为单栏视图"
+        let msg = match nx {
+            2 => "已切换为双栏视图 · 拖动边缘可调整大小".to_string(),
+            0 => format!(
+                "已切换为自动分栏（当前 {} 列）· 拖动边缘自动增减列数",
+                self.grid_cols()
+            ),
+            _ => "已切换为单栏视图".to_string(),
         };
-        self.set_status(msg);
+        self.set_status(&msg);
     }
 
     pub fn refresh_list(&mut self) {
@@ -1744,9 +1743,9 @@ impl App {
         self.invalidate();
     }
 
-    /// 设置页切换列表分栏：1 单栏 / 2 双栏
+    /// 设置页切换列表分栏：0 自动 / 1 单栏 / 2 双栏
     pub fn set_panel_cols(&mut self, cols: u32) {
-        if cols != 1 && cols != 2 {
+        if cols > 2 {
             return;
         }
         if self.config.panel_cols == cols {
@@ -1765,12 +1764,15 @@ impl App {
             }
         }
         self.invalidate();
-        let msg = if cols == 2 {
-            "已切换为双栏视图 · 拖动边缘可调整大小"
-        } else {
-            "已切换为单栏视图"
+        let msg = match cols {
+            2 => "已切换为双栏视图 · 拖动边缘可调整大小".to_string(),
+            0 => format!(
+                "已切换为自动分栏（当前 {} 列）· 拖动边缘自动增减列数",
+                self.grid_cols()
+            ),
+            _ => "已切换为单栏视图".to_string(),
         };
-        self.set_status(msg);
+        self.set_status(&msg);
     }
 
     pub fn set_panel_density(&mut self, density: u32) {
@@ -3075,7 +3077,7 @@ unsafe extern "system" fn wnd_proc(
                 return LRESULT(0);
             }
             let (wl, wh) = app.work_logical();
-            let min_w = if app.grid_cols() == 2 { ui::PANEL_MIN_W_COL2 } else { ui::PANEL_MIN_W };
+            let min_w = ui::panel_min_width(0, app.config.panel_cols);
             let max_w = (wl - 16.0).max(min_w).min(ui::PANEL_MAX_W);
             let max_h = (wh - 24.0).max(ui::PANEL_MIN_H);
             mmi.ptMinTrackSize.x = ui::px(min_w, sc);

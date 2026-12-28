@@ -90,7 +90,7 @@ pub struct Config {
     /// 扩展视图（默认更宽、按工作区高度尽量多显示行，目标 20 行）
     #[serde(default)]
     pub panel_ext: bool,
-    /// 列表分栏：1 = 单栏竖排（默认），2 = 双栏竖排
+    /// 列表分栏：0 = 自动（按面板宽度 1/2/3 列），1 = 单栏竖排（默认），2 = 双栏竖排
     #[serde(default = "default_panel_cols")]
     pub panel_cols: u32,
     /// 卡片密度：0 = 舒适（默认），1 = 紧凑，2 = 单行清单
@@ -173,7 +173,7 @@ impl Config {
         if cfg.panel_h != 0 && !(180..=4000).contains(&cfg.panel_h) {
             cfg.panel_h = 0;
         }
-        if cfg.panel_cols != 1 && cfg.panel_cols != 2 {
+        if cfg.panel_cols > 2 {
             cfg.panel_cols = 1;
         }
         if cfg.panel_density > 2 {

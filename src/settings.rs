@@ -101,7 +101,7 @@ pub struct Layout {
     pub seg_pos: [RECT; 2],
     /// 列表分栏：单栏 / 双栏
     pub row_cols: RECT,
-    pub seg_cols: [RECT; 2],
+    pub seg_cols: [RECT; 3],
     // 内容处理
     pub row_rules: RECT,
     pub toggle_rules: RECT,
@@ -476,7 +476,7 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
     let mut row_pos = RECT::default();
     let mut seg_pos = [RECT::default(); 2];
     let mut row_cols = RECT::default();
-    let mut seg_cols = [RECT::default(); 2];
+    let mut seg_cols = [RECT::default(); 3];
     let mut row_rules = RECT::default();
     let mut toggle_rules = RECT::default();
     let mut row_clean = RECT::default();
@@ -540,7 +540,7 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
             for (i, r) in seg_pos.iter_mut().enumerate() {
                 *r = pv[i];
             }
-            let pv = segs_n(row_cols, 2, 64.0);
+            let pv = segs_n(row_cols, 3, 64.0);
             for (i, r) in seg_cols.iter_mut().enumerate() {
                 *r = pv[i];
             }
@@ -896,8 +896,12 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
                 app,
                 hdc,
                 &l.seg_cols,
-                &["单栏", "双栏"],
-                if app.config.panel_cols == 2 { 1 } else { 0 },
+                &["单栏", "双栏", "自动"],
+                match ui::cols_mode(app.config.panel_cols) {
+                    2 => 1,
+                    0 => 2,
+                    _ => 0,
+                },
                 s,
             );
         }
@@ -1479,13 +1483,13 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
     // 列表分栏
     for (i, seg) in l.seg_cols.iter().enumerate() {
         if hits(*seg, x, y) {
-            let cols = (i + 1) as u32;
+            let cols = [1u32, 2, 0][i.min(2)];
             app.set_panel_cols(cols);
             app.settings_note = Some((
-                if cols == 2 {
-                    "列表已切换为双栏显示".into()
-                } else {
-                    "列表已切换为单栏显示".into()
+                match cols {
+                    2 => "列表已切换为双栏显示".into(),
+                    0 => "列表已切换为自动分栏（按宽度 1/2/3 列）".into(),
+                    _ => "列表已切换为单栏显示".into(),
                 },
                 false,
             ));

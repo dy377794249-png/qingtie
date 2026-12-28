@@ -208,6 +208,8 @@ pub const PANEL_W: f32 = 560.0;
 pub const PANEL_MIN_W: f32 = 460.0;
 /// 双栏视图的最小宽度（逻辑像素）
 pub const PANEL_MIN_W_COL2: f32 = 760.0;
+/// 自动分栏升到 3 列的最小宽度（逻辑像素）；此时单列卡片约 336，接近双栏最小宽度下的卡片宽度
+pub const AUTO_COL3_MIN_W: f32 = 1040.0;
 pub const PANEL_MAX_W: f32 = 1100.0;
 pub const PANEL_MIN_H: f32 = 220.0;
 /// 侧边栏窗口形态：默认宽 360、可拖到 300–560 逻辑像素，贴边全高
@@ -272,8 +274,14 @@ pub fn density_tip(d: u32) -> String {
     format!("卡片密度：当前「{cur}」· 点击切到「{next}」· Ctrl+Shift+D")
 }
 
-pub fn cols_tip(cols: u32) -> String {
-    let (cur, next) = if cols == 2 { ("双栏", "单栏") } else { ("单栏", "双栏") };
+pub fn cols_tip(mode: u32, current_cols: usize) -> String {
+    let mode = cols_mode(mode);
+    let cur = if mode == 0 {
+        format!("自动 · {} 列", current_cols.max(1))
+    } else {
+        cols_mode_label(mode).to_string()
+    };
+    let next = cols_mode_label(cols_mode_next(mode));
     format!("列表分栏：当前「{cur}」· 点击切到「{next}」· Ctrl+Shift+L")
 }
 
@@ -311,7 +319,7 @@ pub fn hover_tooltip(app: &App) -> Option<String> {
         return match a {
             0 => Some("设置 · 打开设置窗口".to_string()),
             1 => Some(ext_tip(app.config.panel_ext)),
-            2 => Some(cols_tip(app.config.panel_cols)),
+            2 => Some(cols_tip(app.config.panel_cols, grid_cols(app))),
             3 => Some(pin_tip(app.sidebar_pinned)),
             4 => Some(density_tip(app.config.panel_density)),
             _ => None,
@@ -577,17 +585,65 @@ pub fn clear_center(client_w: i32, scale: f32) -> (i32, i32) {
     )
 }
 
-/// 当前列表分栏数（1 单栏 / 2 双栏）
-pub fn grid_cols(app: &App) -> usize {
-    // 侧边栏形态固定单栏，避免窄栏里挤双列卡片
-    if app.config.window_mode != 0 {
+/// 列表分栏模式归一化：0 = 自动（按宽度 1/2/3 列），1 = 单栏，2 = 双栏（非法值归单栏）
+pub fn cols_mode(mode: u32) -> u32 {
+    if mode <= 2 { mode } else { 1 }
+}
+
+pub fn cols_mode_label(mode: u32) -> &'static str {
+    match cols_mode(mode) {
+        0 => "自动",
+        2 => "双栏",
+        _ => "单栏",
+    }
+}
+
+/// 分栏按钮点击循环：单栏 → 双栏 → 自动 → 单栏（保留原有单栏/双栏的单击顺序）
+pub fn cols_mode_next(mode: u32) -> u32 {
+    match cols_mode(mode) {
+        1 => 2,
+        2 => 0,
+        _ => 1,
+    }
+}
+
+/// 各分栏模式下面板允许拖拽的最小宽度；只有手动双栏需要 760，自动与单栏可从 460 起
+pub fn panel_min_width(window_mode: u32, mode: u32) -> f32 {
+    if window_mode == 0 && cols_mode(mode) == 2 {
+        PANEL_MIN_W_COL2
+    } else {
+        PANEL_MIN_W
+    }
+}
+
+/// 按窗口形态、分栏模式与实际宽度（逻辑像素）解析当前列数（v0.11 #35）：
+/// - 侧边栏固定单栏；
+/// - 手动单栏恒为 1；手动双栏在宽度不足 760 的小屏兜底退回 1 列；
+/// - 自动：≥1040 三列，≥760 两列，更窄一列，拖动窗口时实时重算。
+pub fn resolve_cols(window_mode: u32, mode: u32, width_logical: f32) -> usize {
+    if window_mode != 0 {
         return 1;
     }
-    if app.config.panel_cols == 2 {
-        2
-    } else {
-        1
+    let w = width_logical.max(0.0) + 0.05;
+    match cols_mode(mode) {
+        2 => if w >= PANEL_MIN_W_COL2 { 2 } else { 1 },
+        0 => {
+            if w >= AUTO_COL3_MIN_W {
+                3
+            } else if w >= PANEL_MIN_W_COL2 {
+                2
+            } else {
+                1
+            }
+        }
+        _ => 1,
     }
+}
+
+/// 当前列表实际列数（1 / 2 / 3）；宽度来自面板当前客户区
+pub fn grid_cols(app: &App) -> usize {
+    let w_logical = app.panel_w() as f32 / app.scale.max(0.1);
+    resolve_cols(app.config.window_mode, app.config.panel_cols, w_logical)
 }
 
 /// 网格内单个卡片的矩形：第 j 视觉行、第 col 列（行优先，左列序号小）
@@ -2143,7 +2199,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             }
             draw_text(
                 hdc,
-                if app.config.panel_cols == 2 { "双栏" } else { "单栏" },
+                cols_mode_label(app.config.panel_cols),
                 cb,
                 &app.fonts.badge,
                 cfg,
@@ -2681,8 +2737,9 @@ mod tests {
         assert_eq!(density_tip(0), "卡片密度：当前「舒适」· 点击切到「紧凑」· Ctrl+Shift+D");
         assert_eq!(density_tip(1), "卡片密度：当前「紧凑」· 点击切到「单行」· Ctrl+Shift+D");
         assert_eq!(density_tip(2), "卡片密度：当前「单行」· 点击切到「舒适」· Ctrl+Shift+D");
-        assert_eq!(cols_tip(1), "列表分栏：当前「单栏」· 点击切到「双栏」· Ctrl+Shift+L");
-        assert_eq!(cols_tip(2), "列表分栏：当前「双栏」· 点击切到「单栏」· Ctrl+Shift+L");
+        assert_eq!(cols_tip(1, 1), "列表分栏：当前「单栏」· 点击切到「双栏」· Ctrl+Shift+L");
+        assert_eq!(cols_tip(2, 2), "列表分栏：当前「双栏」· 点击切到「自动」· Ctrl+Shift+L");
+        assert_eq!(cols_tip(0, 3), "列表分栏：当前「自动 · 3 列」· 点击切到「单栏」· Ctrl+Shift+L");
         assert_eq!(ext_tip(false), "扩展视图：当前「标准」· 点击切到「扩展」· Ctrl+Shift+E");
         assert_eq!(ext_tip(true), "扩展视图：当前「扩展」· 点击切到「标准」· Ctrl+Shift+E");
         assert!(pin_tip(false).contains("当前「未固定」") && pin_tip(false).contains("点击固定"));
@@ -2692,6 +2749,36 @@ mod tests {
         assert!(row_action_tip(1, false).contains("Ctrl+E"));
         assert!(row_action_tip(2, false).contains("仅复制"));
         assert!(row_action_tip(3, false).contains("Delete"));
+    }
+
+    #[test]
+    fn adaptive_columns_follow_width_thresholds() {
+        // 自动：窄/标准宽 1 列，760 起 2 列，1040 起 3 列，拖动跨阈值即时切换
+        assert_eq!(resolve_cols(0, 0, 460.0), 1);
+        assert_eq!(resolve_cols(0, 0, 759.9), 1);
+        assert_eq!(resolve_cols(0, 0, 760.0), 2);
+        assert_eq!(resolve_cols(0, 0, 1039.9), 2);
+        assert_eq!(resolve_cols(0, 0, 1040.0), 3);
+        assert_eq!(resolve_cols(0, 0, 1100.0), 3);
+        // 手动单栏/双栏保留：单栏不变；双栏仅在小屏宽度不足 760 时兜底回 1 列
+        assert_eq!(resolve_cols(0, 1, 1100.0), 1);
+        assert_eq!(resolve_cols(0, 2, 920.0), 2);
+        assert_eq!(resolve_cols(0, 2, 760.0), 2);
+        assert_eq!(resolve_cols(0, 2, 600.0), 1);
+        // 侧边栏形态恒为 1 列
+        assert_eq!(resolve_cols(1, 0, 1100.0), 1);
+        assert_eq!(resolve_cols(2, 2, 1100.0), 1);
+        // 模式循环与最小宽度
+        assert_eq!(cols_mode_next(1), 2);
+        assert_eq!(cols_mode_next(2), 0);
+        assert_eq!(cols_mode_next(0), 1);
+        assert_eq!(cols_mode_label(0), "自动");
+        assert_eq!(panel_min_width(0, 0), 460.0);
+        assert_eq!(panel_min_width(0, 1), 460.0);
+        assert_eq!(panel_min_width(0, 2), 760.0);
+        // 列宽随实际列数均分：3 列时每列比 2 列窄且三列总宽回到内容区
+        assert!((content_width_logical(1100.0, 3) - 162.0).abs() < 0.01);
+        assert!((content_width_logical(920.0, 2) - 254.0).abs() < 0.01);
     }
 }
 
