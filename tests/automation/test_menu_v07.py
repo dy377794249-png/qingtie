@@ -4,7 +4,7 @@
     - 行右键菜单：自绘 QingTieMenu 出现、浅色/深色主题背景、首项高亮、尺寸（条目数一致）
     - 键盘：↑/↓ 选择、Enter 触发（置顶/仅复制/显示敏感内容/删除）、Esc 关闭
     - 鼠标：点击菜单项打开预览、点击菜单外部关闭且不穿透
-    - 托盘菜单：WM_TRAY 触发自绘菜单、6 项 + 3 分隔线尺寸、Enter 打开轻贴、Esc 关闭
+    - 托盘菜单：WM_TRAY 触发自绘菜单、7 项 + 3 分隔线尺寸、Enter 打开轻贴、Esc 关闭
     - 静态核对：菜单文案与快捷键列、无原生 TrackPopupMenu/AppendMenuW 残留
     - 截图：v07_menu_*.png
 
@@ -163,8 +163,8 @@ def main():
     if menu:
         sc = dpi_scale(menu)
         mw_norm, mh_norm = win_size(menu)
-        check("行菜单尺寸符合 5 项 + 1 分隔线（191 逻辑像素）",
-              abs(mh_norm - px(12.0 + 5 * ITEM_H + SEP_H, sc)) <= 3,
+        check("行菜单尺寸符合 6 项 + 2 分隔线（234 逻辑像素）",
+              abs(mh_norm - px(12.0 + 6 * ITEM_H + 2 * SEP_H, sc)) <= 3,
               f"size={mw_norm}x{mh_norm} sc={sc}")
         img = grab_client(menu)
         bg = img.getpixel((mw_norm // 2, mh_norm - 6))
@@ -238,8 +238,8 @@ def main():
     if menu:
         sc = dpi_scale(menu)
         mw_s, mh_s = win_size(menu)
-        check("敏感条目菜单多 1 项（225 逻辑像素）且高于普通菜单",
-              abs(mh_s - px(12.0 + 6 * ITEM_H + SEP_H, sc)) <= 3 and mh_s > mh_norm,
+        check("敏感条目菜单多 1 项（268 逻辑像素）且高于普通菜单",
+              abs(mh_s - px(12.0 + 7 * ITEM_H + 2 * SEP_H, sc)) <= 3 and mh_s > mh_norm,
               f"size={mw_s}x{mh_s} normal_h={mh_norm}")
         b.shot(menu, "v07_menu_02_row_sensitive_light")
         # ↓↓↓ 选中第 4 项「显示敏感内容」并 Enter
@@ -274,8 +274,8 @@ def main():
     if menu:
         sc = dpi_scale(menu)
         tw, th = win_size(menu)
-        check("托盘菜单尺寸符合 6 项 + 3 分隔线（243 逻辑像素）",
-              abs(th - px(12.0 + 6 * ITEM_H + 3 * SEP_H, sc)) <= 3,
+        check("托盘菜单尺寸符合 7 项 + 3 分隔线（277 逻辑像素）",
+              abs(th - px(12.0 + 7 * ITEM_H + 3 * SEP_H, sc)) <= 3,
               f"size={tw}x{th} sc={sc}")
         b.shot(menu, "v07_menu_04_tray_light")
         close_menu_with_esc()
@@ -322,7 +322,8 @@ def main():
     main_src = open(os.path.join(root, "src", "main.rs"), encoding="utf-8").read()
     menu_src = open(os.path.join(root, "src", "menu.rs"), encoding="utf-8").read()
     expected = ["置顶", "Ctrl+P", "预览 / 编辑…", "Ctrl+E", "仅复制", "Ctrl+Enter",
-                "显示敏感内容", "Ctrl+R", "加入粘贴队列", "Ctrl+Q", "删除", "Ctrl+D",
+                "显示敏感内容", "Ctrl+R", "加入粘贴队列", "Ctrl+Q", "卡片密度：",
+                "Ctrl+Shift+D", "删除", "Ctrl+D",
                 "打开轻贴", "暂停监听", "清空历史…", "设置…", "关于轻贴", "退出"]
     missing = [s for s in expected if s not in main_src]
     check("行菜单/托盘文案与快捷键列在源码中逐项对应", not missing, f"missing={missing}")

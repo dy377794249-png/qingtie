@@ -741,7 +741,7 @@ pub fn hit_cols(app: &App, x: i32, y: i32, client_h: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-/// footer 卡片密度按钮（位于分栏按钮左侧，间隔 6；浮窗形态可见）
+/// footer 卡片密度按钮（浮窗形态：位于分栏按钮左侧，间隔 6）
 pub fn density_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
     let cb = cols_btn_rect(client_w, client_h, scale);
     let w = px(64.0, scale);
@@ -754,12 +754,69 @@ pub fn density_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
     }
 }
 
-pub fn hit_density(app: &App, x: i32, y: i32, client_h: i32) -> bool {
-    if app.config.window_mode != 0 {
-        return false;
+/// 侧边栏底部卡片密度按钮：左侧边栏在固定按钮左侧；右侧边栏在固定按钮右侧
+pub fn sidebar_density_btn_rect(
+    client_w: i32,
+    client_h: i32,
+    scale: f32,
+    right_sidebar: bool,
+) -> RECT {
+    let pb = pin_btn_rect(client_w, client_h, scale, right_sidebar);
+    let w = px(52.0, scale);
+    let gap = px(6.0, scale);
+    let left = if right_sidebar {
+        pb.right + gap
+    } else {
+        pb.left - gap - w
+    };
+    RECT {
+        left,
+        top: pb.top,
+        right: left + w,
+        bottom: pb.bottom,
     }
-    let r = density_btn_rect(app.panel_w(), client_h, app.scale);
+}
+
+pub fn hit_density(app: &App, x: i32, y: i32, client_h: i32) -> bool {
+    let r = if app.config.window_mode == 0 {
+        density_btn_rect(app.panel_w(), client_h, app.scale)
+    } else {
+        sidebar_density_btn_rect(
+            app.panel_w(),
+            client_h,
+            app.scale,
+            app.config.window_mode == 2,
+        )
+    };
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+/// 绘制底部卡片密度按钮（浮窗与侧边栏共用；显示当前档位，点击循环切换）
+pub unsafe fn draw_density_button(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    app: &App,
+    r: RECT,
+    sc: f32,
+) {
+    let theme = &app.theme;
+    let hot = app.hover_action == Some((usize::MAX, 4));
+    let (bg, fg, border) = if hot {
+        (theme.badge_bg, theme.text, None)
+    } else {
+        (theme.bg, theme.secondary, Some(theme.separator))
+    };
+    fill_round(hdc, r, px(7.0, sc), bg);
+    if let Some(b) = border {
+        stroke_round(hdc, r, px(7.0, sc), b, 1);
+    }
+    draw_text(
+        hdc,
+        density_label(app.config.panel_density),
+        r,
+        &app.fonts.badge,
+        fg,
+        DT_CENTER | DT_VCENTER,
+    );
 }
 
 /// 侧边栏形态底部“固定/已固定”按钮：左侧边栏在设置按钮左侧，右侧边栏随设置按钮移到左下角后改到其右侧
@@ -1755,10 +1812,11 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         let pb = pin_btn_rect(w, h, sc, right_sidebar);
         let sidebar = app.config.window_mode != 0;
         if sidebar {
+            let sdb = sidebar_density_btn_rect(w, h, sc, right_sidebar);
             let (hint_l, hint_r, hint_fmt) = if right_sidebar {
-                (pb.right + px(8.0, sc), fr.right, DT_RIGHT | DT_VCENTER | DT_END_ELLIPSIS)
+                (sdb.right + px(8.0, sc), fr.right, DT_RIGHT | DT_VCENTER | DT_END_ELLIPSIS)
             } else {
-                (fr.left, pb.left - px(8.0, sc), DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS)
+                (fr.left, sdb.left - px(8.0, sc), DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS)
             };
             draw_text(
                 hdc,
@@ -1794,6 +1852,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 pfg,
                 DT_CENTER | DT_VCENTER,
             );
+            draw_density_button(hdc, app, sdb, sc);
         } else {
             let eb = ext_btn_rect(w, h, sc);
             let cb = cols_btn_rect(w, h, sc);
@@ -1829,24 +1888,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             );
 
             // 卡片密度切换按钮（显示当前密度，点击循环切换）
-            let density_hot = app.hover_action == Some((usize::MAX, 4));
-            let (dbg, dfg, dborder) = if density_hot {
-                (theme.badge_bg, theme.text, None)
-            } else {
-                (theme.bg, theme.secondary, Some(theme.separator))
-            };
-            fill_round(hdc, db, px(7.0, sc), dbg);
-            if let Some(b) = dborder {
-                stroke_round(hdc, db, px(7.0, sc), b, 1);
-            }
-            draw_text(
-                hdc,
-                density_label(app.config.panel_density),
-                db,
-                &app.fonts.badge,
-                dfg,
-                DT_CENTER | DT_VCENTER,
-            );
+            draw_density_button(hdc, app, db, sc);
 
             // 分栏切换按钮（文字按钮，标明点击后的去向）
             let cols_hot = app.hover_action == Some((usize::MAX, 2));
@@ -2169,6 +2211,23 @@ mod tests {
         assert_eq!(card_height_for_entry(&short, 1, cw), 44.0);
         assert_eq!(card_height_for_entry(&long, 1, cw), 64.0);
         assert_eq!(card_height_for_entry(&long, 2, cw), 32.0);
+    }
+
+    #[test]
+    fn sidebar_density_button_fits_at_min_width_without_overlap() {
+        for w in [300.0f32, 360.0, 560.0] {
+            for right in [false, true] {
+                let w_px = px(w, 1.0);
+                let sb = settings_btn_rect(w_px, 900, 1.0, right);
+                let pb = pin_btn_rect(w_px, 900, 1.0, right);
+                let db = sidebar_density_btn_rect(w_px, 900, 1.0, right);
+                assert!(db.right <= sb.left || db.left >= sb.right, "density overlaps settings: {:?} {:?}", db, sb);
+                assert!(db.right <= pb.left || db.left >= pb.right, "density overlaps pin: {:?} {:?}", db, pb);
+                assert!(db.left >= 12 && db.right <= w_px - 12, "density outside padding: {:?} w={}", db, w_px);
+                assert_eq!(db.top, pb.top);
+                assert_eq!(db.bottom, pb.bottom);
+            }
+        }
     }
 }
 

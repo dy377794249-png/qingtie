@@ -158,6 +158,32 @@ pub fn is_win_v_preset(mods: u32, vk: u32) -> bool {
     mods == MOD_WIN.0 as u32 && vk == b'V' as u32
 }
 
+// ---------- 面板视图快捷键（v0.11.0） ----------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ViewShortcut {
+    Density,
+    Cols,
+    Ext,
+}
+
+/// 面板内视图快捷键：Ctrl+Shift+D 密度（浮窗/侧边栏均可用）；
+/// 浮窗下 Ctrl+Shift+L 单栏/双栏、Ctrl+Shift+E 标准/扩展。
+fn view_shortcut_action(vk: u16, ctrl: bool, shift: bool, floating: bool) -> Option<ViewShortcut> {
+    if !ctrl || !shift {
+        return None;
+    }
+    if vk == b'D' as u16 {
+        Some(ViewShortcut::Density)
+    } else if floating && vk == b'L' as u16 {
+        Some(ViewShortcut::Cols)
+    } else if floating && vk == b'E' as u16 {
+        Some(ViewShortcut::Ext)
+    } else {
+        None
+    }
+}
+
 fn dlog(app: &App, msg: &str) {
     if std::env::var_os("QINGTIE_DEBUG").is_some() {
         use std::io::Write;
@@ -793,7 +819,9 @@ impl App {
     }
 
     fn show_search_help(&mut self) {
-        self.set_status("语法：@来源  type:image/text/file  #标签  /正则/  sort:time");
+        self.set_status(
+            "语法：@来源 type:image/text/file #标签 /正则/ sort:time · 视图：Ctrl+Shift+D 密度 · L 分栏 · E 扩展",
+        );
     }
 
     /// 将列表滚动到指定首条下标（自动钳制并清理悬停态）
@@ -1499,6 +1527,11 @@ impl App {
             "Ctrl+Q",
             menu::Icon::Queue(in_queue),
         ));
+        let density_label = self.density_menu_item_label();
+        items.push(
+            menu::MenuItem::new(16, &density_label, "Ctrl+Shift+D", menu::Icon::Density)
+                .separated(),
+        );
         items.push(
             menu::MenuItem::new(3, "删除", "Ctrl+D", menu::Icon::Trash)
                 .danger()
@@ -1509,10 +1542,12 @@ impl App {
 
     fn tray_menu(&mut self) {
         let hotkey = self.hotkey_text();
+        let density_label = self.density_menu_item_label();
         let pause_label = if self.paused { "恢复监听" } else { "暂停监听" };
         let pause_icon = if self.paused { menu::Icon::Play } else { menu::Icon::Pause };
         let items = vec![
             menu::MenuItem::new(10, "打开轻贴", &hotkey, menu::Icon::Window),
+            menu::MenuItem::new(16, &density_label, "Ctrl+Shift+D", menu::Icon::Density),
             menu::MenuItem::new(12, pause_label, "", pause_icon).separated(),
             menu::MenuItem::new(13, "清空历史…", "", menu::Icon::Trash).danger(),
             menu::MenuItem::new(14, "设置…", "", menu::Icon::Gear).separated(),
@@ -1579,6 +1614,7 @@ impl App {
             }
             14 => self.open_settings(),
             15 => self.show_about(),
+            16 => self.cycle_density_view(),
             11 => unsafe {
                 let _ = DestroyWindow(self.hwnd);
             },
@@ -1751,7 +1787,7 @@ impl App {
         }
         self.invalidate();
         let msg = format!(
-            "密度：{}（再点切{}）",
+            "密度：{}（再点切{} · Ctrl+Shift+D）",
             ui::density_label(density),
             ui::density_next_label(density)
         );
@@ -1762,6 +1798,34 @@ impl App {
     pub fn cycle_density_view(&mut self) {
         let next = ui::density_next(self.config.panel_density);
         self.set_panel_density(next);
+    }
+
+    /// 处理面板内视图快捷键，返回是否已消费该按键
+    pub fn handle_view_shortcut(&mut self, vk: u16, ctrl: bool, shift: bool) -> bool {
+        let floating = self.config.window_mode == 0;
+        match view_shortcut_action(vk, ctrl, shift, floating) {
+            Some(ViewShortcut::Density) => {
+                self.cycle_density_view();
+                true
+            }
+            Some(ViewShortcut::Cols) => {
+                self.toggle_cols_view();
+                true
+            }
+            Some(ViewShortcut::Ext) => {
+                self.toggle_extended_view();
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn density_menu_item_label(&self) -> String {
+        format!(
+            "卡片密度：{} → {}",
+            ui::density_label(self.config.panel_density),
+            ui::density_next_label(self.config.panel_density)
+        )
     }
 
     pub fn suspend_hotkey(&mut self) {
@@ -2582,6 +2646,10 @@ unsafe extern "system" fn edit_proc(
             let vk = wparam.0 as u16;
             let ctrl = key_down(VK_CONTROL.0 as i32);
             let shift = key_down(0x10);
+            if app.handle_view_shortcut(vk, ctrl, shift) {
+                app.block_next_char = true;
+                return LRESULT(0);
+            }
             if ctrl && (b'1' as u16..=b'9' as u16).contains(&vk) {
                 app.block_next_char = true;
                 let idx = (vk - b'1' as u16) as usize;
@@ -2595,12 +2663,12 @@ unsafe extern "system" fn edit_proc(
                 app.pin_selected();
                 return LRESULT(0);
             }
-            if ctrl && vk == b'D' as u16 {
+            if ctrl && !shift && vk == b'D' as u16 {
                 app.block_next_char = true;
                 app.delete_selected();
                 return LRESULT(0);
             }
-            if ctrl && vk == b'E' as u16 {
+            if ctrl && !shift && vk == b'E' as u16 {
                 app.block_next_char = true;
                 app.preview_selected();
                 return LRESULT(0);
@@ -2743,6 +2811,16 @@ unsafe extern "system" fn wnd_proc(
             app.on_clipboard_update();
             LRESULT(0)
         }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u16;
+            let ctrl = key_down(VK_CONTROL.0 as i32);
+            let shift = key_down(0x10);
+            if app.handle_view_shortcut(vk, ctrl, shift) {
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
         WM_TIMER => {
             if wparam.0 == TIMER_STATUS {
                 app.tick_status();
@@ -2882,12 +2960,16 @@ unsafe extern "system" fn wnd_proc(
                 let _ = SetFocus(Some(app.edit));
             } else if ui::hit_ext(app, x, y, ch) {
                 app.toggle_extended_view();
+                let _ = SetFocus(Some(app.edit));
             } else if ui::hit_cols(app, x, y, ch) {
                 app.toggle_cols_view();
+                let _ = SetFocus(Some(app.edit));
             } else if ui::hit_density(app, x, y, ch) {
                 app.cycle_density_view();
+                let _ = SetFocus(Some(app.edit));
             } else if ui::hit_pin(app, x, y, ch) {
                 app.toggle_sidebar_pin();
+                let _ = SetFocus(Some(app.edit));
             } else if ui::hit_settings(app, x, y, ch) {
                 app.open_settings();
             } else if let Some((row, a)) = ui::row_action_at(app, x, y) {
@@ -3428,5 +3510,43 @@ fn main() {
         let _ = DeleteObject(HGDIOBJ(app.bg_brush.0));
         app.fonts.destroy();
         let _ = boxed;
+    }
+}
+
+#[cfg(test)]
+mod view_shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn density_shortcut_works_in_all_window_modes() {
+        assert_eq!(
+            view_shortcut_action(b'D' as u16, true, true, true),
+            Some(ViewShortcut::Density)
+        );
+        assert_eq!(
+            view_shortcut_action(b'D' as u16, true, true, false),
+            Some(ViewShortcut::Density)
+        );
+    }
+
+    #[test]
+    fn cols_and_ext_shortcuts_only_apply_in_floating_mode() {
+        assert_eq!(
+            view_shortcut_action(b'L' as u16, true, true, true),
+            Some(ViewShortcut::Cols)
+        );
+        assert_eq!(
+            view_shortcut_action(b'E' as u16, true, true, true),
+            Some(ViewShortcut::Ext)
+        );
+        assert_eq!(view_shortcut_action(b'L' as u16, true, true, false), None);
+        assert_eq!(view_shortcut_action(b'E' as u16, true, true, false), None);
+    }
+
+    #[test]
+    fn view_shortcuts_require_ctrl_and_shift() {
+        assert_eq!(view_shortcut_action(b'D' as u16, true, false, true), None);
+        assert_eq!(view_shortcut_action(b'D' as u16, false, true, true), None);
+        assert_eq!(view_shortcut_action(b'P' as u16, true, true, true), None);
     }
 }

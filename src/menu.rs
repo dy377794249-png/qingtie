@@ -53,6 +53,7 @@ pub enum Icon {
     Lock,
     Queue(bool),
     Window,
+    Density,
     Pause,
     Play,
     Gear,
@@ -233,6 +234,21 @@ fn draw_menu_icon(hdc: HDC, r: RECT, icon: Icon, color: COLORREF, s: f32) {
                 RECT { left: w.left + ui::px(2.0, s), top: w.top + ui::px(3.0, s), right: w.right - ui::px(2.0, s), bottom: w.top + ui::px(4.0, s).max(1) },
                 color,
             );
+        },
+        Icon::Density => unsafe {
+            let x0 = cx - ui::px(6.0, s);
+            let x1 = cx + ui::px(6.0, s);
+            let mut y = cy - ui::px(5.5, s);
+            for h in [3.5f32, 2.5, 1.5] {
+                let hh = ui::px(h, s).max(1);
+                ui::fill_round(
+                    hdc,
+                    RECT { left: x0, top: y, right: x1, bottom: y + hh },
+                    ui::px(1.0, s),
+                    color,
+                );
+                y += hh + ui::px(1.5, s).max(1);
+            }
         },
         Icon::Pause => unsafe {
             for dx in [-3.0f32, 1.5] {
