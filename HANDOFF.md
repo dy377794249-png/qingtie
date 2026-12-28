@@ -1,6 +1,6 @@
 # 轻贴 QingTie · 任务交接书
 
-交接日期：2026-12-28　　当前版本：v0.10.2（代码 commit `0324001`，文档 commit 见最新 `git log -1`；GitHub Release v0.10.2：https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.2 ；v0.10.1 Release：https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.1 ）　　仓库：https://github.com/dy377794249-png/qingtie
+交接日期：2026-12-28　　当前版本：v0.10.2（代码 commit `0324001`，文档 commit `cbe0bbd`，发布记录 commit 见最新 `git log -1`；GitHub Release v0.10.2：https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.2 ；v0.10.1 Release：https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.1 ）　　仓库：https://github.com/dy377794249-png/qingtie
 
 本文件是接手人的唯一入口。读完本文即可开始开发；细节分别落在 `ROADMAP.md`（要做什么）、`CONTRIBUTING.md`（怎么做）、`docs/ARCHITECTURE.md`（代码怎么组织）、`docs/TESTING.md`（怎么验收）。GitHub Issues 与里程碑是任务状态的唯一权威来源，本文与 ROADMAP 只描述规格，不重复维护进度。
 
@@ -26,12 +26,12 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新版本 | **v0.10.2**（代码 commit `0324001`，文档 commit 见最新 `git log -1`）；GitHub Release v0.10.2 已发布（tag `v0.10.2`，资产 qingtie.exe 2,705,920 字节、sha256 与本地一致）；v0.10.1 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.1 ，v0.10.0 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.0 |
+| 最新版本 | **v0.10.2**（代码 commit `0324001`，文档 commit `cbe0bbd`，发布记录 commit 见最新 `git log -1`）；GitHub Release v0.10.2 已发布（tag `v0.10.2` 指向 `cbe0bbd`，资产 qingtie.exe 2,705,920 字节、sha256 与本地一致，下载复算哈希一致）；v0.10.1 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.1 ，v0.10.0 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.0 |
 | 发布件 | GitHub Release v0.10.2 资产 `qingtie.exe` 与当前 `dist/qingtie.exe`（版本号 0.10.2）一致：2,705,920 字节；v0.10.1 发布件 2,705,408 字节 |
 | SHA-256 | 当前 dist：`75fae80ef288ad4e8a26b12eca13d99e0220910b7e768933ebbcf1df0a879d3a`；v0.10.1：`752ca4bd72c9f7422526657a2b25772250000707a7c477714b621583bf5b52f9`；v0.10.0：`362a58a79238eff92f2addce6dab1a6a68d5348ac2d347bcd94dd29d997b57d1` |
 | 源码规模 | 13 个模块，约 11,895 行 Rust（v0.10.2 `ui.rs` 1663；其余 `main.rs` 3194、`clipboard.rs` 422、`model.rs` 1208、`settings.rs` 1907 等） |
 | 依赖 | windows 0.61.3、serde/serde_json、pinyin 0.11、winreg 0.56、image 0.25（png+jpeg）、regex 1；DPAPI 走 `#[link(name="crypt32")]` FFI，v0.10.0 富文本 base64 为自实现，均无新增 crate |
-| 工作区状态 | v0.10.2 代码、测试、文档与截图已提交并推送（代码 commit `0324001`，文档 commit 见最新 `git log -1`）；`main` 干净；`tag v0.10.2` 与 GitHub Release 已发布并校验 |
+| 工作区状态 | v0.10.2 代码、测试、文档与截图已提交并推送（代码 commit `0324001`，文档 commit `cbe0bbd`，发布记录见最新 `git log -1`）；`main` 干净；`tag v0.10.2` 与 GitHub Release 已发布并校验；CI build 成功：https://github.com/dy377794249-png/qingtie/actions/runs/52276113539 |
 | 自动化验收 | **315 项断言全通过**：主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 浮窗位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28 + v0.9.0 新功能 41 + v0.10.0 新功能 46（2026-12-28，v0.10.2 构建，本机 2880×1704@200%，12 个脚本一次性全部通过，无抖动重跑；运行前临时停掉占用 Alt+V 的 CopyBox，跑完已恢复启动）；Rust 单测 **14 项**全过；`tools/contrast_audit.py --check` 37 组 0 失败 |
 | 未完成任务 | #13 已关闭；#14–#17 已实现、推送并关闭；#10 已取消；交接总览 #1 保持开启。v0.10.0–v0.10.2 用户新增需求（左右侧边栏、富文本原格式、浮窗位置精简、置顶图标重绘）已实现并发布（未单独建 Issue）。待产品决策：多显示器与 DPI 混合，以及 CopyBox 的其它能力（OCR、常用短语、钉屏、局域网快传、主题材质，未纳入），见 ROADMAP 末尾 |
 
@@ -202,7 +202,7 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 
 ### 工程基建
 
-15. ~~CI 工作流未启用~~ —— 已启用：`.github/workflows/build.yml`（contrast audit + Windows MSVC release build + artifact），v0.10.1 推送后 CI 运行 https://github.com/dy377794249-png/qingtie/actions/runs/52113637114 已通过（v0.10.0 为 52085702229，v0.9.0 为 52076713661）；另可本地 `cargo test -- --nocapture` 跑 14 项 Rust 单测（CI 命令目前只构建与对比度检查，未含 `cargo test`，可后续补）。
+15. ~~CI 工作流未启用~~ —— 已启用：`.github/workflows/build.yml`（contrast audit + Windows MSVC release build + artifact），v0.10.2 推送后 CI 运行 https://github.com/dy377794249-png/qingtie/actions/runs/52276113539 已通过（v0.10.1 为 52113637114，v0.10.0 为 52085702229，v0.9.0 为 52076713661）；另可本地 `cargo test -- --nocapture` 跑 14 项 Rust 单测（CI 命令目前只构建与对比度检查，未含 `cargo test`，可后续补）。
 
 ## 六、必须知道的坑
 
