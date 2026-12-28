@@ -370,7 +370,7 @@ impl App {
     }
 
     /// 面板当前应有的尺寸（物理像素）：记忆尺寸优先，否则标准/扩展视图默认，并按工作区收敛
-    pub fn panel_dimensions(&self, count: usize) -> (i32, i32) {
+    pub fn panel_dimensions(&self, _count: usize) -> (i32, i32) {
         let sc = self.scale;
         // 侧边栏形态：贴边全高、宽度 300–560 逻辑像素（记住拖拽宽度），固定单栏
         if self.config.window_mode != 0 {
@@ -402,25 +402,59 @@ impl App {
             def_w
         };
         let lw = lw.clamp(min_w.min(max_w), max_w);
+        let density = ui::density_tier(self.config.panel_density);
         let raw_h = if self.config.panel_h != 0 {
             self.config.panel_h as f32
         } else if ext {
             // 扩展视图：目标显示 EXT_ROWS 行，超出工作区时收敛到工作区高度
-            (ui::LIST_TOP + ui::EXT_ROWS as f32 * ui::ROW_H + ui::FOOTER_H).min(max_h)
+            (ui::LIST_TOP + ui::EXT_ROWS as f32 * ui::base_row_h(density) + ui::FOOTER_H).min(max_h)
         } else {
-            ui::panel_height(count, cols, sc) as f32 / sc
+            ui::panel_height_for(
+                &self.store.entries,
+                &self.filtered,
+                cols,
+                density,
+                lw,
+                sc,
+            ) as f32
+                / sc
         };
         let lh = raw_h.clamp(ui::PANEL_MIN_H, max_h);
         (ui::px(lw, sc), ui::px(lh, sc))
     }
 
-    /// 用给定列表长度更新 rows_visible（容量，由高度推导）
-    fn compute_rows_visible(&self, client_h: i32) -> usize {
+    /// 用当前宽度/高度更新 rows_visible（容量，由实际卡片行高推导）
+    fn update_rows_visible(&mut self) {
         if self.filtered.is_empty() {
-            0
-        } else {
-            ui::rows_for_height(client_h, self.scale)
+            self.rows_visible = 0;
+            return;
         }
+        let w = self.panel_w();
+        let h = if self.client_h > 0 {
+            self.client_h
+        } else {
+            self.panel_dimensions(self.filtered.len()).1
+        };
+        self.rows_visible = ui::rows_for_view(self, w, h);
+    }
+
+    /// 按当前 rows_visible 钳制 scroll（卡片高度可变时可能需要迭代稳定）
+    fn clamp_scroll(&mut self) {
+        for _ in 0..4 {
+            self.update_rows_visible();
+            let cap = self.capacity();
+            if cap == 0 {
+                self.scroll = 0;
+                break;
+            }
+            let max_scroll = self.filtered.len().saturating_sub(cap);
+            if self.scroll > max_scroll {
+                self.scroll = max_scroll;
+            } else {
+                break;
+            }
+        }
+        self.update_rows_visible();
     }
 
     /// 客户区尺寸变化后（拖拽缩放中 / 程序 relayout）：同步行数、钳制滚动、移动搜索框、重绘
@@ -429,12 +463,13 @@ impl App {
         if w <= 0 || h <= 0 {
             return;
         }
-        self.rows_visible = self.compute_rows_visible(h);
+        self.rows_visible = if self.filtered.is_empty() {
+            0
+        } else {
+            ui::rows_for_view(self, w, h)
+        };
         if !self.filtered.is_empty() {
-            let max_scroll = self.filtered.len().saturating_sub(self.capacity());
-            if self.scroll > max_scroll {
-                self.scroll = max_scroll;
-            }
+            self.clamp_scroll();
             self.ensure_visible();
         }
         self.hover = None;
@@ -522,11 +557,12 @@ impl App {
                 .collect(),
             _ => base,
         };
-        let (_, h_px) = self.panel_dimensions(self.filtered.len());
+        let (w_px, h_px) = self.panel_dimensions(self.filtered.len());
+        self.client_w = w_px;
         self.rows_visible = if self.filtered.is_empty() {
             0
         } else {
-            ui::rows_for_height(h_px, self.scale)
+            ui::rows_for_view(self, w_px, h_px)
         };
         if self.filtered.is_empty() {
             self.selected = 0;
@@ -536,11 +572,13 @@ impl App {
             if self.selected >= self.filtered.len() {
                 self.selected = self.filtered.len() - 1;
             }
-            let max_scroll = self.filtered.len().saturating_sub(self.capacity());
-            if self.scroll > max_scroll {
-                self.scroll = max_scroll;
+            let cap = self.capacity();
+            if cap > 0 {
+                let max_scroll = self.filtered.len().saturating_sub(cap);
+                if self.scroll > max_scroll {
+                    self.scroll = max_scroll;
+                }
             }
-            self.ensure_visible();
         }
         self.relayout();
     }
@@ -549,21 +587,32 @@ impl App {
         if self.filtered.is_empty() {
             return;
         }
-        if self.selected < self.scroll {
-            self.scroll = self.selected;
+        for _ in 0..4 {
+            self.update_rows_visible();
+            let cap = self.capacity().max(1);
+            if self.selected < self.scroll {
+                self.scroll = self.selected;
+                continue;
+            }
+            let bottom = self.scroll + cap;
+            if self.selected >= bottom {
+                self.scroll = self.selected + 1 - cap;
+                continue;
+            }
+            break;
         }
-        let cap = self.capacity();
-        let bottom = self.scroll + cap;
-        if self.selected >= bottom && cap > 0 {
-            self.scroll = self.selected + 1 - cap;
-        }
+        self.update_rows_visible();
     }
 
     fn relayout(&mut self) {
         let (w, h) = self.panel_dimensions(self.filtered.len());
         self.client_w = w;
         self.client_h = h;
-        self.rows_visible = self.compute_rows_visible(h);
+        self.rows_visible = if self.filtered.is_empty() {
+            0
+        } else {
+            ui::rows_for_view(self, w, h)
+        };
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
@@ -587,10 +636,7 @@ impl App {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
         if !self.filtered.is_empty() {
-            let max_scroll = self.filtered.len().saturating_sub(self.capacity());
-            if self.scroll > max_scroll {
-                self.scroll = max_scroll;
-            }
+            self.clamp_scroll();
             self.ensure_visible();
         }
     }
@@ -762,6 +808,15 @@ impl App {
             self.scroll = next;
             self.hover = None;
             self.hover_action = None;
+            self.update_rows_visible();
+            let cap = self.capacity();
+            if cap > 0 {
+                let max_scroll = self.filtered.len().saturating_sub(cap);
+                if self.scroll > max_scroll {
+                    self.scroll = max_scroll;
+                    self.update_rows_visible();
+                }
+            }
             self.invalidate();
         }
     }
@@ -1677,6 +1732,36 @@ impl App {
             "已切换为单栏视图"
         };
         self.set_status(msg);
+    }
+
+    pub fn set_panel_density(&mut self, density: u32) {
+        let density = ui::density_tier(density);
+        if self.config.panel_density == density {
+            return;
+        }
+        self.config.panel_density = density;
+        self.config.save(&self.store.data_dir);
+        self.hover = None;
+        self.hover_action = None;
+        self.refresh_list();
+        unsafe {
+            if IsWindowVisible(self.hwnd).as_bool() {
+                self.reposition();
+            }
+        }
+        self.invalidate();
+        let msg = format!(
+            "密度：{}（再点切{}）",
+            ui::density_label(density),
+            ui::density_next_label(density)
+        );
+        self.set_status(&msg);
+    }
+
+    /// 卡片密度循环：舒适 → 紧凑 → 单行 → 舒适
+    pub fn cycle_density_view(&mut self) {
+        let next = ui::density_next(self.config.panel_density);
+        self.set_panel_density(next);
     }
 
     pub fn suspend_hotkey(&mut self) {
@@ -2730,6 +2815,8 @@ unsafe extern "system" fn wnd_proc(
                 Some((usize::MAX, 1))
             } else if ui::hit_cols(app, x, y, cr.bottom - cr.top) {
                 Some((usize::MAX, 2))
+            } else if ui::hit_density(app, x, y, cr.bottom - cr.top) {
+                Some((usize::MAX, 4))
             } else if ui::hit_pin(app, x, y, cr.bottom - cr.top) {
                 Some((usize::MAX, 3))
             } else {
@@ -2797,6 +2884,8 @@ unsafe extern "system" fn wnd_proc(
                 app.toggle_extended_view();
             } else if ui::hit_cols(app, x, y, ch) {
                 app.toggle_cols_view();
+            } else if ui::hit_density(app, x, y, ch) {
+                app.cycle_density_view();
             } else if ui::hit_pin(app, x, y, ch) {
                 app.toggle_sidebar_pin();
             } else if ui::hit_settings(app, x, y, ch) {

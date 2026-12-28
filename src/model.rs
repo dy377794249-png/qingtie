@@ -93,6 +93,9 @@ pub struct Config {
     /// 列表分栏：1 = 单栏竖排（默认），2 = 双栏竖排
     #[serde(default = "default_panel_cols")]
     pub panel_cols: u32,
+    /// 卡片密度：0 = 舒适（默认），1 = 紧凑，2 = 单行清单
+    #[serde(default)]
+    pub panel_density: u32,
     /// 浮窗位置：0 屏幕居中（默认）/ 1 鼠标指针（仅浮窗形态生效；左右位置由 window_mode 承担）
     #[serde(default)]
     pub panel_pos: u32,
@@ -127,6 +130,7 @@ impl Default for Config {
             panel_h: 0,
             panel_ext: false,
             panel_cols: 1,
+            panel_density: 0,
             panel_pos: 0,
             window_mode: 0,
             sidebar_w: 0,
@@ -171,6 +175,9 @@ impl Config {
         }
         if cfg.panel_cols != 1 && cfg.panel_cols != 2 {
             cfg.panel_cols = 1;
+        }
+        if cfg.panel_density > 2 {
+            cfg.panel_density = 0;
         }
         // v0.10.1 起浮窗位置只保留 0 居中 / 1 鼠标；旧配置 2 左侧 / 3 右侧退回居中
         if cfg.panel_pos > 1 {

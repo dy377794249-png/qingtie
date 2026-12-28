@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Gdi::{
     HGDIOBJ, RoundRect, SelectClipRgn, SelectObject, SetBkMode, SetBrushOrgEx, SetStretchBltMode,
     SetTextColor, StretchDIBits, BITMAPINFO, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_CHARSET,
     DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, HALFTONE, NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS,
+    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, HALFTONE, NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS,
     PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
@@ -205,12 +205,15 @@ pub const SIDEBAR_MIN_W: f32 = 300.0;
 pub const SIDEBAR_MAX_W: f32 = 560.0;
 /// 双栏卡片之间的水平间距（逻辑像素）
 const COL_GAP: f32 = 8.0;
+/// 卡片与下一行之间的纵向间距（逻辑像素）；上下各留一半
+pub const CARD_GAP_Y: f32 = 4.0;
 const PAD: f32 = 12.0;
 const SEARCH_TOP: f32 = 12.0;
 const SEARCH_H: f32 = 40.0;
 const FILTER_TOP: f32 = 60.0;
 const FILTER_H: f32 = 28.0;
 pub const LIST_TOP: f32 = 96.0;
+/// 舒适档单行文本的基准行距 / 卡片高（保留旧布局常量，便于外部脚本对照）
 pub const ROW_H: f32 = 60.0;
 const CARD_H: f32 = 56.0;
 pub const FOOTER_H: f32 = 40.0;
@@ -232,28 +235,253 @@ pub const ACTION_COUNT: usize = 4;
 
 pub const FILTERS: [&str; 6] = ["全部", "文本", "图片", "文件", "置顶", "队列"];
 
-/// 自动高度（未记忆 panel_h 时）：空状态固定高，否则按条数算（双栏按每行 2 条）、最多 DEFAULT_ROWS 行
-pub fn panel_height(count: usize, cols: usize, scale: f32) -> i32 {
-    if count == 0 {
-        px(LIST_TOP + EMPTY_H + FOOTER_H, scale)
+// ---------- 卡片密度（v0.11.0） ----------
+
+/// 卡片密度三档：0 舒适 / 1 紧凑 / 2 单行清单（非法值归舒适）
+pub fn density_tier(d: u32) -> u32 {
+    d.min(2)
+}
+
+pub fn density_label(d: u32) -> &'static str {
+    match density_tier(d) {
+        1 => "紧凑",
+        2 => "单行",
+        _ => "舒适",
+    }
+}
+
+pub fn density_next(d: u32) -> u32 {
+    (density_tier(d) + 1) % 3
+}
+
+pub fn density_next_label(d: u32) -> &'static str {
+    density_label(density_next(d))
+}
+
+/// 舒适档单行文本的行高（无内容宽度上下文时用于扩展视图等估算）
+pub fn base_row_h(density: u32) -> f32 {
+    match density_tier(density) {
+        1 => 48.0,
+        2 => 36.0,
+        _ => ROW_H,
+    }
+}
+
+/// 文本按可用宽度估算显示行数：CJK/全角按 2 单位、ASCII 按 1 单位，8 逻辑像素一单位
+pub fn estimate_text_lines(text: &str, content_w_logical: f32) -> usize {
+    let units_per_line = ((content_w_logical.max(80.0) / 8.0).floor() as usize).max(8);
+    let mut lines = 0usize;
+    for raw in text.split('\n') {
+        let raw = raw.trim_end_matches('\r');
+        let mut used = 0usize;
+        let mut any = false;
+        for ch in raw.chars() {
+            let u = if ch.is_ascii() { 1 } else { 2 };
+            if used > 0 && used + u > units_per_line {
+                lines += 1;
+                if lines >= 4 {
+                    return lines;
+                }
+                used = 0;
+            }
+            used += u;
+            any = true;
+        }
+        if any || raw.is_empty() {
+            lines += 1;
+        }
+    }
+    lines.max(1)
+}
+
+/// 某列内可放正文的宽度（逻辑像素）：列宽 - 类型图标列 - 右端操作区
+pub fn content_width_logical(client_w_logical: f32, cols: usize) -> f32 {
+    let cols = cols.max(1) as f32;
+    let inner = (client_w_logical - 16.0 - COL_GAP * (cols - 1.0)).max(1.0);
+    let col_w = inner / cols;
+    (col_w - 58.0 - 12.0 - ACTION_AREA_W).max(80.0)
+}
+
+/// 单张卡片在指定密度下的高度（逻辑像素）；高度只由内容类型、文本行数和密度决定
+pub fn card_height_for_entry(entry: &Entry, density: u32, content_w_logical: f32) -> f32 {
+    let d = density_tier(density);
+    if d == 2 {
+        return 32.0;
+    }
+    let is_image = entry.is_image();
+    let is_file = entry.is_file();
+    let lines = if is_image || is_file {
+        1
     } else {
-        let cols = cols.max(1);
-        let rows = ((count + cols - 1) / cols).min(DEFAULT_ROWS) as f32;
-        px(LIST_TOP + rows * ROW_H + FOOTER_H, scale)
+        let cap = if d == 1 { 2 } else { 3 };
+        estimate_text_lines(&entry.text, content_w_logical).min(cap)
+    };
+    match d {
+        1 => {
+            if is_image {
+                72.0
+            } else if is_file {
+                52.0
+            } else {
+                match lines {
+                    1 => 44.0,
+                    _ => 64.0,
+                }
+            }
+        }
+        _ => {
+            if is_image {
+                88.0
+            } else if is_file {
+                68.0
+            } else {
+                match lines {
+                    1 => 56.0,
+                    2 => 74.0,
+                    _ => 92.0,
+                }
+            }
+        }
     }
 }
 
-/// 由客户区高度推导可见行数（至少 1 行、至多 MAX_ROWS 行）；列表区高度 = h - LIST_TOP - FOOTER_H
-pub fn rows_for_height(client_h: i32, scale: f32) -> usize {
-    let avail = client_h - px(LIST_TOP, scale) - px(FOOTER_H, scale);
-    let row = px(ROW_H, scale).max(1);
-    if avail <= 0 {
-        return 1;
+/// 一行中最高卡片的高度（逻辑像素）
+pub fn row_card_height_for(
+    entries: &[Entry],
+    filtered: &[usize],
+    start: usize,
+    cols: usize,
+    content_w_logical: f32,
+    density: u32,
+) -> f32 {
+    let mut h: f32 = 0.0;
+    for c in 0..cols.max(1) {
+        if let Some(&idx) = filtered.get(start + c) {
+            if let Some(entry) = entries.get(idx) {
+                h = h.max(card_height_for_entry(entry, density, content_w_logical));
+            }
+        }
     }
-    // +2px 容差抵消高 DPI 下 px() 四舍五入带来的 1px 误差
-    (((avail + 2) / row).max(1) as usize).min(MAX_ROWS)
+    if h <= 0.0 {
+        match density_tier(density) {
+            1 => 44.0,
+            2 => 32.0,
+            _ => CARD_H,
+        }
+    } else {
+        h
+    }
 }
 
+/// 自动高度（未记忆 panel_h 时）：空状态固定高，否则按实际卡片高度累加，最多 DEFAULT_ROWS 行
+pub fn panel_height_for(
+    entries: &[Entry],
+    filtered: &[usize],
+    cols: usize,
+    density: u32,
+    client_w_logical: f32,
+    scale: f32,
+) -> i32 {
+    if filtered.is_empty() {
+        return px(LIST_TOP + EMPTY_H + FOOTER_H, scale);
+    }
+    let cols = cols.max(1);
+    let cw = content_width_logical(client_w_logical, cols);
+    let max_rows = ((filtered.len() + cols - 1) / cols).min(DEFAULT_ROWS);
+    let mut top = LIST_TOP;
+    for r in 0..max_rows {
+        let start = r * cols;
+        let ch = row_card_height_for(entries, filtered, start, cols, cw, density);
+        top += ch + CARD_GAP_Y;
+    }
+    px(top + FOOTER_H, scale)
+}
+
+fn card_height_at(app: &App, fi: usize, cols: usize, client_w: i32) -> f32 {
+    let cw = content_width_logical(client_w as f32 / app.scale, cols);
+    app.filtered
+        .get(fi)
+        .and_then(|idx| app.store.entries.get(*idx))
+        .map(|e| card_height_for_entry(e, app.config.panel_density, cw))
+        .unwrap_or(ROW_H - CARD_GAP_Y)
+}
+
+fn row_card_height_at(app: &App, start: usize, cols: usize, client_w: i32) -> f32 {
+    let mut h: f32 = 0.0;
+    for c in 0..cols.max(1) {
+        if start + c < app.filtered.len() {
+            h = h.max(card_height_at(app, start + c, cols, client_w));
+        }
+    }
+    if h <= 0.0 {
+        match density_tier(app.config.panel_density) {
+            1 => 44.0,
+            2 => 32.0,
+            _ => CARD_H,
+        }
+    } else {
+        h
+    }
+}
+
+/// 第 j 视觉行卡片顶部的物理 y 与卡片高度（同一行所有卡片等高）
+fn row_geom_at(app: &App, j: usize, cols: usize, client_w: i32) -> (i32, i32) {
+    let sc = app.scale;
+    let cols = cols.max(1);
+    let mut top_logical = LIST_TOP;
+    for r in 0..j {
+        let start = app.scroll + r * cols;
+        if start >= app.filtered.len() {
+            break;
+        }
+        top_logical += row_card_height_at(app, start, cols, client_w) + CARD_GAP_Y;
+    }
+    let card_h = row_card_height_at(app, app.scroll + j * cols, cols, client_w);
+    let top = px(top_logical + CARD_GAP_Y / 2.0, sc);
+    (top, px(card_h, sc))
+}
+
+/// 由列表区实际行高推导当前滚动位置可容纳的视觉行数（至少 1 行、至多 MAX_ROWS 行）
+pub fn rows_for_view(app: &App, client_w: i32, client_h: i32) -> usize {
+    if app.filtered.is_empty() {
+        return 0;
+    }
+    let sc = app.scale;
+    let cols = grid_cols(app).max(1);
+    let avail_bottom = client_h - px(FOOTER_H, sc);
+    let mut top = px(LIST_TOP, sc);
+    let mut rows = 0usize;
+    for j in 0..MAX_ROWS {
+        let start = app.scroll + j * cols;
+        if start >= app.filtered.len() {
+            break;
+        }
+        let row_h_logical = row_card_height_at(app, start, cols, client_w) + CARD_GAP_Y;
+        let row_h_px = px(row_h_logical, sc).max(1);
+        // +2px 容差抵消高 DPI 下 px() 四舍五入带来的 1px 误差
+        if top + row_h_px > avail_bottom + 2 {
+            break;
+        }
+        top += row_h_px;
+        rows += 1;
+    }
+    rows.max(1)
+}
+
+/// 列表可见区域底边（物理像素）：最后一行行距底边
+pub fn visible_list_bottom(app: &App, client_w: i32) -> i32 {
+    let sc = app.scale;
+    let cols = grid_cols(app).max(1);
+    let mut top = px(LIST_TOP, sc);
+    for j in 0..app.rows_visible {
+        let start = app.scroll + j * cols;
+        if start >= app.filtered.len() {
+            break;
+        }
+        top += px(row_card_height_at(app, start, cols, client_w) + CARD_GAP_Y, sc).max(1);
+    }
+    top
+}
 
 pub fn edit_rect(client_w: i32, scale: f32) -> RECT {
     RECT {
@@ -293,57 +521,52 @@ pub fn grid_cols(app: &App) -> usize {
     }
 }
 
-
 /// 网格内单个卡片的矩形：第 j 视觉行、第 col 列（行优先，左列序号小）
-pub fn cell_rect(j: usize, col: usize, cols: usize, client_w: i32, scale: f32) -> RECT {
+pub fn cell_rect(app: &App, j: usize, col: usize, cols: usize, client_w: i32) -> RECT {
+    let sc = app.scale;
     let cols = cols.max(1);
-    let inner_l = px(8.0, scale);
-    let inner_r = client_w - px(8.0, scale);
-    let gap = px(COL_GAP, scale);
+    let inner_l = px(8.0, sc);
+    let inner_r = client_w - px(8.0, sc);
+    let gap = px(COL_GAP, sc);
     let col_w = ((inner_r - inner_l - gap * (cols as i32 - 1)) / cols as i32).max(1);
     let left = inner_l + col as i32 * (col_w + gap);
-    let top = px(LIST_TOP + j as f32 * ROW_H + (ROW_H - CARD_H) / 2.0, scale);
+    let (top, card_h) = row_geom_at(app, j, cols, client_w);
     RECT {
         left,
         top,
         right: left + col_w,
-        bottom: top + px(CARD_H, scale),
+        bottom: top + card_h,
     }
 }
 
-
 /// 命中列表中的格子，返回 (过滤后下标, 视觉行, 列)
 fn cell_at(app: &App, x: i32, y: i32) -> Option<(usize, usize, usize)> {
-    let sc = app.scale;
-    let top = px(LIST_TOP, sc);
-    let row_h = px(ROW_H, sc).max(1);
+    let top = px(LIST_TOP, app.scale);
     if y < top {
-        return None;
-    }
-    let j = ((y - top) / row_h) as usize;
-    if j >= app.rows_visible {
-        return None;
-    }
-    if y >= px(LIST_TOP, sc) + app.rows_visible as i32 * row_h {
         return None;
     }
     let cols = grid_cols(app);
     let w = app.panel_w();
-    let mut col_found = None;
-    for c in 0..cols {
-        let r = cell_rect(j, c, cols, w, sc);
-        if x >= r.left && x < r.right {
-            col_found = Some(c);
-            break;
+    for j in 0..app.rows_visible {
+        let r0 = cell_rect(app, j, 0, cols, w);
+        if y >= r0.top && y < r0.bottom {
+            let mut col_found = None;
+            for c in 0..cols {
+                let r = cell_rect(app, j, c, cols, w);
+                if x >= r.left && x < r.right {
+                    col_found = Some(c);
+                    break;
+                }
+            }
+            let col = col_found?;
+            let fi = app.scroll + j * cols + col;
+            if fi < app.filtered.len() {
+                return Some((fi, j, col));
+            }
+            return None;
         }
     }
-    let col = col_found?;
-    let fi = app.scroll + j * cols + col;
-    if fi < app.filtered.len() {
-        Some((fi, j, col))
-    } else {
-        None
-    }
+    None
 }
 
 pub fn row_index_at(app: &App, x: i32, y: i32) -> Option<usize> {
@@ -406,8 +629,9 @@ pub fn hit_filter(app: &App, x: i32, y: i32) -> Option<usize> {
 }
 
 /// 第 j 视觉行、第 col 列卡片右端第 a 个操作按钮的区域
-pub fn action_rect_cell(j: usize, col: usize, cols: usize, client_w: i32, scale: f32, a: usize) -> RECT {
-    let rr = cell_rect(j, col, cols, client_w, scale);
+pub fn action_rect_cell(app: &App, j: usize, col: usize, cols: usize, client_w: i32, a: usize) -> RECT {
+    let rr = cell_rect(app, j, col, cols, client_w);
+    let scale = app.scale;
     let d = px(ACTION_BTN, scale);
     let gap = px(ACTION_GAP, scale);
     let area_right = rr.right - px(12.0, scale);
@@ -428,7 +652,7 @@ pub fn row_action_at(app: &App, x: i32, y: i32) -> Option<(usize, usize)> {
     let cols = grid_cols(app);
     let w = app.panel_w();
     for a in 0..ACTION_COUNT {
-        let r = action_rect_cell(j, col, cols, w, app.scale, a);
+        let r = action_rect_cell(app, j, col, cols, w, a);
         if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
             return Some((fi, a));
         }
@@ -446,9 +670,9 @@ pub fn hit_rich_pill(app: &App, x: i32, y: i32) -> Option<usize> {
 }
 
 /// 内容区右边界（预留操作区）
-pub fn content_right(j: usize, col: usize, cols: usize, client_w: i32, scale: f32) -> i32 {
-    let rr = cell_rect(j, col, cols, client_w, scale);
-    rr.right - px(12.0 + ACTION_AREA_W, scale)
+pub fn content_right(app: &App, j: usize, col: usize, cols: usize, client_w: i32) -> i32 {
+    let rr = cell_rect(app, j, col, cols, client_w);
+    rr.right - px(12.0 + ACTION_AREA_W, app.scale)
 }
 
 /// footer 设置按钮（右侧边栏贴近屏幕右下角，可能被输入法浮条遮挡，改放到左下角）
@@ -514,6 +738,27 @@ pub fn hit_cols(app: &App, x: i32, y: i32, client_h: i32) -> bool {
         return false;
     }
     let r = cols_btn_rect(app.panel_w(), client_h, app.scale);
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+/// footer 卡片密度按钮（位于分栏按钮左侧，间隔 6；浮窗形态可见）
+pub fn density_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
+    let cb = cols_btn_rect(client_w, client_h, scale);
+    let w = px(64.0, scale);
+    let gap = px(6.0, scale);
+    RECT {
+        left: cb.left - gap - w,
+        top: cb.top,
+        right: cb.left - gap,
+        bottom: cb.bottom,
+    }
+}
+
+pub fn hit_density(app: &App, x: i32, y: i32, client_h: i32) -> bool {
+    if app.config.window_mode != 0 {
+        return false;
+    }
+    let r = density_btn_rect(app.panel_w(), client_h, app.scale);
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
@@ -612,11 +857,12 @@ pub fn panel_scrollbar(app: &App, w: i32) -> Option<Scrollbar> {
     if total <= cap || cap == 0 {
         return None;
     }
+    let bottom = visible_list_bottom(app, w) - px(4.0, s);
     let track = RECT {
         left: w - px(SCROLLBAR_RAIL_W, s),
         top: px(LIST_TOP + 4.0, s),
         right: w,
-        bottom: px(LIST_TOP, s) + app.rows_visible as i32 * px(ROW_H, s) - px(4.0, s),
+        bottom: bottom.max(px(LIST_TOP + 4.0, s)),
     };
     scrollbar_geom(track, total as i32, cap as i32, app.scroll as i32, s)
 }
@@ -729,6 +975,26 @@ pub unsafe fn draw_text(
     SetTextColor(hdc, color);
     SetBkMode(hdc, TRANSPARENT);
     let _ = DrawTextW(hdc, &mut w, &mut r, flags | DT_NOPREFIX | DT_SINGLELINE);
+    SelectObject(hdc, old);
+}
+
+/// 多行正文：按矩形宽度折行，超出高度自然裁切
+pub unsafe fn draw_text_wrap(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    s: &str,
+    mut r: RECT,
+    font: &windows::Win32::Graphics::Gdi::HFONT,
+    color: COLORREF,
+    flags: DRAW_TEXT_FORMAT,
+) {
+    if s.is_empty() || r.right <= r.left || r.bottom <= r.top {
+        return;
+    }
+    let mut w: Vec<u16> = s.encode_utf16().collect();
+    let old = SelectObject(hdc, HGDIOBJ(font.0));
+    SetTextColor(hdc, color);
+    SetBkMode(hdc, TRANSPARENT);
+    let _ = DrawTextW(hdc, &mut w, &mut r, flags | DT_NOPREFIX | DT_WORDBREAK);
     SelectObject(hdc, old);
 }
 
@@ -945,6 +1211,40 @@ unsafe fn preview_line(text: &str) -> String {
     joined.chars().take(160).collect()
 }
 
+/// 多行预览：保留换行，压缩行内连续空白，限制 200 字
+fn preview_block(text: &str) -> String {
+    let mut out = String::new();
+    let mut pending_space = false;
+    let mut count = 0usize;
+    for ch in text.chars() {
+        if count >= 200 {
+            break;
+        }
+        if ch == '\r' {
+            continue;
+        }
+        if ch == '\n' {
+            if out.ends_with(' ') {
+                out.pop();
+            }
+            out.push('\n');
+            pending_space = false;
+            count += 1;
+        } else if ch.is_whitespace() {
+            pending_space = !out.is_empty() && !out.ends_with('\n');
+        } else {
+            if pending_space {
+                out.push(' ');
+                count += 1;
+                pending_space = false;
+            }
+            out.push(ch);
+            count += 1;
+        }
+    }
+    out.trim().to_string()
+}
+
 pub fn format_size(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
         format!("{:.1} MB", bytes as f64 / 1048576.0)
@@ -1125,6 +1425,9 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
     } else {
         let rows = app.rows_visible;
         let cols = grid_cols(app);
+        let density = density_tier(app.config.panel_density);
+        let single = density == 2;
+        let compact = density == 1;
         for j in 0..rows {
             for col in 0..cols {
             let fi = app.scroll + j * cols + col;
@@ -1133,7 +1436,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             }
             let entry_idx = app.filtered[fi];
             let entry = &app.store.entries[entry_idx];
-            let rect = cell_rect(j, col, cols, w, sc);
+            let rect = cell_rect(app, j, col, cols, w);
             let selected = fi == app.selected;
             let hovered = app.hover == Some(fi);
             if selected {
@@ -1161,12 +1464,21 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 Cow::Borrowed(entry.text.as_str())
             };
 
-            // 统一类型图标列（36×36）：图片缩略图 / 文件图标 / 文本类符号
+            // 类型图标列：单行清单缩为 22×22，其余 36×36
+            let icon_box = if single { 22.0 } else { 36.0 };
+            let icon_left = if single { 8.0 } else { 12.0 };
+            let icon_top = if single {
+                ((rect.bottom - rect.top) as f32 / sc - icon_box) / 2.0
+            } else if compact {
+                8.0
+            } else {
+                10.0
+            };
             let icon = RECT {
-                left: rect.left + px(12.0, sc),
-                top: rect.top + px(10.0, sc),
-                right: rect.left + px(48.0, sc),
-                bottom: rect.top + px(46.0, sc),
+                left: rect.left + px(icon_left, sc),
+                top: rect.top + px(icon_top, sc),
+                right: rect.left + px(icon_left + icon_box, sc),
+                bottom: rect.top + px(icon_top + icon_box, sc),
             };
             if entry.is_image() {
                 draw_thumbnail(hdc, app, entry, icon);
@@ -1176,15 +1488,17 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 draw_kind_glyph(hdc, icon, app, entry);
             }
 
-            let content_x = rect.left + px(58.0, sc);
-            let content_r = content_right(j, col, cols, w, sc);
+            let content_x = rect.left + px(if single { 38.0 } else { 58.0 }, sc);
+            let content_r = content_right(app, j, col, cols, w);
 
             let title = if entry.is_image() {
                 format!("图片  {} × {}", entry.width, entry.height)
             } else if entry.is_file() {
                 file_title(entry)
-            } else {
+            } else if single {
                 preview_line(&shown)
+            } else {
+                preview_block(&shown)
             };
 
             // meta 只保留属性：来源 · 时间 · 字数/尺寸/文件数
@@ -1256,43 +1570,80 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             }
             let title_right = (content_r - pills_w).max(content_x + px(40.0, sc));
 
-            let title_rect = RECT {
-                left: content_x,
-                top: rect.top + px(8.0, sc),
-                right: title_right,
-                bottom: rect.top + px(30.0, sc),
+            let card_h_px = rect.bottom - rect.top;
+            let (title_top_pad, meta_h, meta_bottom_pad) = if compact {
+                (5.0, 16.0, 4.0)
+            } else {
+                (8.0, 20.0, 6.0)
             };
-            draw_text(
-                hdc,
-                &title,
-                title_rect,
-                &app.fonts.body,
-                text_primary,
-                DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
-            );
-            let meta_rect = RECT {
-                left: content_x,
-                top: rect.top + px(30.0, sc),
-                right: content_r,
-                bottom: rect.top + px(50.0, sc),
+            let meta_bottom = rect.bottom - px(meta_bottom_pad, sc);
+            let meta_top = meta_bottom - px(meta_h, sc);
+            let title_rect = if single {
+                RECT {
+                    left: content_x,
+                    top: rect.top + px(2.0, sc),
+                    right: title_right,
+                    bottom: rect.bottom - px(2.0, sc),
+                }
+            } else {
+                RECT {
+                    left: content_x,
+                    top: rect.top + px(title_top_pad, sc),
+                    right: title_right,
+                    bottom: meta_top - px(2.0, sc),
+                }
             };
-            draw_text(
-                hdc,
-                &meta,
-                meta_rect,
-                &app.fonts.meta,
-                text_secondary,
-                DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
-            );
+            if single {
+                draw_text(
+                    hdc,
+                    &title,
+                    title_rect,
+                    &app.fonts.body,
+                    text_primary,
+                    DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+                );
+            } else {
+                draw_text_wrap(
+                    hdc,
+                    &title,
+                    title_rect,
+                    &app.fonts.body,
+                    text_primary,
+                    DT_LEFT,
+                );
+            }
+            if !single && card_h_px >= px(44.0, sc) {
+                let meta_rect = RECT {
+                    left: content_x,
+                    top: meta_top,
+                    right: content_r,
+                    bottom: meta_bottom,
+                };
+                draw_text(
+                    hdc,
+                    &meta,
+                    meta_rect,
+                    if compact { &app.fonts.small } else { &app.fonts.meta },
+                    text_secondary,
+                    DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+                );
+            }
 
             let mut px_right = content_r;
             for (idx, (text, bg, fg)) in pills.iter().enumerate().rev() {
                 let tw = text_width(hdc, text, &app.fonts.small) + pill_pad * 2;
+                let pill_top = if single {
+                    rect.top + (card_h_px - pill_h) / 2
+                } else if compact {
+                    rect.top + px(6.0, sc)
+                } else {
+                    rect.top + px(9.0, sc)
+                };
                 let pr = RECT {
                     left: px_right - tw,
-                    top: rect.top + px(9.0, sc),
+                    top: pill_top,
                     right: px_right,
-                    bottom: rect.top + px(9.0, sc) + pill_h,
+                    bottom: pill_top + pill_h,
                 };
                 if rich_pill_idx == Some(idx) {
                     app.rich_pill_rects.borrow_mut().push((fi, pr));
@@ -1304,7 +1655,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             // 行右端：悬停显示操作按钮，否则显示序号键帽
             if hovered {
                 for a in 0..ACTION_COUNT {
-                    let ar = action_rect_cell(j, col, cols, w, sc, a);
+                    let ar = action_rect_cell(app, j, col, cols, w, a);
                     let hot = app.hover_action == Some((fi, a));
                     let (bg, fg) = if a == 3 && hot {
                         (theme.danger_fill, rgb(255, 255, 255))
@@ -1446,7 +1797,8 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         } else {
             let eb = ext_btn_rect(w, h, sc);
             let cb = cols_btn_rect(w, h, sc);
-            let esc_right = cb.left - px(10.0, sc);
+            let db = density_btn_rect(w, h, sc);
+            let esc_right = db.left - px(10.0, sc);
             let esc_left = esc_right - px(56.0, sc);
 
             draw_text(
@@ -1474,6 +1826,26 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 &app.fonts.small,
                 theme.secondary,
                 DT_LEFT | DT_VCENTER,
+            );
+
+            // 卡片密度切换按钮（显示当前密度，点击循环切换）
+            let density_hot = app.hover_action == Some((usize::MAX, 4));
+            let (dbg, dfg, dborder) = if density_hot {
+                (theme.badge_bg, theme.text, None)
+            } else {
+                (theme.bg, theme.secondary, Some(theme.separator))
+            };
+            fill_round(hdc, db, px(7.0, sc), dbg);
+            if let Some(b) = dborder {
+                stroke_round(hdc, db, px(7.0, sc), b, 1);
+            }
+            draw_text(
+                hdc,
+                density_label(app.config.panel_density),
+                db,
+                &app.fonts.badge,
+                dfg,
+                DT_CENTER | DT_VCENTER,
             );
 
             // 分栏切换按钮（文字按钮，标明点击后的去向）
@@ -1751,6 +2123,53 @@ unsafe fn draw_thumbnail(
     }
     let _ = SelectClipRgn(hdc, None);
     let _ = DeleteObject(HGDIOBJ(rgn.0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_entry(text: &str) -> Entry {
+        serde_json::from_str(&format!(
+            r#"{{"id":1,"kind":"text","text":"{}","created_at":0}}"#,
+            text.replace('"', "\\\"")
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn density_cycles_three_tiers() {
+        assert_eq!(density_label(0), "舒适");
+        assert_eq!(density_next(0), 1);
+        assert_eq!(density_label(1), "紧凑");
+        assert_eq!(density_next(1), 2);
+        assert_eq!(density_label(2), "单行");
+        assert_eq!(density_next(2), 0);
+        assert_eq!(density_tier(99), 2);
+        assert_eq!(base_row_h(0), 60.0);
+        assert_eq!(base_row_h(1), 48.0);
+        assert_eq!(base_row_h(2), 36.0);
+    }
+
+    #[test]
+    fn estimate_lines_stops_early_and_wraps() {
+        assert_eq!(estimate_text_lines("短文本", 300.0), 1);
+        let long = "汉".repeat(80);
+        assert_eq!(estimate_text_lines(&long, 200.0), 4);
+        assert_eq!(estimate_text_lines("a\nb", 300.0), 2);
+    }
+
+    #[test]
+    fn card_heights_follow_density_and_type() {
+        let short = text_entry("短文本");
+        let long = text_entry(&"汉".repeat(120));
+        let cw = 372.0;
+        assert_eq!(card_height_for_entry(&short, 0, cw), 56.0);
+        assert_eq!(card_height_for_entry(&long, 0, cw), 92.0);
+        assert_eq!(card_height_for_entry(&short, 1, cw), 44.0);
+        assert_eq!(card_height_for_entry(&long, 1, cw), 64.0);
+        assert_eq!(card_height_for_entry(&long, 2, cw), 32.0);
+    }
 }
 
 pub unsafe fn paint_window(app: &App, target: windows::Win32::Graphics::Gdi::HDC) {
