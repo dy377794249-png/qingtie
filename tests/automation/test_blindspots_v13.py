@@ -524,11 +524,11 @@ def phase_explorer():
     check("目标资源管理器前台按 Alt+V 可呼出面板", panel != 0 and u.IsWindowVisible(panel) != 0)
     w, h, sc = b.geom(panel)
     b.move(panel, *b.row_center(0, w, sc))
-    b.click(panel, w / 2, b.row_center(0, w, sc)[1])
+    b.dblclick(panel, w / 2, b.row_center(0, w, sc)[1])
     time.sleep(0.8)
     dst_file = os.path.join(dst_dir, "q13_sample.txt")
     pasted = wait_until(lambda: os.path.isfile(dst_file), timeout=8.0, step=0.25)
-    check("点击 file 条目后经 CF_HDROP 粘贴到真实资源管理器目标文件夹（文件落盘）",
+    check("双击 file 条目后经 CF_HDROP 粘贴到真实资源管理器目标文件夹（文件落盘）",
           pasted, f"dst={os.listdir(dst_dir)}")
     dst_content = ""
     if pasted:

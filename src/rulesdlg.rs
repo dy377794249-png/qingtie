@@ -1,21 +1,23 @@
 //! 自定义自动规则编辑窗口（Issue #16）
 //!
 //! 轻量自绘窗口：上半部分是规则列表（支持滚轮翻页与点击选中），下半部分是
-//! 关键词 / 标签输入框与「自动置顶」「启用」两个开关，底部提供新建、删除、
+//! 关键词 / 标签输入框与「自动置顶」「启用」两个 iOS 开关，底部提供新建、删除、
 //! 保存与关闭。输入框使用原生 EDIT 子控件以支持中文输入法。
+//!
+//! v0.12 材质与主面板 / 设置窗同一套 Apple 令牌：`window_bg` 窗口底、圆角 14 内容卡片、
+//! 圆角 10 字段、淡蓝胶囊选中行、绿轨 iOS 开关、主次 / 危险按钮。
 
 use std::ptr;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_ROUND,
+    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, GetMonitorInfoW, InvalidateRect,
-    MonitorFromPoint, MonitorFromWindow, ScreenToClient, SetBkColor, SetTextColor, HBRUSH, HDC,
-    HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow,
+    ScreenToClient, SetBkColor, SetTextColor, HBRUSH, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    PAINTSTRUCT, DT_CENTER, DT_LEFT, DT_RIGHT, DT_VCENTER, DT_END_ELLIPSIS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, GetCursorPos, GetWindowLongPtrW,
@@ -26,12 +28,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_STYLE, WM_CLOSE, WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
     WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSW, WNDPROC,
 };
-use windows::Win32::Graphics::Gdi::{DT_CENTER, DT_LEFT, DT_RIGHT, DT_VCENTER, DT_END_ELLIPSIS};
 
 use crate::model::{
     CustomRule, MAX_CUSTOM_RULES, MAX_RULE_KEYWORD_CHARS, MAX_RULE_TAG_CHARS,
 };
 use crate::ui;
+use crate::visual::{colorref, Argb, Gfx, Palette};
 use crate::App;
 
 const WIN_W: f32 = 540.0;
@@ -51,6 +53,11 @@ const BTN_DEL: (f32, f32, f32, f32) = (96.0, 462.0, 160.0, 494.0);
 const BTN_SAVE: (f32, f32, f32, f32) = (338.0, 462.0, 434.0, 494.0);
 const BTN_CLOSE: (f32, f32, f32, f32) = (444.0, 462.0, 516.0, 494.0);
 const BTN_CLOSE_X: (f32, f32, f32, f32) = (488.0, 16.0, 516.0, 44.0);
+
+/// iOS 开关：轨道 51×31，白色圆形滑块带轻阴影
+const SW_W: f32 = 51.0;
+const SW_H: f32 = 31.0;
+const SW_KNOB: f32 = 27.0;
 
 const EM_SETLIMITTEXT: u32 = 0x00C5;
 const EM_SETCUEBANNER: u32 = 0x1501;
@@ -379,69 +386,97 @@ fn handle_click(app: &mut App, x: i32, y: i32) {
     }
 }
 
-unsafe fn draw_btn(hdc: HDC, r: RECT, text: &str, fill: COLORREF, fg: COLORREF,
-                   border: Option<COLORREF>, app: &App) {
-    let rad = ui::px(8.0, app.scale);
-    ui::fill_round(hdc, r, rad, fill);
-    if let Some(b) = border {
-        ui::stroke_round(hdc, r, rad, b, 1);
+unsafe fn draw_btn(hdc: HDC, r: RECT, text: &str, fill: Argb, fg: Argb,
+                   border: Option<Argb>, app: &App) {
+    let g = Gfx::new(hdc);
+    let rad = ui::px(10.0, app.scale) as f32;
+    if let Some(g) = &g {
+        g.fill_round(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, rad, fill);
+        if let Some(b) = border {
+            g.stroke_round(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, rad, 1.0, b);
+        }
     }
-    ui::draw_text(hdc, text, r, &app.fonts.badge, fg, DT_CENTER | DT_VCENTER);
+    ui::draw_text(hdc, text, r, &app.fonts.badge, colorref(fg), DT_CENTER | DT_VCENTER);
 }
 
-unsafe fn draw_check(hdc: HDC, r: RECT, label: &str, on: bool, app: &App) {
-    let th = &app.theme;
+/// iOS 开关：轨道圆角全圆，白色圆形滑块带轻阴影；标签在开关左侧。
+unsafe fn draw_switch(app: &App, g: &Option<Gfx>, hdc: HDC, r: RECT, label: &str, on: bool) {
+    let pal = Palette::of(app.theme.dark);
     let s = app.scale;
-    let box_w = ui::px(18.0, s);
-    let bx = RECT {
-        left: r.left,
-        top: r.top + ((r.bottom - r.top) - box_w) / 2,
-        right: r.left + box_w,
-        bottom: r.top + ((r.bottom - r.top) - box_w) / 2 + box_w,
-    };
-    if on {
-        ui::fill_round(hdc, bx, ui::px(5.0, s), th.accent);
-        ui::draw_text(hdc, "✓", bx, &app.fonts.badge, th.selected_text, DT_CENTER | DT_VCENTER);
-    } else {
-        ui::fill_round(hdc, bx, ui::px(5.0, s), th.bg);
-        ui::stroke_round(hdc, bx, ui::px(5.0, s), th.separator, 1);
-    }
+    let Some(g) = g else { return };
+    let tw = ui::px(SW_W, s) as f32;
+    let th = ui::px(SW_H, s) as f32;
+    let tx = r.right as f32 - tw;
+    let ty = r.top as f32 + ((r.bottom - r.top) as f32 - th) / 2.0;
+    let track = if on { pal.track_on } else { pal.track };
+    g.fill_round(tx, ty, tw, th, th / 2.0, track);
+    let kr = ui::px(SW_KNOB, s) as f32 / 2.0;
+    let kx = if on { tx + tw - kr - ui::px(2.0, s) as f32 } else { tx + ui::px(2.0, s) as f32 + kr };
+    let ky = ty + th / 2.0;
+    g.shadow_round(kx - kr, ky - kr, kr * 2.0, kr * 2.0, kr, 2.0, pal.thumb_shadow, 0.5);
+    g.fill_circle(kx, ky, kr, pal.switch_knob);
+
     let lr = RECT {
-        left: bx.right + ui::px(8.0, s),
+        left: r.left,
         top: r.top,
-        right: r.right,
+        right: (tx - ui::px(10.0, s) as f32).max(r.left as f32) as i32,
         bottom: r.bottom,
     };
-    ui::draw_text(hdc, label, lr, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+    ui::draw_text(hdc, label, lr, &app.fonts.body, colorref(pal.text), DT_LEFT | DT_VCENTER);
 }
 
 unsafe fn paint(app: &App, hdc: HDC) {
-    let th = &app.theme;
+    let pal = Palette::of(app.theme.dark);
     let s = app.scale;
     let (w, h) = (ui::px(WIN_W, s), ui::px(WIN_H, s));
     let full = RECT { left: 0, top: 0, right: w, bottom: h };
-    let brush = CreateSolidBrush(th.bg);
-    windows::Win32::Graphics::Gdi::FillRect(hdc, &full, brush);
-    let _ = DeleteObject(HGDIOBJ(brush.0));
+    let g = Gfx::new(hdc);
+    if let Some(g) = &g {
+        g.fill_rect(0.0, 0.0, w as f32, h as f32, pal.window_bg);
+    } else {
+        ui::fill_rect(hdc, full, colorref(pal.window_bg));
+    }
 
     let title_r = rect_px((24.0, 14.0, WIN_W - 70.0, 44.0), s);
-    ui::draw_text(hdc, "自定义自动规则", title_r, &app.fonts.heading, th.text, DT_LEFT | DT_VCENTER);
+    ui::draw_text(hdc, "自定义自动规则", title_r, &app.fonts.heading, colorref(pal.text), DT_LEFT | DT_VCENTER);
     let desc_r = rect_px((24.0, 44.0, WIN_W - 24.0, 68.0), s);
     ui::draw_text(
         hdc,
         "文本包含关键词即追加标签，可选自动置顶；多条命中全部生效。需开启「自动规则」。",
         desc_r,
         &app.fonts.small,
-        th.secondary,
+        colorref(pal.text_secondary),
         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
     );
     let close_x = rect_px(BTN_CLOSE_X, s);
-    ui::stroke_round(hdc, close_x, ui::px(8.0, s), th.separator, 1);
-    ui::draw_text(hdc, "×", close_x, &app.fonts.heading, th.text, DT_CENTER | DT_VCENTER);
+    if let Some(g) = &g {
+        g.fill_round(
+            close_x.left as f32, close_x.top as f32,
+            (close_x.right - close_x.left) as f32, (close_x.bottom - close_x.top) as f32,
+            8.0, pal.keycap_bg,
+        );
+        g.stroke_round(
+            close_x.left as f32, close_x.top as f32,
+            (close_x.right - close_x.left) as f32, (close_x.bottom - close_x.top) as f32,
+            8.0, 1.0, pal.keycap_border,
+        );
+    }
+    ui::draw_text(hdc, "×", close_x, &app.fonts.heading, colorref(pal.text), DT_CENTER | DT_VCENTER);
 
     // 规则列表卡片
     let list_card = rect_px((24.0, LIST_TOP, WIN_W - 24.0, LIST_TOP + LIST_H), s);
-    ui::fill_round(hdc, list_card, ui::px(12.0, s), th.field);
+    if let Some(g) = &g {
+        g.fill_round(
+            list_card.left as f32, list_card.top as f32,
+            (list_card.right - list_card.left) as f32, (list_card.bottom - list_card.top) as f32,
+            14.0, pal.content_bg,
+        );
+        g.stroke_round(
+            list_card.left as f32, list_card.top as f32,
+            (list_card.right - list_card.left) as f32, (list_card.bottom - list_card.top) as f32,
+            14.0, 1.0, pal.hairline,
+        );
+    }
     let n = app.config.custom_rules.len();
     if n == 0 {
         ui::draw_text(
@@ -449,7 +484,7 @@ unsafe fn paint(app: &App, hdc: HDC) {
             "还没有自定义规则，在下方填写关键词和标签后点「新增」。",
             list_card,
             &app.fonts.meta,
-            th.secondary,
+            colorref(pal.text_secondary),
             DT_CENTER | DT_VCENTER,
         );
     } else {
@@ -466,7 +501,13 @@ unsafe fn paint(app: &App, hdc: HDC) {
                 bottom: row.bottom - ui::px(2.0, s),
             };
             if selected {
-                ui::fill_round(hdc, rr, ui::px(8.0, s), th.pill_bg);
+                if let Some(g) = &g {
+                    g.fill_round(
+                        rr.left as f32, rr.top as f32,
+                        (rr.right - rr.left) as f32, (rr.bottom - rr.top) as f32,
+                        8.0, pal.selected_soft,
+                    );
+                }
             }
             let tag = rule.tag.trim();
             let tw = ui::text_width(hdc, tag, &app.fonts.badge) + ui::px(16.0, s);
@@ -476,8 +517,10 @@ unsafe fn paint(app: &App, hdc: HDC) {
                 right: rr.left + ui::px(8.0, s) + tw.min(ui::px(120.0, s)),
                 bottom: rr.bottom - ui::px(6.0, s),
             };
-            ui::fill_round(hdc, tag_r, ui::px(6.0, s), th.badge_bg);
-            ui::draw_text(hdc, tag, tag_r, &app.fonts.badge, th.badge_text, DT_CENTER | DT_VCENTER);
+            if let Some(g) = &g {
+                g.fill_round(tag_r.left as f32, tag_r.top as f32, (tag_r.right - tag_r.left) as f32, (tag_r.bottom - tag_r.top) as f32, 6.0, pal.keycap_bg);
+            }
+            ui::draw_text(hdc, tag, tag_r, &app.fonts.badge, colorref(pal.text_secondary), DT_CENTER | DT_VCENTER);
 
             // 右侧状态徽标（启用/停用 + 置顶）
             let mut right = rr.right - ui::px(8.0, s);
@@ -486,15 +529,19 @@ unsafe fn paint(app: &App, hdc: HDC) {
             if !rule.enabled {
                 let bw = ui::px(44.0, s);
                 let br = RECT { left: right - bw, top: badge_top, right, bottom: badge_top + badge_h };
-                ui::fill_round(hdc, br, ui::px(6.0, s), th.badge_bg);
-                ui::draw_text(hdc, "停用", br, &app.fonts.badge, th.badge_text, DT_CENTER | DT_VCENTER);
+                if let Some(g) = &g {
+                    g.fill_round(br.left as f32, br.top as f32, (br.right - br.left) as f32, (br.bottom - br.top) as f32, 6.0, pal.keycap_bg);
+                }
+                ui::draw_text(hdc, "停用", br, &app.fonts.badge, colorref(pal.text_secondary), DT_CENTER | DT_VCENTER);
                 right -= bw + ui::px(6.0, s);
             }
             if rule.auto_pin {
                 let bw = ui::px(44.0, s);
                 let br = RECT { left: right - bw, top: badge_top, right, bottom: badge_top + badge_h };
-                ui::fill_round(hdc, br, ui::px(6.0, s), th.accent);
-                ui::draw_text(hdc, "置顶", br, &app.fonts.badge, th.selected_text, DT_CENTER | DT_VCENTER);
+                if let Some(g) = &g {
+                    g.fill_round(br.left as f32, br.top as f32, (br.right - br.left) as f32, (br.bottom - br.top) as f32, 6.0, pal.selected_soft);
+                }
+                ui::draw_text(hdc, "置顶", br, &app.fonts.badge, colorref(pal.accent), DT_CENTER | DT_VCENTER);
                 right -= bw + ui::px(6.0, s);
             }
             let kw_r = RECT {
@@ -503,8 +550,8 @@ unsafe fn paint(app: &App, hdc: HDC) {
                 right: (right - ui::px(6.0, s)).max(tag_r.right + ui::px(12.0, s)),
                 bottom: rr.bottom,
             };
-            let kw_color = if rule.enabled { th.text } else { th.secondary };
-            ui::draw_text(hdc, &rule.keyword, kw_r, &app.fonts.body, kw_color, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+            let kw_color = if rule.enabled { pal.text } else { pal.text_secondary };
+            ui::draw_text(hdc, &rule.keyword, kw_r, &app.fonts.body, colorref(kw_color), DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
         }
     }
     let cap = if n > LIST_ROWS {
@@ -513,41 +560,55 @@ unsafe fn paint(app: &App, hdc: HDC) {
         format!("共 {n} 条自定义规则（上限 {MAX_CUSTOM_RULES} 条）")
     };
     let cap_r = rect_px((24.0, LIST_TOP + LIST_H + 2.0, WIN_W - 24.0, LIST_TOP + LIST_H + 20.0), s);
-    ui::draw_text(hdc, &cap, cap_r, &app.fonts.small, th.secondary, DT_LEFT | DT_VCENTER);
+    ui::draw_text(hdc, &cap, cap_r, &app.fonts.small, colorref(pal.text_secondary), DT_LEFT | DT_VCENTER);
 
     // 表单卡片
     let form_card = rect_px((24.0, FORM_TOP, WIN_W - 24.0, FORM_BOTTOM), s);
-    ui::fill_round(hdc, form_card, ui::px(12.0, s), th.field);
+    if let Some(g) = &g {
+        g.fill_round(
+            form_card.left as f32, form_card.top as f32,
+            (form_card.right - form_card.left) as f32, (form_card.bottom - form_card.top) as f32,
+            14.0, pal.content_bg,
+        );
+        g.stroke_round(
+            form_card.left as f32, form_card.top as f32,
+            (form_card.right - form_card.left) as f32, (form_card.bottom - form_card.top) as f32,
+            14.0, 1.0, pal.hairline,
+        );
+    }
     let label_l = rect_px((40.0, KEY_EDIT.1, 112.0, KEY_EDIT.3), s);
-    ui::draw_text(hdc, "关键词", label_l, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+    ui::draw_text(hdc, "关键词", label_l, &app.fonts.body, colorref(pal.text), DT_LEFT | DT_VCENTER);
     let label_t = rect_px((40.0, TAG_EDIT.1, 112.0, TAG_EDIT.3), s);
-    ui::draw_text(hdc, "标签", label_t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
-    // 输入框描边（原生 EDIT 子控件居中覆盖在框内，白/深色底与卡片 field 底区分）
+    ui::draw_text(hdc, "标签", label_t, &app.fonts.body, colorref(pal.text), DT_LEFT | DT_VCENTER);
+    // 输入框描边（原生 EDIT 子控件居中覆盖在框内，底与卡片 field 底区分）
     for kind in [0u8, 1u8] {
         let r = edit_rect(kind, s);
-        ui::fill_round(hdc, r, ui::px(8.0, s), th.bg);
-        ui::stroke_round(hdc, r, ui::px(8.0, s), th.separator, 1);
+        if let Some(g) = &g {
+            g.fill_round(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, 10.0, pal.field_bg);
+            g.stroke_round(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, 10.0, 1.0, pal.field_border);
+        }
     }
-    draw_check(hdc, rect_px(CHK_PIN, s), "自动置顶", app.rules_pin, app);
-    draw_check(hdc, rect_px(CHK_ENABLED, s), "启用", app.rules_enabled, app);
+    draw_switch(app, &g, hdc, rect_px(CHK_PIN, s), "自动置顶", app.rules_pin);
+    draw_switch(app, &g, hdc, rect_px(CHK_ENABLED, s), "启用", app.rules_enabled);
     let hint_r = rect_px((316.0, CHK_PIN.1, WIN_W - 40.0, CHK_PIN.3), s);
-    ui::draw_text(hdc, "回车保存 · Esc 关闭", hint_r, &app.fonts.small, th.secondary, DT_RIGHT | DT_VCENTER);
+    ui::draw_text(hdc, "回车保存 · Esc 关闭", hint_r, &app.fonts.small, colorref(pal.text_secondary), DT_RIGHT | DT_VCENTER);
 
     // 底部按钮
     let save_label = if app.rules_sel.is_some() { "保存修改" } else { "新增规则" };
-    draw_btn(hdc, rect_px(BTN_NEW, s), "新建", th.bg, th.text, Some(th.separator), app);
-    draw_btn(hdc, rect_px(BTN_DEL, s), "删除", th.bg, th.danger_text, Some(th.separator), app);
-    draw_btn(hdc, rect_px(BTN_SAVE, s), save_label, th.accent, th.selected_text, None, app);
-    draw_btn(hdc, rect_px(BTN_CLOSE, s), "关闭", th.bg, th.text, Some(th.separator), app);
+    draw_btn(hdc, rect_px(BTN_NEW, s), "新建", pal.keycap_bg, pal.text, Some(pal.keycap_border), app);
+    draw_btn(hdc, rect_px(BTN_DEL, s), "删除", pal.danger_fill, pal.primary_text, None, app);
+    draw_btn(hdc, rect_px(BTN_SAVE, s), save_label, pal.primary, pal.primary_text, None, app);
+    draw_btn(hdc, rect_px(BTN_CLOSE, s), "关闭", pal.keycap_bg, pal.text, Some(pal.keycap_border), app);
 
     if let Some((msg, err)) = &app.rules_msg {
         let msg_r = rect_px((170.0, 462.0, 330.0, 494.0), s);
+        let mc = if *err { pal.danger_text } else { pal.green };
         ui::draw_text(
             hdc,
             msg,
             msg_r,
             &app.fonts.small,
-            if *err { th.danger_text } else { th.secondary },
+            colorref(mc),
             DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
         );
     }
@@ -630,8 +691,9 @@ unsafe extern "system" fn rules_proc(
         }
         WM_CTLCOLOREDIT => {
             let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
-            SetBkColor(hdc, app.theme.bg);
-            SetTextColor(hdc, app.theme.text);
+            let pal = Palette::of(app.theme.dark);
+            SetBkColor(hdc, colorref(crate::visual::over(pal.window_bg, pal.field_bg)));
+            SetTextColor(hdc, colorref(pal.text));
             LRESULT(app.bg_brush.0 as isize)
         }
         WM_NCHITTEST => {

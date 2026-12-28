@@ -1,11 +1,14 @@
 //! 预览 / 编辑窗口：大图查看，长文本与文件列表可编辑后复制或贴回原窗口
+//!
+//! 材质与主面板 / 设置窗同一套 Apple 令牌：`window_bg` 窗口底、圆角 14 内容卡片 +
+//! 极淡描边与轻阴影、圆角 10 输入/图片区、主操作蓝底白字圆角按钮、次要中性胶囊按钮。
 
 use std::fs;
 use std::mem::size_of;
 use std::ptr;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
@@ -31,6 +34,7 @@ use windows::Win32::Foundation::POINT;
 
 use crate::model::Entry;
 use crate::ui;
+use crate::visual::{colorref, Argb, Gfx, Palette};
 use crate::App;
 
 pub const WIN_W: f32 = 740.0;
@@ -204,12 +208,8 @@ fn contains(r: RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-fn rgb_parts(c: COLORREF) -> (u8, u8, u8) {
-    (
-        (c.0 & 0xFF) as u8,
-        ((c.0 >> 8) & 0xFF) as u8,
-        ((c.0 >> 16) & 0xFF) as u8,
-    )
+fn rgb_parts(c: Argb) -> (u8, u8, u8) {
+    (((c >> 16) & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, (c & 0xFF) as u8)
 }
 
 fn build_frame(app: &App, entry: &Entry, bw: i32, bh: i32) -> Option<Frame> {
@@ -229,7 +229,8 @@ fn build_frame(app: &App, entry: &Entry, bw: i32, bh: i32) -> Option<Frame> {
     } else {
         crate::img::thumbnail_rgba(&rgba, w, h, bw as u32, bh as u32)?
     };
-    let (br, bg, bb) = rgb_parts(app.theme.thumb_bg);
+    let pal = Palette::of(app.theme.dark);
+    let (br, bg, bb) = rgb_parts(pal.field_bg);
     let mut buf = vec![0u8; (bw * bh * 4) as usize];
     for px in buf.chunks_exact_mut(4) {
         px[0] = bb;
@@ -273,16 +274,20 @@ unsafe fn draw_button(
     hdc: HDC,
     r: RECT,
     text: &str,
-    fill: COLORREF,
-    fg: COLORREF,
-    border: Option<COLORREF>,
+    fill: Argb,
+    fg: Argb,
+    border: Option<Argb>,
     app: &App,
 ) {
-    ui::fill_round(hdc, r, ui::px(8.0, app.scale), fill);
-    if let Some(b) = border {
-        ui::stroke_round(hdc, r, ui::px(8.0, app.scale), b, 1);
+    let g = Gfx::new(hdc);
+    let rad = ui::px(10.0, app.scale) as f32;
+    if let Some(g) = &g {
+        g.fill_round(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, rad, fill);
+        if let Some(b) = border {
+            g.stroke_round(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, rad, 1.0, b);
+        }
     }
-    ui::draw_text(hdc, text, r, &app.fonts.badge, fg, DT_CENTER | DT_VCENTER);
+    ui::draw_text(hdc, text, r, &app.fonts.badge, colorref(fg), DT_CENTER | DT_VCENTER);
 }
 
 unsafe fn preview_size(app: &App) -> (i32, i32) {
@@ -369,17 +374,17 @@ unsafe fn scroll_edit_by(app: &App, delta_lines: i32) -> bool {
 }
 
 unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
-    let th = &app.theme;
+    let pal = Palette::of(app.theme.dark);
     let s = app.scale;
     let l = layout(w, h, s);
-    let bg = RECT {
-        left: 0,
-        top: 0,
-        right: w,
-        bottom: h,
-    };
-    ui::fill_rect(hdc, bg, th.bg);
-    ui::stroke_round(hdc, bg, ui::px(14.0, s), th.separator, 1);
+    let g = Gfx::new(hdc);
+
+    // 窗口底
+    if let Some(g) = &g {
+        g.fill_rect(0.0, 0.0, w as f32, h as f32, pal.window_bg);
+    } else {
+        ui::fill_rect(hdc, RECT { left: 0, top: 0, right: w, bottom: h }, colorref(pal.window_bg));
+    }
 
     let title = match app.preview_kind.as_str() {
         "text" => "文本预览 / 编辑",
@@ -392,7 +397,7 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         title,
         l.title,
         &app.fonts.heading,
-        th.text,
+        colorref(pal.text),
         DT_LEFT | DT_VCENTER,
     );
     ui::draw_text(
@@ -400,9 +405,29 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         &app.preview_sub,
         l.sub,
         &app.fonts.meta,
-        th.secondary,
+        colorref(pal.text_secondary),
         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
     );
+
+    // 内容卡片（圆角 14 + 轻阴影 + 极淡描边）
+    let card = l.content;
+    if let Some(g) = &g {
+        g.shadow_round(
+            card.left as f32, card.top as f32,
+            (card.right - card.left) as f32, (card.bottom - card.top) as f32,
+            14.0, 6.0, pal.card_shadow, 0.35,
+        );
+        g.fill_round(
+            card.left as f32, card.top as f32,
+            (card.right - card.left) as f32, (card.bottom - card.top) as f32,
+            14.0, pal.content_bg,
+        );
+        g.stroke_round(
+            card.left as f32, card.top as f32,
+            (card.right - card.left) as f32, (card.bottom - card.top) as f32,
+            14.0, 1.0, pal.hairline,
+        );
+    }
 
     // 图片内容
     if app.preview_kind == "image" {
@@ -440,29 +465,45 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
             let _ = SelectClipRgn(hdc, None);
             let _ = DeleteObject(HGDIOBJ(rgn.0));
         } else {
-            ui::fill_round(hdc, cr, ui::px(10.0, s), th.thumb_bg);
+            if let Some(g) = &g {
+                g.fill_round(
+                    cr.left as f32, cr.top as f32,
+                    (cr.right - cr.left) as f32, (cr.bottom - cr.top) as f32,
+                    10.0, pal.field_bg,
+                );
+            }
             ui::draw_text(
                 hdc,
                 "无法显示该图片（旧格式或文件损坏）",
                 cr,
                 &app.fonts.meta,
-                th.secondary,
+                colorref(pal.text_secondary),
                 DT_CENTER | DT_VCENTER,
             );
         }
     }
 
     if app.preview_kind != "image" {
-        // 编辑区底色先铺满整个内容框，右侧滚动条留白与 EDIT 控件同色
-        ui::fill_round(hdc, l.content, ui::px(10.0, s), th.field);
-        ui::stroke_round(hdc, l.content, ui::px(10.0, s), th.separator, 1);
+        // 编辑区底（圆角 10 + 字段描边），右侧滚动条留白与 EDIT 控件同色
+        if let Some(g) = &g {
+            g.fill_round(
+                l.content.left as f32, l.content.top as f32,
+                (l.content.right - l.content.left) as f32, (l.content.bottom - l.content.top) as f32,
+                10.0, pal.field_bg,
+            );
+            g.stroke_round(
+                l.content.left as f32, l.content.top as f32,
+                (l.content.right - l.content.left) as f32, (l.content.bottom - l.content.top) as f32,
+                10.0, 1.0, pal.field_border,
+            );
+        }
         // 自绘滚动条：内容不足一屏不显示；悬停/拖动时加宽
         if let Some((sb, _, _, _)) = edit_scrollbar(app, w, h) {
             ui::draw_scrollbar(
                 hdc,
                 &sb,
                 s,
-                th.scroll_bar,
+                colorref(pal.scroll),
                 app.preview_drag.is_some() || app.preview_scroll_hover,
             );
         }
@@ -479,27 +520,27 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         hint,
         l.hint,
         &app.fonts.small,
-        th.secondary,
+        colorref(pal.text_secondary),
         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
     );
 
-    draw_button(hdc, l.paste, "复制并粘贴", th.selected, th.selected_text, None, app);
+    draw_button(hdc, l.paste, "复制并粘贴", pal.primary, pal.primary_text, None, app);
     draw_button(
         hdc,
         l.copy,
         "仅复制",
-        th.bg,
-        th.text,
-        Some(th.separator),
+        pal.keycap_bg,
+        pal.text,
+        Some(pal.keycap_border),
         app,
     );
     draw_button(
         hdc,
         l.close,
         "关闭",
-        th.bg,
-        th.text,
-        Some(th.separator),
+        pal.keycap_bg,
+        pal.text,
+        Some(pal.keycap_border),
         app,
     );
 }
@@ -897,8 +938,9 @@ pub unsafe extern "system" fn preview_proc(
         }
         WM_CTLCOLOREDIT => {
             let hdc = HDC(lparam.0 as *mut core::ffi::c_void);
-            SetTextColor(hdc, app.theme.text);
-            SetBkColor(hdc, app.theme.field);
+            let pal = Palette::of(app.theme.dark);
+            SetTextColor(hdc, colorref(pal.text));
+            SetBkColor(hdc, colorref(crate::visual::over(pal.window_bg, pal.field_bg)));
             LRESULT(app.edit_brush.0 as isize)
         }
         WM_CLOSE | PREVIEW_CLOSE => {

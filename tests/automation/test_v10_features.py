@@ -172,8 +172,12 @@ def show_alt_v():
     return b.find_cls("QingTiePanel")
 
 
-def click_logical(hwnd, lx, ly, sc, pause=0.35):
-    b.click(hwnd, lx * sc, ly * sc)
+def click_logical(hwnd, lx, ly, sc, pause=0.35, dbl=False):
+    # v0.12：整行单击仅选中，dbl=True 用双击触发粘贴
+    if dbl:
+        b.dblclick(hwnd, lx * sc, ly * sc)
+    else:
+        b.click(hwnd, lx * sc, ly * sc)
     time.sleep(pause)
 
 
@@ -389,8 +393,8 @@ def test_sidebar():
 
     # 点击第 0 行卡片直贴
     b.target_clear(); time.sleep(0.15)
-    click_logical(panel, 180.0, 126.0, sc, pause=0.85)
-    check("左侧边栏点击首张卡片可将最新样本贴入目标窗口",
+    click_logical(panel, 180.0, 126.0, sc, pause=0.85, dbl=True)
+    check("左侧边栏双击首张卡片可将最新样本贴入目标窗口",
           b.target_text().strip() == samples[-1], repr(b.target_text()[:24]))
     check("侧边栏粘贴后面板自动收起", not is_visible(panel), is_visible(panel))
 

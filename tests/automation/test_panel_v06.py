@@ -218,11 +218,11 @@ def main():
     wheel(panel, -2)
     b.shot(panel, "v06_panel_02_scrolled_3rows")
     cx, cy = b.row_center(0, w, sc)
-    b.click(panel, cx, cy)
+    b.dblclick(panel, cx, cy)
     time.sleep(0.9)
     got = b.target_text().strip()
     expect = order_before[4] if len(order_before) > 4 else ""
-    check("3 行高下滚轮滚动生效（滚 2 格 scroll=4，点首行贴出第 5 条）",
+    check("3 行高下滚轮滚动生效（滚 2 格 scroll=4，双击首行贴出第 5 条）",
           expect != "" and got == expect and got != order_before[0], f"got={got!r} expect={expect!r} first={order_before[:1]}")
 
     # 4) 重启后尺寸记忆生效

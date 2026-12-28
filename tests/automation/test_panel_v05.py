@@ -233,6 +233,17 @@ def click(hwnd, cx, cy, right=False):
     u.mouse_event(0x0010 if right else 0x0004, 0, 0, 0, 0)
     time.sleep(0.3)
 
+def dblclick(hwnd, cx, cy):
+    """v0.12：整行单击只选中，双击（WM_LBUTTONDBLCLK）才粘贴。"""
+    ox, oy = client_origin(hwnd)
+    u.SetCursorPos(ox + int(cx), oy + int(cy))
+    time.sleep(0.12)
+    for _ in range(2):
+        u.mouse_event(0x0002, 0, 0, 0, 0)
+        u.mouse_event(0x0004, 0, 0, 0, 0)
+        time.sleep(0.04)
+    time.sleep(0.3)
+
 def move(hwnd, cx, cy):
     ox, oy = client_origin(hwnd)
     u.SetCursorPos(ox + int(cx), oy + int(cy))

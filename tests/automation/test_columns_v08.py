@@ -65,8 +65,12 @@ def action_xy2(j, col, cols, lw, a):
     return r - d / 2.0, 96.0 + j * 60.0 + 30.0
 
 
-def click_logical(hwnd, lx, ly, sc):
-    b.click(hwnd, lx * sc, ly * sc)
+def click_logical(hwnd, lx, ly, sc, dbl=False):
+    # v0.12：整行单击仅选中，dbl=True 用双击触发粘贴
+    if dbl:
+        b.dblclick(hwnd, lx * sc, ly * sc)
+    else:
+        b.click(hwnd, lx * sc, ly * sc)
 
 
 def main():
@@ -100,8 +104,8 @@ def main():
     texts = hist_texts()
     exp = texts[13]
     cx, cy = cell_center(6, 1, 2, lw)
-    click_logical(panel, cx, cy, sc); time.sleep(0.8)
-    b.check("双栏右列第 14 条点击命中正确（左列序号小、右列序号大）",
+    click_logical(panel, cx, cy, sc, dbl=True); time.sleep(0.8)
+    b.check("双栏右列第 14 条双击命中正确（左列序号小、右列序号大）",
             b.target_text().strip() == exp.strip(), f"got={b.target_text()[:20]!r} exp={exp!r}")
 
     # 3) 重新呼出：右列悬停行内「仅复制」按钮命中
@@ -154,8 +158,8 @@ def main():
     exp = texts[4]
     p6.wheel(panel, -1); time.sleep(0.45)
     cx, cy = cell_center(0, 0, 2, lw)
-    click_logical(panel, cx, cy, sc); time.sleep(0.8)
-    b.check("双栏滚轮 1 格滚动 4 条，首行左列点击贴出第 5 条",
+    click_logical(panel, cx, cy, sc, dbl=True); time.sleep(0.8)
+    b.check("双栏滚轮 1 格滚动 4 条，首行左列双击贴出第 5 条",
             b.target_text().strip() == exp.strip(), f"got={b.target_text()[:20]!r} exp={exp!r}")
 
     # 8) 再点分栏按钮：双栏 → 自动（v0.11 #35），再点一次 → 单栏 560×556

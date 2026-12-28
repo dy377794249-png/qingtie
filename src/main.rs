@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod anim;
 mod clipboard;
 mod img;
 mod menu;
@@ -12,6 +13,7 @@ mod secure;
 mod sensitive;
 mod settings;
 mod ui;
+mod visual;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -61,14 +63,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
     IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MessageBoxW, PostMessageW, PostQuitMessage,
     RegisterClassW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, TranslateMessage, CS_DROPSHADOW, EN_CHANGE, GA_ROOT, GWLP_USERDATA,
+    ShowWindow, TranslateMessage, CS_DBLCLKS, CS_DROPSHADOW, EN_CHANGE, GA_ROOT, GWLP_USERDATA,
     GWLP_WNDPROC, HICON, HWND_TOPMOST, IDC_ARROW, IDC_SIZENS, IDC_SIZENESW, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, IDYES, LR_DEFAULTCOLOR,
     MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MINMAXINFO, MSG,
     GUITHREADINFO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR,
     WM_CLIPBOARDUPDATE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
     WM_CAPTURECHANGED,
-    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SETFONT, WM_SIZE, WM_TIMER,
     WNDCLASSW, WNDPROC,
 };
@@ -92,6 +95,8 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_STATUS: usize = 1;
 const TIMER_EDGE: usize = 2;
 const TIMER_TIP: usize = 3;
+/// v0.12 动效步进定时器：有活动弹簧时 16ms 一帧，静止即停
+const TIMER_ANIM: usize = 4;
 const UNDO_WINDOW_MS: u64 = 5000;
 /// 侧边栏边缘悬停热区、唤出停留与移开收起的时长（毫秒）
 const SIDEBAR_EDGE_ZONE: f32 = 6.0;
@@ -183,6 +188,20 @@ fn view_shortcut_action(vk: u16, ctrl: bool, shift: bool, floating: bool) -> Opt
     } else {
         None
     }
+}
+
+/// 读取系统“减少动画”（辅助功能 → 动画效果）；关闭时弹簧直接对齐
+fn read_reduce_motion() -> bool {
+    let mut enabled: i32 = 1;
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut enabled as *mut i32 as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    enabled == 0
 }
 
 fn dlog(app: &App, msg: &str) {
@@ -299,6 +318,15 @@ pub struct App {
     pub sidebar_outside_since: Option<u64>,
     /// 当前侧边栏所贴显示器的工作区（物理像素）
     pub sidebar_work: (i32, i32, i32, i32),
+    /// v0.12 动效引擎状态（绘制层只读 get(key)，交互层 set/set_from，定时器 step）
+    pub anim: anim::UiAnim,
+    /// v0.12 当前按压的控件（绘制层据此给被按控件加深/轻微缩小）：
+    /// kind: 0 行 / 1 筛选段 / 2 顶部按钮 / 3 行内按钮；index 为对应序号
+    pub press_ui: Option<(u8, i32)>,
+    /// 按压前的选中行（整行按下后拖出松开时回退用）
+    pub press_prev: Option<usize>,
+    /// 动效步进定时器上次 tick 时刻；None 表示定时器未启动
+    pub anim_last_tick: Option<std::time::Instant>,
 }
 
 /// 验收用工作区覆盖：QINGTIE_FORCE_WORK_AREA=宽x高（逻辑像素），模拟小屏/高缩放或大屏
@@ -513,6 +541,7 @@ impl App {
             }
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
+        self.sync_selection_anim(false);
     }
 
     /// 切换扩展视图：清空记忆尺寸并写回 panel_ext，随后按新尺寸重排并重新居中
@@ -609,6 +638,7 @@ impl App {
             }
         }
         self.relayout();
+        self.sync_selection_anim(false);
     }
 
     fn ensure_visible(&mut self) {
@@ -675,6 +705,107 @@ impl App {
         }
     }
 
+    /// 启动动效步进定时器（已在跑则不重复挂）；只有真正 set/set_from 时才应调用
+    fn anim_kick(&mut self) {
+        if self.anim_last_tick.is_some() {
+            return;
+        }
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd), TIMER_ANIM, 16, None);
+        }
+        self.anim_last_tick = Some(std::time::Instant::now());
+    }
+
+    /// 动效步进：推进弹簧，静止即停；同步刷新主面板 / 设置 / 菜单 / 预览窗口
+    fn anim_tick(&mut self) {
+        let now = std::time::Instant::now();
+        let dt = match self.anim_last_tick {
+            Some(t) => now.duration_since(t).as_secs_f32().clamp(0.0, 0.05),
+            None => 0.0,
+        };
+        self.anim_last_tick = Some(now);
+        let running = self.anim.step(dt);
+        if !running {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_ANIM);
+            }
+            self.anim_last_tick = None;
+        }
+        // 菜单关闭兜底：窗口不可见时把 K_MENU 对齐回 0，避免下次开屏从 1.0 跳变
+        if self.anim.has(anim::K_MENU) && self.anim.get(anim::K_MENU) > 0.5 {
+            let menu_vis = unsafe {
+                !self.menu_hwnd.0.is_null()
+                    && IsWindow(Some(self.menu_hwnd)).as_bool()
+                    && IsWindowVisible(self.menu_hwnd).as_bool()
+            };
+            if !menu_vis {
+                self.anim.snap(anim::K_MENU, 0.0);
+            }
+        }
+        self.invalidate();
+        unsafe {
+            if !self.settings_hwnd.0.is_null() && IsWindow(Some(self.settings_hwnd)).as_bool() {
+                settings::invalidate(self);
+            }
+            if !self.menu_hwnd.0.is_null() && IsWindow(Some(self.menu_hwnd)).as_bool() {
+                let _ = InvalidateRect(Some(self.menu_hwnd), None, false);
+            }
+            if !self.preview_hwnd.0.is_null() && IsWindow(Some(self.preview_hwnd)).as_bool() {
+                let _ = InvalidateRect(Some(self.preview_hwnd), None, false);
+            }
+        }
+    }
+
+    /// 选中条几何同步：animate=true 弹簧滑到目标行；animate=false 直接对齐（滚动 / 缩放 / 刷新 / 呼出）
+    fn sync_selection_anim(&mut self, animate: bool) {
+        let cols = self.grid_cols().max(1);
+        let w = self.panel_w();
+        let rect = if self.filtered.is_empty() {
+            None
+        } else {
+            let sel = self.selected.min(self.filtered.len().saturating_sub(1));
+            let off = sel.saturating_sub(self.scroll);
+            let row = off / cols;
+            let col = off % cols;
+            Some(ui::cell_rect(self, row, col, cols, w))
+        };
+        match rect {
+            Some(r) => {
+                let y = r.top as f32;
+                let h = (r.bottom - r.top).max(1) as f32;
+                if animate {
+                    self.anim.set(anim::K_SEL_Y, y);
+                    self.anim.set(anim::K_SEL_H, h);
+                } else {
+                    self.anim.snap(anim::K_SEL_Y, y);
+                    self.anim.snap(anim::K_SEL_H, h);
+                }
+                self.anim.set(anim::K_SEL_A, 1.0);
+            }
+            None => {
+                self.anim.set(anim::K_SEL_A, 0.0);
+            }
+        }
+        self.anim_kick();
+        self.invalidate();
+    }
+
+    /// 记录按压起始：kind 0 行 / 1 筛选段 / 2 顶部按钮 / 3 行内按钮；index 为对应序号
+    fn press_start(&mut self, kind: u8, index: i32) {
+        self.press_ui = Some((kind, index));
+        self.press_prev = Some(self.selected);
+        self.anim.set_from(anim::K_PRESS, 0.0, 1.0);
+        self.anim_kick();
+    }
+
+    /// 清理按压态：松开 / 捕获丢失 / 面板隐藏时调用
+    fn clear_press(&mut self) {
+        self.press_ui = None;
+        self.press_prev = None;
+        self.anim.set(anim::K_PRESS, 0.0);
+        self.anim_kick();
+    }
+
     fn sync_query_from_edit(&mut self) {
         if self.suppress_change {
             return;
@@ -723,7 +854,7 @@ impl App {
             self.selected += 1;
         }
         self.ensure_visible();
-        self.invalidate();
+        self.sync_selection_anim(true);
     }
 
     /// 方向键上下移动：双栏下保持在同一列（跨行步长 2），单栏等价 ±1
@@ -743,7 +874,7 @@ impl App {
             }
         }
         self.ensure_visible();
-        self.invalidate();
+        self.sync_selection_anim(true);
     }
 
     /// 双栏下左右切换列（仅同一视觉行内）；单栏不处理
@@ -763,7 +894,7 @@ impl App {
         if idx < self.filtered.len() {
             self.selected = idx;
             self.ensure_visible();
-            self.invalidate();
+            self.sync_selection_anim(true);
         }
         true
     }
@@ -773,12 +904,16 @@ impl App {
         if self.filter == i {
             return;
         }
+        let old_slider = self.anim.get_or(anim::K_SLIDER, self.filter as f32);
         self.filter = i;
         self.selected = 0;
         self.scroll = 0;
         self.hover = None;
         self.hover_action = None;
         self.refresh_list();
+        // 滑块平移到新段（中途反向：弹簧从当前值继续）
+        self.anim.set_from(anim::K_SLIDER, old_slider, i as f32);
+        self.anim_kick();
         self.invalidate();
     }
 
@@ -799,6 +934,9 @@ impl App {
             3 => self.delete_id(entry.id),
             _ => {}
         }
+        if a == 0 {
+            self.sync_selection_anim(false);
+        }
     }
 
     fn move_selection_page(&mut self, delta: i32) {
@@ -808,7 +946,7 @@ impl App {
         let next = (self.selected as i32 + delta).clamp(0, self.filtered.len() as i32 - 1);
         self.selected = next as usize;
         self.ensure_visible();
-        self.invalidate();
+        self.sync_selection_anim(true);
     }
 
     fn jump_selection(&mut self, to_end: bool) {
@@ -817,7 +955,7 @@ impl App {
         }
         self.selected = if to_end { self.filtered.len() - 1 } else { 0 };
         self.ensure_visible();
-        self.invalidate();
+        self.sync_selection_anim(true);
     }
 
     fn show_search_help(&mut self) {
@@ -1006,6 +1144,14 @@ impl App {
                 let _ = SetForegroundWindow(self.hwnd);
                 let _ = SetFocus(Some(self.edit));
             }
+            // v0.12 呼出动效：进度 0→1、位移 12*scale→0；选中条 / 滑块先对齐，不从 0 飞入
+            self.anim.set_from(anim::K_PANEL, self.anim.get(anim::K_PANEL), 1.0);
+            self.anim.set_from(anim::K_PANEL_DY, 12.0 * self.scale, 0.0);
+            self.anim.snap(anim::K_SLIDER, self.filter as f32);
+            self.anim.snap(anim::K_STATUS, 0.0);
+            self.sync_selection_anim(false);
+            self.clear_press();
+            self.anim_kick();
             self.invalidate();
             let _ = UpdateWindow(self.hwnd);
         }
@@ -1022,6 +1168,12 @@ impl App {
         self.sidebar_edge_since = None;
         // 隐藏后必须先离开边缘热区才重新允许悬停唤出，避免刚收起就弹回来
         self.sidebar_armed = false;
+        // 面板隐藏：复位入场动效并清按压态，下次呼出重新播放
+        self.anim.snap(anim::K_PANEL, 0.0);
+        self.anim.snap(anim::K_PANEL_DY, 0.0);
+        self.anim.snap(anim::K_SEL_A, 0.0);
+        self.anim.snap(anim::K_STATUS, 0.0);
+        self.clear_press();
     }
 
     fn sidebar_overlay_open(&self) -> bool {
@@ -1442,6 +1594,7 @@ impl App {
         {
             self.selected = pos;
             self.ensure_visible();
+            self.sync_selection_anim(false);
         }
         self.invalidate();
         true
@@ -1452,6 +1605,8 @@ impl App {
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_STATUS, 200, None);
         }
+        self.anim.set_from(anim::K_STATUS, self.anim.get(anim::K_STATUS), 1.0);
+        self.anim_kick();
         self.invalidate();
     }
 
@@ -1487,6 +1642,10 @@ impl App {
             if *until <= now {
                 self.status = None;
             }
+        }
+        if self.status.is_none() {
+            self.anim.set(anim::K_STATUS, 0.0);
+            self.anim_kick();
         }
         self.finish_timer_if_idle();
         self.invalidate();
@@ -1539,6 +1698,8 @@ impl App {
                 .danger()
                 .separated(),
         );
+        self.anim.set_from(anim::K_MENU, self.anim.get(anim::K_MENU), 1.0);
+        self.anim_kick();
         menu::open(self, items, Some(entry), x, y);
     }
 
@@ -1560,6 +1721,8 @@ impl App {
         unsafe {
             let _ = GetCursorPos(&mut pt);
         }
+        self.anim.set_from(anim::K_MENU, self.anim.get(anim::K_MENU), 1.0);
+        self.anim_kick();
         menu::open(self, items, None, pt.x, pt.y);
     }
 
@@ -2382,6 +2545,8 @@ impl App {
             let _ = ShowWindow(self.settings_hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.settings_hwnd);
             let _ = InvalidateRect(Some(self.settings_hwnd), None, false);
+            // v0.12：设置窗分组切换 / 开关 / 分段的动效由 B 在 settings.rs 里驱动，这里先启动步进定时器
+            self.anim_kick();
             dlog(
                 self,
                 &format!(
@@ -2418,7 +2583,7 @@ impl App {
 
     fn show_about(&self) {
         let text = format!(
-            "轻贴 v{}\n中文 Windows 轻量剪贴板工具\n\n{} 呼出 · 点击或回车直贴\n纯本地离线，不联网、无账号",
+            "轻贴 v{}\n中文 Windows 轻量剪贴板工具\n\n{} 呼出 · 单击选中，双击或回车粘贴\n纯本地离线，不联网、无账号",
             env!("CARGO_PKG_VERSION"),
             self.hotkey_text()
         );
@@ -2831,10 +2996,14 @@ unsafe extern "system" fn wnd_proc(
                 app.tick_status();
             } else if wparam.0 == TIMER_EDGE {
                 app.tick_sidebar_edge();
+            } else if wparam.0 == TIMER_ANIM {
+                app.anim_tick();
             } else if wparam.0 == TIMER_TIP {
                 let _ = KillTimer(Some(app.hwnd), TIMER_TIP);
                 if app.hover_action.is_some() && !app.tip_ready {
                     app.tip_ready = true;
+                    app.anim.set_from(anim::K_TIP, 0.0, 1.0);
+                    app.anim_kick();
                     app.invalidate();
                 }
             }
@@ -2915,6 +3084,8 @@ unsafe extern "system" fn wnd_proc(
                 app.hover = h;
                 app.hover_action = ha;
                 app.tip_ready = false;
+                app.anim.set(anim::K_TIP, 0.0);
+                app.anim_kick();
                 let _ = KillTimer(Some(hwnd), TIMER_TIP);
                 if ha.is_some() {
                     SetTimer(Some(hwnd), TIMER_TIP, 450, None);
@@ -2940,6 +3111,8 @@ unsafe extern "system" fn wnd_proc(
             app.tip_ready = false;
             let _ = KillTimer(Some(hwnd), TIMER_TIP);
             app.panel_scroll_hover = false;
+            app.anim.set(anim::K_TIP, 0.0);
+            app.anim_kick();
             if had {
                 app.invalidate();
             }
@@ -2971,33 +3144,68 @@ unsafe extern "system" fn wnd_proc(
             }
             if ui::hit_clear(app, x, y) {
                 app.clear_query();
+            } else if ui::hit_empty_clear(app, x, y) {
+                // v0.12 空态「清除筛选」：清空搜索词并把分类重置为「全部」
+                if !app.query.trim().is_empty() {
+                    app.clear_query();
+                }
+                if app.filter != 0 {
+                    app.set_filter(0);
+                }
+                let _ = SetFocus(Some(app.edit));
             } else if let Some(fi) = ui::hit_rich_pill(app, x, y) {
                 app.toggle_rich_plain_at(fi);
                 // 点击胶囊后把焦点还给搜索框，保证 Enter/方向键继续可用
                 let _ = SetFocus(Some(app.edit));
             } else if let Some(i) = ui::hit_filter(app, x, y) {
+                app.press_start(1, i as i32);
                 app.set_filter(i);
                 let _ = SetFocus(Some(app.edit));
             } else if ui::hit_ext(app, x, y, ch) {
+                app.press_start(2, 2);
                 app.toggle_extended_view();
                 let _ = SetFocus(Some(app.edit));
             } else if ui::hit_cols(app, x, y, ch) {
+                app.press_start(2, 1);
                 app.toggle_cols_view();
                 let _ = SetFocus(Some(app.edit));
             } else if ui::hit_density(app, x, y, ch) {
+                app.press_start(2, 0);
                 app.cycle_density_view();
                 let _ = SetFocus(Some(app.edit));
             } else if ui::hit_pin(app, x, y, ch) {
+                app.press_start(2, 4);
                 app.toggle_sidebar_pin();
                 let _ = SetFocus(Some(app.edit));
             } else if ui::hit_settings(app, x, y, ch) {
+                app.press_start(2, 3);
                 app.open_settings();
             } else if let Some((row, a)) = ui::row_action_at(app, x, y) {
+                app.press_start(3, a as i32);
                 app.row_action(row, a);
             } else if let Some(row) = ui::row_index_at(app, x, y) {
-                app.paste_at(row, false);
+                // v0.12：单击整行只选中；双击或 Enter 才粘贴
+                app.press_start(0, row as i32);
+                app.selected = row;
+                app.sync_selection_anim(true);
+                let _ = SetFocus(Some(app.edit));
             } else {
                 let _ = SetFocus(Some(app.edit));
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            app.tip_ready = false;
+            let _ = KillTimer(Some(hwnd), TIMER_TIP);
+            // 双击行内按钮 / 筛选段 / 顶部按钮不触发粘贴；仅整行双击粘贴
+            if ui::row_action_at(app, x, y).is_none() {
+                if let Some(row) = ui::row_index_at(app, x, y) {
+                    app.selected = row;
+                    app.clear_press();
+                    app.paste_at(row, false);
+                }
             }
             LRESULT(0)
         }
@@ -3006,12 +3214,27 @@ unsafe extern "system" fn wnd_proc(
                 let _ = ReleaseCapture();
                 app.invalidate();
             }
+            // 整行按下后拖出再松开：回退到按下前选中；留在同行则保持选中。绝不粘贴
+            if let Some((kind, idx)) = app.press_ui {
+                if kind == 0 {
+                    let ux = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let uy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                    if ui::row_index_at(app, ux, uy) != Some(idx as usize) {
+                        if let Some(prev) = app.press_prev {
+                            app.selected = prev;
+                            app.sync_selection_anim(false);
+                        }
+                    }
+                }
+            }
+            app.clear_press();
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
             if app.panel_scroll_drag.take().is_some() {
                 app.invalidate();
             }
+            app.clear_press();
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -3019,7 +3242,7 @@ unsafe extern "system" fn wnd_proc(
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             if let Some(row) = ui::row_index_at(app, x, y) {
                 app.selected = row;
-                app.invalidate();
+                app.sync_selection_anim(true);
                 let mut pt = POINT { x, y };
                 let _ = ClientToScreen(app.hwnd, &mut pt);
                 app.context_menu_for_row(row, pt.x, pt.y);
@@ -3055,6 +3278,7 @@ unsafe extern "system" fn wnd_proc(
                 app.scale = new_dpi as f32 / 96.0;
                 app.rebuild_fonts();
                 app.relayout();
+                app.sync_selection_anim(false);
             }
             LRESULT(0)
         }
@@ -3183,6 +3407,7 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_DESTROY => {
             menu::close(app);
+            app.anim.snap(anim::K_MENU, 0.0);
             if app.tray_added {
                 let nid = NOTIFYICONDATAW {
                     cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -3268,14 +3493,17 @@ unsafe fn add_tray_icon(app: &mut App) {
 fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        // 已有实例：通知它打开面板后退出
-        if let Ok(existing) = windows::Win32::UI::WindowsAndMessaging::FindWindowW(
-            w!("QingTiePanel"),
-            w!("轻贴"),
-        ) {
-            if !existing.0.is_null() {
-                let _ = PostMessageW(Some(existing), WM_ACTIVATE_SECOND, WPARAM(0), LPARAM(0));
-                return;
+        // 已有实例：通知它打开面板后退出（离屏截图模式不与正在运行的实例抢单例）
+        let snap_only = std::env::var("QINGTIE_SNAPSHOT_DIR").map(|v| !v.trim().is_empty()).unwrap_or(false);
+        if !snap_only {
+            if let Ok(existing) = windows::Win32::UI::WindowsAndMessaging::FindWindowW(
+                w!("QingTiePanel"),
+                w!("轻贴"),
+            ) {
+                if !existing.0.is_null() {
+                    let _ = PostMessageW(Some(existing), WM_ACTIVATE_SECOND, WPARAM(0), LPARAM(0));
+                    return;
+                }
             }
         }
 
@@ -3285,7 +3513,7 @@ fn main() {
         let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
         let icon = load_app_icon();
         let wc = WNDCLASSW {
-            style: CS_DROPSHADOW,
+            style: CS_DROPSHADOW | CS_DBLCLKS,
             lpfnWndProc: Some(wnd_proc),
             cbClsExtra: 0,
             cbWndExtra: 0,
@@ -3420,6 +3648,10 @@ fn main() {
             sidebar_edge_since: None,
             sidebar_outside_since: None,
             sidebar_work: (0, 0, 0, 0),
+            anim: anim::UiAnim::new(),
+            press_ui: None,
+            press_prev: None,
+            anim_last_tick: None,
         });
         let app_ptr: *mut App = &mut *boxed;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
@@ -3474,6 +3706,8 @@ fn main() {
         );
 
         let app = &mut *boxed;
+        // v0.12：跟随系统“减少动画”设置；开启后弹簧直接对齐目标
+        app.anim.reduce_motion = read_reduce_motion();
         add_tray_icon(app);
         let _ = AddClipboardFormatListener(app.hwnd);
         // 启动时应用配置中的热键：Win+V 走键盘钩子，其余走 RegisterHotKey
@@ -3515,6 +3749,14 @@ fn main() {
         app.update_tray_tip();
         app.refresh_list();
 
+        // 开发/验收用离屏截图（QINGTIE_SNAPSHOT_DIR=输出目录）：不显示窗口、不抢焦点，画完即退出
+        if snapshot_if_requested(app) {
+            let _ = DeleteObject(HGDIOBJ(app.edit_brush.0));
+            let _ = DeleteObject(HGDIOBJ(app.bg_brush.0));
+            app.fonts.destroy();
+            return;
+        }
+
         // 便于调试与首次使用：带 --show 启动时直接呼出面板
         if std::env::args().any(|a| a == "--show") {
             app.show_panel();
@@ -3531,6 +3773,229 @@ fn main() {
         let _ = DeleteObject(HGDIOBJ(app.bg_brush.0));
         app.fonts.destroy();
         let _ = boxed;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v0.12 开发/验收用离屏截图（仅当环境变量 QINGTIE_SNAPSHOT_DIR 指向目录时启用）
+// 不显示任何窗口、不抢焦点、不读写剪贴板；画完 PNG 立即退出，用于无干扰自检视觉。
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "windows")]
+fn snapshot_if_requested(app: &mut App) -> bool {
+    let dir = match std::env::var("QINGTIE_SNAPSHOT_DIR") {
+        Ok(d) if !d.trim().is_empty() => d,
+        _ => return false,
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    unsafe { snapshot_run(app, &dir) };
+    true
+}
+
+#[cfg(not(target_os = "windows"))]
+fn snapshot_if_requested(_app: &mut App) -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn snapshot_save_png(
+    path: &str,
+    w: i32,
+    h: i32,
+    paint: &dyn Fn(windows::Win32::Graphics::Gdi::HDC),
+) {
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
+        BI_RGB, DIB_RGB_COLORS,
+    };
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let mem = CreateCompatibleDC(None);
+    let mut bmi = BITMAPINFO::default();
+    bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h; // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB.0;
+    let mut bits: *mut core::ffi::c_void = ptr::null_mut();
+    let bmp = match CreateDIBSection(Some(mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+        Ok(b) => b,
+        Err(_) => {
+            let _ = DeleteDC(mem);
+            return;
+        }
+    };
+    let old = SelectObject(mem, HGDIOBJ(bmp.0));
+    paint(mem);
+    let n = (w as usize) * (h as usize);
+    if !bits.is_null() {
+        let src = std::slice::from_raw_parts(bits as *const u8, n * 4);
+        let mut buf = vec![0u8; n * 4];
+        for i in 0..n {
+            buf[i * 4] = src[i * 4 + 2];
+            buf[i * 4 + 1] = src[i * 4 + 1];
+            buf[i * 4 + 2] = src[i * 4];
+            buf[i * 4 + 3] = 255;
+        }
+        if let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, buf) {
+            let _ = img.save(path);
+        }
+    }
+    SelectObject(mem, old);
+    let _ = DeleteObject(HGDIOBJ(bmp.0));
+    let _ = DeleteDC(mem);
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn snapshot_run(app: &mut App, dir: &str) {
+    use crate::model::Entry;
+    let now = model::now_ms();
+    let mk = |id: u64, kind: &str, text: &str, appname: &str, ago: u64| Entry {
+        id,
+        kind: kind.to_string(),
+        text: text.to_string(),
+        image: String::new(),
+        width: 0,
+        height: 0,
+        bytes: 0,
+        created_at: now.saturating_sub(ago),
+        pinned: false,
+        pinned_at: 0,
+        app: appname.to_string(),
+        hash: id,
+        paths: Vec::new(),
+        tags: Vec::new(),
+        sensitive: Vec::new(),
+        burn_at: 0,
+        truncated: false,
+        rich_html: String::new(),
+        rich_rtf: String::new(),
+        rich_plain: false,
+    };
+    let mut e1 = mk(7, "text", "ORIGINAL", "终端", 8_000);
+    e1.rich_html = rich::encode(b"<b>ORIGINAL</b>");
+    let mut e2 = mk(6, "file", "", "资源管理器", 9_000);
+    e2.paths = vec![
+        r"C:\Users\MechRevo\Desktop\a.txt".to_string(),
+        r"C:\Users\MechRevo\Desktop\b.txt".to_string(),
+    ];
+    let e3 = mk(5, "text", "SELECT id, name FROM orders;", "终端", 20_000);
+    let mut e4 = mk(4, "text", "13800138000", "终端", 60_000);
+    e4.sensitive = vec!["phone".to_string()];
+    let e5 = mk(3, "text", "验证码 483920，5 分钟内有效", "终端", 120_000);
+    let e6 = mk(2, "text", "https://example.com/a", "浏览器", 180_000);
+    let e7 = mk(1, "text", "明天上午十点开会改到下午两点", "备忘录", 300_000);
+    app.store.entries = vec![e1, e2, e3, e4, e5, e6, e7];
+    app.refresh_list();
+    app.selected = 0;
+    app.scroll = 0;
+
+    // 主浮窗（默认宽度）
+    let (pw, ph) = app.panel_dimensions(app.filtered.len());
+    let _ = SetWindowPos(
+        app.hwnd,
+        None,
+        0,
+        0,
+        pw,
+        ph,
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+    );
+    app.client_w = pw;
+    app.client_h = ph;
+    app.rows_visible = ui::rows_for_view(app, pw, ph);
+    for (dark, name, hover, status) in [
+        (false, "v012_snap_panel_light.png", false, false),
+        (false, "v012_snap_panel_light_hover_status.png", true, true),
+        (true, "v012_snap_panel_dark.png", false, false),
+    ] {
+        app.theme = if dark { Theme::dark() } else { Theme::light() };
+        app.hover = if hover { Some(2) } else { None };
+        app.hover_action = if hover { Some((2, 3)) } else { None };
+        app.status = if status {
+            Some(("已复制，请手动 Ctrl+V".to_string(), now + 60_000))
+        } else {
+            None
+        };
+        let path = format!("{}\\{}", dir, name);
+        snapshot_save_png(&path, pw, ph, &|hdc| {
+            ui::paint_window(app, hdc);
+        });
+    }
+
+    // 左侧边栏（固定，360 逻辑宽）
+    app.config.window_mode = 1;
+    app.sidebar_pinned = true;
+    app.theme = Theme::light();
+    app.hover = None;
+    app.hover_action = None;
+    app.status = None;
+    let sw_px = ui::px(360.0, app.scale);
+    let sh_px = ui::px(760.0, app.scale);
+    let _ = SetWindowPos(
+        app.hwnd,
+        None,
+        0,
+        0,
+        sw_px,
+        sh_px,
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+    );
+    app.client_w = sw_px;
+    app.client_h = sh_px;
+    app.rows_visible = ui::rows_for_view(app, sw_px, sh_px);
+    app.sync_selection_anim(false);
+    snapshot_save_png(
+        &format!("{}\\v012_snap_sidebar_left.png", dir),
+        sw_px,
+        sh_px,
+        &|hdc| {
+            ui::paint_window(app, hdc);
+        },
+    );
+    app.config.window_mode = 0;
+    app.sidebar_pinned = false;
+
+    // 设置窗（浅色 / 深色，分组 0 通用）
+    if app.settings_hwnd.0.is_null() {
+        app.settings_hwnd = settings::create_window(app as *mut App);
+    }
+    if !app.settings_hwnd.0.is_null() {
+        let sc = app.scale;
+        let (wl, wh) = app.work_logical();
+        let (lw, lh) = settings::initial_size(wl, wh, 0, 0);
+        let sw = ui::px(lw, sc);
+        let sh = ui::px(lh, sc);
+        let _ = SetWindowPos(
+            app.settings_hwnd,
+            None,
+            0,
+            0,
+            sw,
+            sh,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+        );
+        for dark in [false, true] {
+            app.theme = if dark { Theme::dark() } else { Theme::light() };
+            app.status = None;
+            app.hover = None;
+            app.hover_action = None;
+            app.settings_group = 0;
+            app.settings_scroll = 0;
+            app.anim.snap(anim::K_SET_NAV, 0.0);
+            app.anim.snap(anim::K_SET_CONTENT, 1.0);
+            let name = if dark {
+                "v012_snap_settings_dark.png"
+            } else {
+                "v012_snap_settings_light.png"
+            };
+            let path = format!("{}\\{}", dir, name);
+            snapshot_save_png(&path, sw, sh, &|hdc| {
+                settings::paint_window(app, hdc);
+            });
+        }
     }
 }
 

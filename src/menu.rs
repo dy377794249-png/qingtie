@@ -1,21 +1,21 @@
 //! v0.7.0 #8：自绘上下文菜单与托盘菜单。
 //!
-//! 独立弹出窗口（类名 `QingTieMenu`），复用 `ui::Theme` 令牌与字体；
-//! 支持图标、快捷键列、危险项着色、键盘 ↑/↓/Home/End/Enter/Esc 与鼠标点击/点击外部关闭。
+//! 独立弹出窗口（类名 `QingTieMenu`），复用 `ui` 字体与命中几何；形状 / 颜色走
+//! `crate::visual` 的 Apple 令牌：圆角 16 浮层卡片、内嵌圆角胶囊选中项、细线图标、
+//! 危险项红色着色；出场动效读取 `anim::K_MENU`，动画值缺失时静态兜底 t=1。
 
 use std::mem::size_of;
 use std::ptr;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, EndPaint, GetDC, GetMonitorInfoW,
-    GetStockObject, InvalidateRect, LineTo, MonitorFromPoint, MoveToEx, Polygon, ReleaseDC,
-    SelectObject, UpdateWindow, DT_LEFT, DT_RIGHT, DT_VCENTER, HDC, HGDIOBJ, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, NULL_BRUSH, NULL_PEN, PAINTSTRUCT, PS_SOLID,
+    BeginPaint, EndPaint, GetDC, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
+    ReleaseDC, UpdateWindow, DT_LEFT, DT_RIGHT, DT_VCENTER, HDC,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
@@ -28,8 +28,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WNDCLASSW,
 };
 
+use crate::anim::{ease_out_back, K_MENU};
 use crate::model::Entry;
 use crate::ui;
+use crate::visual::{colorref, fade, Argb, Gfx, Palette};
 use crate::App;
 
 pub const WM_MENU_DONE: u32 = crate::WM_MENU_DONE;
@@ -43,6 +45,9 @@ const ICON_SIZE: f32 = 16.0;
 const ICON_GAP: f32 = 9.0;
 const SHORTCUT_GAP: f32 = 22.0;
 const SEP_H: f32 = 9.0;
+const CARD_RADIUS: f32 = 16.0;
+const CAPSULE_R: f32 = 8.0;
+const STROKE: f32 = 1.7;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -161,185 +166,183 @@ fn first_item(app: &App) -> usize {
     app.menu_items.iter().position(|_| true).unwrap_or(0)
 }
 
-fn draw_menu_icon(hdc: HDC, r: RECT, icon: Icon, color: COLORREF, s: f32) {
-    let cx = (r.left + r.right) / 2;
-    let cy = (r.top + r.bottom) / 2;
+/// 细线菜单图标（Gfx 折线 / 圆头圆角）；颜色由调用方按主题 / 危险态决定。
+unsafe fn draw_menu_icon(g: &Option<Gfx>, ir: RECT, icon: Icon, color: Argb, s: f32) {
+    let Some(g) = g else { return };
+    let cx = (ir.left + ir.right) as f32 / 2.0;
+    let cy = (ir.top + ir.bottom) as f32 / 2.0;
+    let px = |v: f32| ui::px(v, s) as f32;
+    let w = px(STROKE).max(1.0);
     match icon {
-        Icon::Pin => unsafe { ui::draw_action_icon(hdc, r, 0, color, s) },
-        Icon::Preview => unsafe { ui::draw_action_icon(hdc, r, 1, color, s) },
-        Icon::Copy => unsafe { ui::draw_action_icon(hdc, r, 2, color, s) },
-        Icon::Trash => unsafe { ui::draw_action_icon(hdc, r, 3, color, s) },
-        Icon::Lock => unsafe {
-            let body = RECT {
-                left: cx - ui::px(5.0, s),
-                top: cy - ui::px(1.0, s),
-                right: cx + ui::px(5.0, s),
-                bottom: cy + ui::px(6.0, s),
-            };
-            ui::stroke_round(hdc, body, ui::px(2.0, s), color, ui::px(1.4, s).max(1));
-            let pen = CreatePen(PS_SOLID, ui::px(1.4, s).max(1), color);
-            let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
-            let old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            let l = cx - ui::px(3.0, s);
-            let rr = cx + ui::px(3.0, s);
-            let top = cy - ui::px(5.0, s);
-            let _ = MoveToEx(hdc, l, cy - ui::px(1.0, s), None);
-            let _ = LineTo(hdc, l, top);
-            let _ = LineTo(hdc, rr, top);
-            let _ = LineTo(hdc, rr, cy - ui::px(1.0, s));
-            SelectObject(hdc, old_p);
-            SelectObject(hdc, old_b);
-            let _ = DeleteObject(HGDIOBJ(pen.0));
-            ui::fill_circle(hdc, cx, cy + ui::px(2.0, s), ui::px(1.2, s).max(1), color);
-        },
-        Icon::Queue(in_queue) => unsafe {
-            let x0 = cx - ui::px(6.0, s);
-            let x1 = cx + ui::px(1.0, s);
-            for i in 0..3 {
-                let y = cy - ui::px(4.0, s) + i * ui::px(4.0, s);
-                ui::fill_rect(
-                    hdc,
-                    RECT { left: x0, top: y, right: x1, bottom: y + ui::px(1.4, s).max(1) },
-                    color,
-                );
-            }
-            let bx0 = cx + ui::px(3.0, s);
-            let bx1 = cx + ui::px(8.0, s);
-            let by = cy;
-            let t = ui::px(1.4, s).max(1);
-            ui::fill_rect(hdc, RECT { left: bx0, top: by - t / 2, right: bx1, bottom: by - t / 2 + t }, color);
-            if !in_queue {
-                ui::fill_rect(
-                    hdc,
-                    RECT {
-                        left: (bx0 + bx1) / 2 - t / 2,
-                        top: by - ui::px(2.5, s),
-                        right: (bx0 + bx1) / 2 - t / 2 + t,
-                        bottom: by + ui::px(2.5, s),
-                    },
-                    color,
-                );
-            }
-        },
-        Icon::Window => unsafe {
-            let w = RECT {
-                left: cx - ui::px(6.0, s),
-                top: cy - ui::px(5.0, s),
-                right: cx + ui::px(6.0, s),
-                bottom: cy + ui::px(5.0, s),
-            };
-            ui::stroke_round(hdc, w, ui::px(2.0, s), color, ui::px(1.4, s).max(1));
-            ui::fill_rect(
-                hdc,
-                RECT { left: w.left + ui::px(2.0, s), top: w.top + ui::px(3.0, s), right: w.right - ui::px(2.0, s), bottom: w.top + ui::px(4.0, s).max(1) },
-                color,
-            );
-        },
-        Icon::Density => unsafe {
-            let x0 = cx - ui::px(6.0, s);
-            let x1 = cx + ui::px(6.0, s);
-            let mut y = cy - ui::px(5.5, s);
-            for h in [3.5f32, 2.5, 1.5] {
-                let hh = ui::px(h, s).max(1);
-                ui::fill_round(
-                    hdc,
-                    RECT { left: x0, top: y, right: x1, bottom: y + hh },
-                    ui::px(1.0, s),
-                    color,
-                );
-                y += hh + ui::px(1.5, s).max(1);
-            }
-        },
-        Icon::Pause => unsafe {
-            for dx in [-3.0f32, 1.5] {
-                let l = cx + ui::px(dx, s);
-                ui::fill_rect(
-                    hdc,
-                    RECT {
-                        left: l,
-                        top: cy - ui::px(5.0, s),
-                        right: l + ui::px(2.0, s).max(2),
-                        bottom: cy + ui::px(5.0, s),
-                    },
-                    color,
-                );
-            }
-        },
-        Icon::Play => unsafe {
-            let pts = [
-                POINT { x: cx - ui::px(3.0, s), y: cy - ui::px(5.0, s) },
-                POINT { x: cx + ui::px(5.0, s), y: cy },
-                POINT { x: cx - ui::px(3.0, s), y: cy + ui::px(5.0, s) },
+        Icon::Pin => {
+            let hx = cx - px(3.6);
+            let hy = cy - px(7.2);
+            let hw = px(7.2);
+            let hh = px(2.3);
+            g.stroke_round(hx, hy, hw, hh, px(1.0), w, color);
+            let body = [
+                (cx - px(2.4), cy - px(4.9)),
+                (cx - px(4.6), cy + px(1.7)),
+                (cx - px(4.6), cy + px(3.4)),
+                (cx + px(4.6), cy + px(3.4)),
+                (cx + px(4.6), cy + px(1.7)),
+                (cx + px(2.4), cy - px(4.9)),
             ];
-            let brush = CreateSolidBrush(color);
-            let old_b = SelectObject(hdc, HGDIOBJ(brush.0));
-            let old_p = SelectObject(hdc, GetStockObject(NULL_PEN));
-            let _ = Polygon(hdc, &pts);
-            SelectObject(hdc, old_b);
-            SelectObject(hdc, old_p);
-            let _ = DeleteObject(HGDIOBJ(brush.0));
-        },
-        Icon::Gear => unsafe {
-            ui::stroke_circle(hdc, cx, cy, ui::px(4.0, s), color, ui::px(1.4, s).max(1));
-            let pen = CreatePen(PS_SOLID, ui::px(1.4, s).max(1), color);
-            let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
+            g.polyline(&body, w, color, true);
+            g.line(cx, cy + px(3.4), cx, cy + px(7.3), w, color);
+        }
+        Icon::Preview => {
+            g.stroke_circle(cx, cy, px(7.0), w, color);
+            g.fill_circle(cx, cy, px(2.0), color);
+        }
+        Icon::Copy => {
+            let d = px(5.0);
+            let bx0 = cx - d - px(2.0);
+            let by0 = cy - d - px(2.0);
+            let bw = d * 2.0;
+            let bh = d * 2.0;
+            g.stroke_round(bx0, by0, bw, bh, px(2.0), w, color);
+            let fx0 = cx - d + px(2.0);
+            let fy0 = cy - d + px(2.0);
+            g.stroke_round(fx0, fy0, bw, bh, px(2.0), w, color);
+        }
+        Icon::Trash => {
+            let top = cy - px(4.0);
+            let bot = cy + px(6.0);
+            let w0 = px(5.0);
+            g.line(cx - w0 - px(1.0), top, cx + w0 + px(1.0), top, w, color);
+            g.line(cx - px(2.0), top - px(2.0), cx + px(2.0), top - px(2.0), w, color);
+            let body = [
+                (cx - w0, top),
+                (cx - w0 + px(1.0), bot),
+                (cx + w0 - px(1.0), bot),
+                (cx + w0, top),
+            ];
+            g.polyline(&body, w, color, true);
+            g.line(cx, top + px(2.0), cx, bot - px(1.0), w, color);
+        }
+        Icon::Lock => {
+            let bx = cx - px(5.0);
+            let by = cy - px(1.0);
+            let bw = px(10.0);
+            let bh = px(7.0);
+            g.stroke_round(bx, by, bw, bh, px(2.0), w, color);
+            let shackle = [
+                (cx - px(3.0), cy - px(1.0)),
+                (cx - px(3.0), cy - px(5.0)),
+                (cx + px(3.0), cy - px(5.0)),
+                (cx + px(3.0), cy - px(1.0)),
+            ];
+            g.polyline(&shackle, w, color, false);
+            g.fill_circle(cx, cy + px(2.0), px(1.2), color);
+        }
+        Icon::Queue(in_queue) => {
+            for i in 0..3 {
+                let y = cy - px(4.0) + i as f32 * px(4.0);
+                g.line(cx - px(6.0), y, cx + px(1.0), y, w, color);
+            }
+            let bx0 = cx + px(3.0);
+            let bx1 = cx + px(8.0);
+            let by = cy;
+            g.stroke_round(bx0, by - px(3.0), bx1 - bx0, px(6.0), px(1.5), w, color);
+            if !in_queue {
+                g.line(bx0, by, bx1, by, w, color);
+            }
+        }
+        Icon::Window => {
+            let rx = cx - px(6.0);
+            let ry = cy - px(5.0);
+            let rw = px(12.0);
+            let rh = px(10.0);
+            g.stroke_round(rx, ry, rw, rh, px(2.0), w, color);
+            g.line(rx + px(2.0), ry + px(3.0), rx + rw - px(2.0), ry + px(3.0), w, color);
+        }
+        Icon::Density => {
+            let x0 = cx - px(6.0);
+            let x1 = cx + px(6.0);
+            let mut y = cy - px(5.5);
+            for h in [3.5f32, 2.5, 1.5] {
+                let hh = px(h).max(1.0);
+                g.fill_round(x0, y, x1 - x0, hh, px(1.0), color);
+                y += hh + px(1.5).max(1.0);
+            }
+        }
+        Icon::Pause => {
+            for dx in [-3.0f32, 1.5] {
+                let l = cx + px(dx);
+                g.fill_rect(l, cy - px(5.0), px(2.0).max(2.0), px(10.0), color);
+            }
+        }
+        Icon::Play => {
+            let pts = [
+                (cx - px(3.0), cy - px(5.0)),
+                (cx + px(5.0), cy),
+                (cx - px(3.0), cy + px(5.0)),
+            ];
+            g.fill_polygon(&pts, color);
+        }
+        Icon::Gear => {
+            g.stroke_circle(cx, cy, px(4.0), w, color);
             for k in 0..8 {
                 let a = (k as f32) * std::f32::consts::PI / 4.0;
-                let r0 = ui::px(4.5, s) as f32;
-                let r1 = ui::px(6.5, s) as f32;
-                let _ = MoveToEx(hdc, cx + (a.cos() * r0) as i32, cy + (a.sin() * r0) as i32, None);
-                let _ = LineTo(hdc, cx + (a.cos() * r1) as i32, cy + (a.sin() * r1) as i32);
+                let r0 = px(4.5);
+                let r1 = px(6.5);
+                g.line(
+                    cx + (a.cos() * r0), cy + (a.sin() * r0),
+                    cx + (a.cos() * r1), cy + (a.sin() * r1),
+                    w, color,
+                );
             }
-            SelectObject(hdc, old_p);
-            let _ = DeleteObject(HGDIOBJ(pen.0));
-            ui::fill_circle(hdc, cx, cy, ui::px(1.2, s).max(1), color);
-        },
-        Icon::Info => unsafe {
-            ui::stroke_circle(hdc, cx, cy, ui::px(6.0, s), color, ui::px(1.4, s).max(1));
-            ui::fill_circle(hdc, cx, cy - ui::px(3.0, s), ui::px(1.2, s).max(1), color);
-            ui::fill_rect(
-                hdc,
-                RECT {
-                    left: cx - ui::px(0.8, s),
-                    top: cy - ui::px(1.0, s),
-                    right: cx + ui::px(1.2, s).max(1),
-                    bottom: cy + ui::px(4.0, s),
-                },
-                color,
-            );
-        },
-        Icon::Quit => unsafe {
-            let door = RECT {
-                left: cx - ui::px(5.0, s),
-                top: cy - ui::px(5.0, s),
-                right: cx + ui::px(1.0, s),
-                bottom: cy + ui::px(5.0, s),
-            };
-            ui::stroke_round(hdc, door, ui::px(1.5, s), color, ui::px(1.4, s).max(1));
-            let pen = CreatePen(PS_SOLID, ui::px(1.5, s).max(1), color);
-            let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
-            let _ = MoveToEx(hdc, cx + ui::px(1.0, s), cy, None);
-            let _ = LineTo(hdc, cx + ui::px(7.0, s), cy);
-            let _ = MoveToEx(hdc, cx + ui::px(4.0, s), cy - ui::px(3.0, s), None);
-            let _ = LineTo(hdc, cx + ui::px(7.0, s), cy);
-            let _ = LineTo(hdc, cx + ui::px(4.0, s), cy + ui::px(3.0, s));
-            SelectObject(hdc, old_p);
-            let _ = DeleteObject(HGDIOBJ(pen.0));
-        },
+            g.fill_circle(cx, cy, px(1.2), color);
+        }
+        Icon::Info => {
+            g.stroke_circle(cx, cy, px(6.0), w, color);
+            g.fill_circle(cx, cy - px(3.0), px(1.2), color);
+            g.fill_rect(cx - px(0.8), cy - px(1.0), px(1.6).max(1.0), px(5.0), color);
+        }
+        Icon::Quit => {
+            let dx = cx - px(5.0);
+            let dy = cy - px(5.0);
+            let dw = px(6.0);
+            let dh = px(10.0);
+            g.stroke_round(dx, dy, dw, dh, px(1.5), w, color);
+            g.line(cx + px(1.0), cy, cx + px(7.0), cy, w, color);
+            let head = [
+                (cx + px(4.0), cy - px(3.0)),
+                (cx + px(7.0), cy),
+                (cx + px(4.0), cy + px(3.0)),
+            ];
+            g.polyline(&head, w, color, false);
+        }
     }
 }
 
-fn paint(app: &App, hwnd: HWND, hdc: HDC) {
-    let th = &app.theme;
+unsafe fn paint(app: &App, hwnd: HWND, hdc: HDC) {
+    let pal = Palette::of(app.theme.dark);
     let s = app.scale;
     let mut rc = RECT::default();
     unsafe {
         let _ = GetClientRect(hwnd, &mut rc);
-        ui::fill_rect(hdc, RECT { left: 0, top: 0, right: rc.right, bottom: rc.bottom }, th.bg);
-        let outer = RECT { left: 0, top: 0, right: rc.right - 1, bottom: rc.bottom - 1 };
-        ui::stroke_round(hdc, outer, ui::px(10.0, s), th.separator, 1);
     }
     let w = rc.right;
+    let h = rc.bottom;
+
+    // 出场进度：动画值缺失时兜底 t=1（静态全显）
+    let t = app.anim.get_or(K_MENU, 1.0).clamp(0.0, 1.0);
+    let ease = ease_out_back(t, 1.35);
+    let dy = (1.0 - ease) * 4.0 * s;
+
+    let g = Gfx::new(hdc);
+    if let Some(g) = &g {
+        g.fill_round_grad_v(0.0, 0.0, w as f32, h as f32, CARD_RADIUS, pal.shell_top, pal.shell_bottom);
+        g.stroke_round(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0, CARD_RADIUS, 1.0, pal.shell_border);
+        g.line(10.0, 1.0, w as f32 - 10.0, 1.0, 1.0, pal.shell_highlight);
+    } else {
+        unsafe {
+            ui::fill_rect(hdc, RECT { left: 0, top: 0, right: w, bottom: h }, colorref(pal.shell_top));
+        }
+    }
+
     let mut max_short = 0;
     unsafe {
         for it in &app.menu_items {
@@ -349,66 +352,70 @@ fn paint(app: &App, hwnd: HWND, hdc: HDC) {
             }
         }
     }
+
     for (i, it) in app.menu_items.iter().enumerate() {
         if let Some(sy) = separator_y(app, i) {
-            unsafe {
-                ui::fill_rect(
-                    hdc,
-                    RECT { left: ui::px(10.0, s), top: sy, right: w - ui::px(10.0, s), bottom: sy + 1 },
-                    th.separator,
+            if let Some(g) = &g {
+                g.line(
+                    ui::px(8.0, s) as f32,
+                    sy as f32 + dy,
+                    (w - ui::px(8.0, s)) as f32,
+                    sy as f32 + dy,
+                    1.0,
+                    pal.separator,
                 );
             }
         }
         let r = item_rect(app, i, w);
         let selected = i == app.menu_selected;
         if selected {
-            unsafe {
-                ui::fill_round(hdc, r, ui::px(6.0, s), th.selected);
+            if let Some(g) = &g {
+                let rr = RECT {
+                    left: r.left + ui::px(2.0, s),
+                    top: r.top + ui::px(2.0, s) + dy as i32,
+                    right: r.right - ui::px(2.0, s),
+                    bottom: r.bottom - ui::px(2.0, s) + dy as i32,
+                };
+                g.fill_round(
+                    rr.left as f32, rr.top as f32,
+                    (rr.right - rr.left) as f32, (rr.bottom - rr.top) as f32,
+                    CAPSULE_R, pal.selected_soft,
+                );
             }
         }
-        let fg = if selected {
-            th.selected_text
-        } else if it.danger {
-            th.danger_text
-        } else {
-            th.text
-        };
-        let icon_fg = if selected {
-            th.selected_text
-        } else if it.danger {
-            th.danger_text
-        } else {
-            th.secondary
-        };
-        let shortcut_fg = if selected {
-            th.selected_text
-        } else if it.danger {
-            th.danger_text
-        } else {
-            th.secondary
-        };
+        let fg = if it.danger { pal.danger_text } else { pal.text };
+        let icon_fg = if it.danger { pal.danger_text } else { pal.text_secondary };
+        let sc_fg = if it.danger { pal.danger_text } else { pal.text_tertiary };
+        let fg_c = colorref(fade(fg, ease));
+        let sc_c = colorref(fade(sc_fg, ease));
+
         let isz = ui::px(ICON_SIZE, s);
         let ir = RECT {
             left: r.left + ui::px(9.0, s),
-            top: (r.top + r.bottom) / 2 - isz / 2,
+            top: ((r.top + r.bottom) / 2) - isz / 2 + dy as i32,
             right: r.left + ui::px(9.0, s) + isz,
-            bottom: (r.top + r.bottom) / 2 + isz / 2,
+            bottom: ((r.top + r.bottom) / 2) + isz / 2 + dy as i32,
         };
-        draw_menu_icon(hdc, ir, it.icon, icon_fg, s);
+        unsafe { draw_menu_icon(&g, ir, it.icon, icon_fg, s) };
         let label_l = ir.right + ui::px(ICON_GAP, s);
         let short_r = w - ui::px(PAD_R, s);
         let short_l = short_r - max_short;
         let label_r = short_l - if max_short > 0 { ui::px(10.0, s) } else { 0 };
-        let lr = RECT { left: label_l, top: r.top, right: label_r, bottom: r.bottom };
+        let lr = RECT {
+            left: label_l,
+            top: r.top + dy as i32,
+            right: label_r,
+            bottom: r.bottom + dy as i32,
+        };
         unsafe {
-            ui::draw_text(hdc, &it.label, lr, &app.fonts.body, fg, DT_LEFT | DT_VCENTER);
+            ui::draw_text(hdc, &it.label, lr, &app.fonts.body, fg_c, DT_LEFT | DT_VCENTER);
             if !it.shortcut.is_empty() {
                 ui::draw_text(
                     hdc,
                     &it.shortcut,
-                    RECT { left: short_l, top: r.top, right: short_r, bottom: r.bottom },
+                    RECT { left: short_l, top: r.top + dy as i32, right: short_r, bottom: r.bottom + dy as i32 },
                     &app.fonts.meta,
-                    shortcut_fg,
+                    sc_c,
                     DT_RIGHT | DT_VCENTER,
                 );
             }
@@ -694,4 +701,3 @@ pub fn close(app: &mut App) {
         dismiss(app);
     }
 }
-
