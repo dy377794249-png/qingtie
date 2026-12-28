@@ -76,7 +76,7 @@ release profile 为体积优先：`opt-level = "z"`、`lto = true`、`codegen-un
 
 ## 三、测试
 
-除少量 Rust 单测（v0.9.0 起：DPAPI 加密 4、自定义规则 6、敏感识别语料库 2、富文本 base64 2；v0.11.0 新增 UI 几何/密度/自适应分栏/内容预览/工具提示 9 项与视图快捷键 3 项，共 26 项）外，核心行为验收靠 Python + ctypes 驱动真实窗口与剪贴板。脚本在 `tests/automation/`，方法与踩坑见 `docs/TESTING.md`。
+除少量 Rust 单测（v0.9.0 起：DPAPI 加密 4、自定义规则 6、敏感识别语料库 2、富文本 base64 2；v0.11.0 新增 UI 几何/密度/自适应分栏/内容预览/工具提示 9 项与视图快捷键 3 项，共 26 项；v0.11.1 把顶部工具栏几何（28×28、间距 4、与搜索框间隔 8、最小宽搜索框 176/304/404）纳入既有 2 项 UI 单测，数量仍为 26 项）外，核心行为验收靠 Python + ctypes 驱动真实窗口与剪贴板。脚本在 `tests/automation/`，方法与踩坑见 `docs/TESTING.md`。
 
 ```bash
 pip install pillow
@@ -101,7 +101,7 @@ cargo test -- --nocapture                     # 26 项 Rust 单测（DPAPI 4 / �
 
 规则：
 
-- 改 UI 几何、命中判定、快捷键、粘贴链路，必须跑主回归并核对截图；改双栏布局必跑 `test_columns_v08.py`，改快捷键预设必跑 `test_hotkey_v08.py`，改呼出位置必跑 `test_position_v08.py`，改滚动条或面板缩放必跑 `test_scrollbar_v07.py` 与 `test_panel_v06.py`，改右键/托盘菜单必跑 `test_menu_v07.py`，改窗口形态/侧边栏/富文本胶囊必跑 `test_v10_features.py` 与 `test_settings_v06.py`（通用组 7 行布局）；v0.11.0 起改卡片密度、内容预览、底栏按钮、工具提示或自适应列数，必跑 `cargo test`、`test_columns_v08.py`、`test_panel_v05.py` 与 `test_settings_v06.py`。
+- 改 UI 几何、命中判定、快捷键、粘贴链路，必须跑主回归并核对截图；改双栏布局必跑 `test_columns_v08.py`，改快捷键预设必跑 `test_hotkey_v08.py`，改呼出位置必跑 `test_position_v08.py`，改滚动条或面板缩放必跑 `test_scrollbar_v07.py` 与 `test_panel_v06.py`，改右键/托盘菜单必跑 `test_menu_v07.py`，改窗口形态/侧边栏/富文本胶囊必跑 `test_v10_features.py` 与 `test_settings_v06.py`（通用组 7 行布局）；v0.11.0 起改卡片密度、内容预览、工具提示或自适应列数，必跑 `cargo test`、`test_columns_v08.py`、`test_panel_v05.py` 与 `test_settings_v06.py`；v0.11.1 起改顶部工具栏/底栏/侧边栏按钮几何，必跑 `cargo test`、`test_panel_v05.py`、`test_panel_v06.py`、`test_columns_v08.py`、`test_settings_v06.py`、`test_v10_features.py`（测试点击坐标：顶部工具栏中心 y=32*sc，浮窗设置/扩展/分栏/密度 x=w-26/58/90/122*sc，侧边栏设置/固定/密度 x=w-26/58/90*sc）。
 - 改 `history.json` / 队列 / 自动规则 / 敏感识别，必跑 `cargo test -- --nocapture` 与 `test_v09_features.py`；改富文本捕获/存储/粘贴必跑 `cargo test` 与 `test_v10_features.py`；改落盘格式或敏感语料需同步更新 `qt_history.py`、旧脚本读取历史的 helper 与 `tests/fixtures/sensitive_corpus.json` 指标。
 - 改主题令牌，必须跑 `python tools/contrast_audit.py --check` 并同步 `docs/CONTRAST.md`，再跑深色脚本，浅色深色都要看。
 - 新增交互必须补断言，不能只靠肉眼。
