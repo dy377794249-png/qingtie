@@ -255,7 +255,7 @@ LIST_TOP, ROW_H, CARD_H = 96.0, 60.0, 56.0
 FILTER_TOP, FILTER_H = 60.0, 28.0
 FOOTER_H = 40.0
 EMPTY_H = 126.0
-ACTION_BTN, ACTION_GAP, ACTION_COUNT = 24.0, 2.0, 4
+ACTION_BTN, ACTION_GAP, ACTION_COUNT = 28.0, 4.0, 4
 
 def geom(hwnd):
     l, t, r, b = win_rect(hwnd)

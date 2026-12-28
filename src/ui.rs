@@ -34,6 +34,10 @@ pub struct Theme {
     pub hover: COLORREF,
     pub selected: COLORREF,
     pub selected_text: COLORREF,
+    /// 列表选中卡片（v0.11 #32）：浅底 + 左侧指示条，避免实心主色压平内容层次
+    pub card_selected_bg: COLORREF,
+    pub card_selected_text: COLORREF,
+    pub card_selected_bar: COLORREF,
     pub text: COLORREF,
     pub secondary: COLORREF,
     pub separator: COLORREF,
@@ -65,10 +69,13 @@ impl Theme {
             bg: rgb(255, 255, 255),
             field: rgb(239, 239, 240),
             hover: rgb(242, 242, 247),
-            selected: rgb(0, 113, 236),
+            selected: rgb(0, 104, 216),
             selected_text: rgb(255, 255, 255),
+            card_selected_bg: rgb(234, 243, 255),
+            card_selected_text: rgb(0, 0, 0),
+            card_selected_bar: rgb(0, 104, 216),
             text: rgb(0, 0, 0),
-            secondary: rgb(106, 106, 111),
+            secondary: rgb(99, 99, 104),
             separator: rgb(209, 209, 214),
             accent: rgb(0, 122, 255),
             pill_bg: rgb(224, 238, 252),
@@ -85,8 +92,8 @@ impl Theme {
             switch_border: rgb(120, 120, 126),
             // v0.7.0 #11：未选中标签 secondary(106) 在轨道上 ≥ 4.5:1
             segment_track: rgb(236, 236, 238),
-            // 选中段使用主色填充 + selected_text 白字，选中态与轨道 ≥ 3:1
-            segment_selected: rgb(0, 113, 236),
+            // 选中段使用主色填充 + selected_text 白字，选中态与轨道 ≥ 3:1；v0.11 #32 提高白字对比度
+            segment_selected: rgb(0, 104, 216),
         }
     }
 
@@ -96,8 +103,12 @@ impl Theme {
             bg: rgb(28, 28, 30),
             field: rgb(44, 44, 46),
             hover: rgb(44, 44, 46),
+            // 深色主色保留 0974DF：白字 4.59:1 与轨道 3.04:1 同时达标（再调深会跌破 3:1）
             selected: rgb(9, 116, 223),
             selected_text: rgb(255, 255, 255),
+            card_selected_bg: rgb(16, 42, 67),
+            card_selected_text: rgb(255, 255, 255),
+            card_selected_bar: rgb(10, 132, 255),
             text: rgb(255, 255, 255),
             secondary: rgb(152, 152, 157),
             separator: rgb(58, 58, 60),
@@ -227,10 +238,10 @@ pub const EXT_W: f32 = 920.0;
 /// 扩展视图的目标可见行数（再按工作区高度收敛）
 pub const EXT_ROWS: usize = 20;
 
-/// 行右端操作区宽度（4 个 24px 按钮 + 间距），常驻预留以保证布局稳定
-const ACTION_AREA_W: f32 = 102.0;
-const ACTION_BTN: f32 = 24.0;
-const ACTION_GAP: f32 = 2.0;
+/// 行右端操作区宽度（4 个 28px 按钮 + 3 个 4px 间距），常驻预留以保证布局稳定
+const ACTION_AREA_W: f32 = 124.0;
+const ACTION_BTN: f32 = 28.0;
+const ACTION_GAP: f32 = 4.0;
 pub const ACTION_COUNT: usize = 4;
 
 pub const FILTERS: [&str; 6] = ["全部", "文本", "图片", "文件", "置顶", "队列"];
@@ -678,7 +689,7 @@ pub fn content_right(app: &App, j: usize, col: usize, cols: usize, client_w: i32
 /// footer 设置按钮（右侧边栏贴近屏幕右下角，可能被输入法浮条遮挡，改放到左下角）
 pub fn settings_btn_rect(client_w: i32, client_h: i32, scale: f32, right_sidebar: bool) -> RECT {
     let w = px(64.0, scale);
-    let h = px(26.0, scale);
+    let h = px(28.0, scale);
     let fr = footer_rect(client_h, scale);
     let top = fr.top + ((fr.bottom - fr.top) - h) / 2;
     let left = if right_sidebar {
@@ -1604,20 +1615,28 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             let selected = fi == app.selected;
             let hovered = app.hover == Some(fi);
             if selected {
-                fill_round(hdc, rect, px(10.0, sc), theme.selected);
+                fill_round(hdc, rect, px(10.0, sc), theme.card_selected_bg);
+                // 左侧 2px 指示条（高 DPI 至少 2px），作为选中态的非颜色层次线索
+                let bar_w = px(2.0, sc).max(2);
+                let bar_left = rect.left + px(3.0, sc);
+                let bar = RECT {
+                    left: bar_left,
+                    top: rect.top + px(8.0, sc),
+                    right: bar_left + bar_w,
+                    bottom: rect.bottom - px(8.0, sc),
+                };
+                if bar.bottom > bar.top {
+                    fill_round(hdc, bar, bar_w / 2, theme.card_selected_bar);
+                }
             } else if hovered {
                 fill_round(hdc, rect, px(10.0, sc), theme.hover);
             }
             let text_primary = if selected {
-                theme.selected_text
+                theme.card_selected_text
             } else {
                 theme.text
             };
-            let text_secondary = if selected {
-                theme.selected_text
-            } else {
-                theme.secondary
-            };
+            let text_secondary = theme.secondary;
 
             let sensitive_active = !entry.sensitive.is_empty()
                 && app.config.mask_sensitive
@@ -1704,16 +1723,9 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
 
             // 状态一律用胶囊，排在标题行右端
             let mut pills: Vec<(String, COLORREF, COLORREF)> = Vec::new();
-            let (pb, pt) = if selected {
-                (rgb(255, 255, 255), rgb(0, 98, 206))
-            } else {
-                (theme.pill_bg, theme.pill_text)
-            };
-            let (nb, nt) = if selected {
-                (rgb(255, 255, 255), rgb(0, 98, 206))
-            } else {
-                (theme.badge_bg, theme.badge_text)
-            };
+            // 选中行保留胶囊原色，避免被选中底色吞掉信息层次
+            let (pb, pt) = (theme.pill_bg, theme.pill_text);
+            let (nb, nt) = (theme.badge_bg, theme.badge_text);
             if entry.pinned {
                 pills.push(("置顶".into(), pb, pt));
             }
@@ -1872,13 +1884,13 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                     } else if hot {
                         (theme.badge_bg, theme.text)
                     } else if selected {
-                        (rgb(255, 255, 255), theme.accent)
+                        (theme.hover, theme.secondary)
                     } else {
                         (theme.bg, theme.secondary)
                     };
-                    fill_round(hdc, ar, px(6.0, sc), bg);
-                    if !selected && !hot {
-                        stroke_round(hdc, ar, px(6.0, sc), theme.separator, 1);
+                    fill_round(hdc, ar, px(7.0, sc), bg);
+                    if !hot {
+                        stroke_round(hdc, ar, px(7.0, sc), theme.separator, 1);
                     }
                     draw_action_icon(hdc, ar, a, fg, sc);
                 }
@@ -1890,11 +1902,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                     right: rect.right - px(12.0, sc),
                     bottom: rect.top + (rect.bottom - rect.top - d) / 2 + d,
                 };
-                let (bb, bt) = if selected {
-                    (rgb(255, 255, 255), rgb(0, 98, 206))
-                } else {
-                    (theme.badge_bg, theme.badge_text)
-                };
+                let (bb, bt) = (theme.badge_bg, theme.badge_text);
                 fill_round(hdc, br, px(6.0, sc), bb);
                 draw_text(
                     hdc,
@@ -2468,8 +2476,21 @@ mod tests {
                 assert!(db.left >= 12 && db.right <= w_px - 12, "density outside padding: {:?} w={}", db, w_px);
                 assert_eq!(db.top, pb.top);
                 assert_eq!(db.bottom, pb.bottom);
+                assert_eq!(db.bottom - db.top, 28);
             }
         }
+    }
+
+    #[test]
+    fn action_buttons_and_footer_follow_v11_sizes() {
+        assert_eq!((ACTION_BTN, ACTION_GAP, ACTION_AREA_W), (28.0, 4.0, 124.0));
+        let total = ACTION_BTN * ACTION_COUNT as f32
+            + ACTION_GAP * (ACTION_COUNT as f32 - 1.0);
+        assert_eq!(total, ACTION_AREA_W);
+        let sb = settings_btn_rect(560, 470, 1.0, false);
+        let eb = ext_btn_rect(560, 470, 1.0);
+        assert_eq!(sb.bottom - sb.top, 28);
+        assert_eq!(eb.bottom - eb.top, 28);
     }
 }
 
