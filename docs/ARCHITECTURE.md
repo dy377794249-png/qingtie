@@ -1,6 +1,6 @@
 # 架构与实现说明
 
-对应版本 v0.10.0 基线，已含 v0.6.0 第二批（#2–#7）、v0.7.0 第三批（#8/#9/#11）、v0.8.0（#18–#20）、v0.9.0（#14–#17）与 v0.10.0（窗口形态左/右侧边栏、富文本原格式）改动。行号会随改动漂移，定位代码请按函数名检索。
+对应版本 v0.11.0 基线，已含 v0.6.0 第二批（#2–#7）、v0.7.0 第三批（#8/#9/#11）、v0.8.0（#18–#20）、v0.9.0（#14–#17）、v0.10.x（窗口形态左/右侧边栏、富文本原格式）与 v0.11.0 改动（卡片密度三档 #30、内容差异化预览 #31、选中态与命中区 #32、底栏减负与工具提示 #33、自适应 1/2/3 列 #35、视图快捷键与菜单入口 #36）。行号会随改动漂移，定位代码请按函数名检索。
 
 ## 一、技术选型与决策记录
 
@@ -125,8 +125,17 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 - 运行期字段：`sidebar_pinned`（固定，不写配置）、`sidebar_mouse_entered`、`sidebar_armed`、`sidebar_edge_since`、`sidebar_outside_since`、`sidebar_work: (i32, i32, i32, i32)`。
 - 几何：`App::sidebar_work_rect()` 取 `sidebar_work`（每次呼出经 `sidebar_work_rect_at_cursor()` 按鼠标所在显示器工作区的 `rcWork` 更新，支持 `QINGTIE_FORCE_WORK_AREA`）；`panel_dimensions` 在侧边栏模式返回宽 `clamp(config.sidebar_w 或 360, 300, min(560, 工作区宽-24))`、高 = 工作区全高；`grid_cols()` 返回 1（App 与 ui 同步，因此 `panel_cols=2` 在侧边栏无效）；`reposition` 左栏 `x=l, y=t`、右栏 `x=r-w, y=t`。`WM_GETMINMAXINFO` 在侧边栏把最小/最大高都设为工作区高、宽限制 300–560；`WM_EXITSIZEMOVE` 只写回 `config.sidebar_w`；`panel_resize_hit` 侧边栏只在内侧竖边 6px 返回缩放命中（左栏右边 11、右栏左边 10）。
 - 自动唤出/收起：`sync_edge_timer` 在 `window_mode != 0` 时 `SetTimer(TIMER_EDGE, 50ms)`，浮窗时 `KillTimer`。`tick_sidebar_edge`：当面板隐藏时，光标进入所选屏幕边缘 `SIDEBAR_EDGE_ZONE=6` 逻辑像素热区并连续停留 `SIDEBAR_EDGE_DELAY_MS=120ms` → `show_panel_ex(false)`（清 `sidebar_armed`）；`sidebar_armed` 仅在光标离开 `SIDEBAR_ARM_ZONE=24` 逻辑像素热区后重新置 true（`hide_panel` 置 false，防止刚收起立刻再弹）。面板可见且未固定时：光标进入过窗口（`sidebar_mouse_entered`）后离开超过 `SIDEBAR_RETRACT_MS=320ms` → `hide_panel()`；拖滚动条/拖宽期间不收起。`sidebar_overlay_open()`（菜单、设置、预览、规则窗口任一可见）时暂停唤出与收起。固定时只关闭自动收起；`WM_ACTIVATE` 失活不隐藏固定侧边栏。
-- footer：`ui::settings_btn_rect(w, h, scale, right_sidebar)` 在右侧边栏把「设置」按钮改锚定到左下角 `PAD`，左侧边栏/浮窗保持右下角；`ui::pin_btn_rect` 在设置按钮右侧（左栏时在设置按钮左侧）。侧边栏 footer 只画提示文字 +「固定 / 已固定」按钮 +「设置」按钮，不画单栏/双栏、扩展/标准与 Esc 键帽；提示文案「Esc 关闭 · 鼠标移开自动收起」/“侧边栏已固定 · 点「已固定」取消”，右侧边栏提示右对齐（`DT_RIGHT`），可能被系统输入法浮条局部遮挡。`hit_settings`/`hit_pin` 与绘制共用同一矩形函数；固定按钮 hover 动作码 `(usize::MAX, 3)`，`toggle_sidebar_pin()` 切换并提示。
+- footer：`ui::settings_btn_rect(w, h, scale, right_sidebar)` 在右侧边栏把「设置」按钮改锚定到左下角 `PAD`，左侧边栏/浮窗保持右下角；v0.11.0 起侧边栏底栏还包含密度按钮（`sidebar_density_btn_rect`）与「固定 / 已固定」按钮（`pin_btn_rect`），不画单栏/双栏、扩展/标准与 Esc 键帽；提示文案「Esc 关闭 · 鼠标移开自动收起」/“侧边栏已固定 · 点「已固定」取消”，右侧边栏提示右对齐（`DT_RIGHT`），可能被系统输入法浮条局部遮挡。`hit_settings`/`hit_pin`/`hit_density` 与绘制共用同一矩形函数；固定按钮 hover 动作码 `(usize::MAX, 3)`，`toggle_sidebar_pin()` 切换并提示。
 - 退出/恢复默认：`restore_defaults_with_confirm` 重置 `Config::default()` 后调用 `sync_edge_timer()` 并清运行态，回到浮窗 + 居中。`hide_panel` 也清空上述运行态并 `sidebar_armed=false`。
+
+### 3.10 v0.11.0 主面板重构（#30 / #36 / #31 / #32 / #33 / #35，`ui.rs` + `main.rs` + `model.rs` + `settings.rs` + `menu.rs`）
+
+- 卡片密度（#30）：`ui::density_tier(d)` 将 `config.panel_density`（0 舒适 / 1 紧凑 / 2 单行，默认 0）归一；`density_next` 0→1→2→0；`card_height_for_entry` 按类型、行数与密度返回卡片高度（舒适档文本 1/2/3 行 56/74/92、图片 88、文件 68；紧凑档 44/64/72/52；单行 32）；`card_height_comfort` 供测试与行高计算复用；`estimate_lines` 估算文本行数并限制最多 3 行。
+- 内容差异化预览（#31）：`entry_media_layout(entry, density)` 统一文本 / 图片 / 文件三类预览的媒体框与摘要布局；舒适档图片 68×68 真实缩略图，文本 1~3 行摘要，文件显示扩展名类型块与「类型 · 所在目录」；紧凑与单行档依次收紧。
+- 命中区、选中态与对比度（#32）：行内四按钮命中区 28→32 逻辑像素（视觉图标不变），选中卡片改为描边 + 浅色底双重提示；`Theme::light()/dark()` 新增/调整的选中、悬停、提示色均纳入 `tools/contrast_audit.py`（42 组，0 失败）。
+- 底栏减负与工具提示（#33）：浮窗底栏四按钮 `density_btn_rect` / `cols_btn_rect` / `ext_btn_rect` / `settings_btn_rect`，均为 52×28 逻辑像素、间距 4、右对齐（`DEFAULT_BTN_W=52`、`DEFAULT_BTN_H=28`、`BTN_GAP=4`）；侧边栏用 `sidebar_density_btn_rect` + `pin_btn_rect` + `settings_btn_rect`（右侧边栏设置按钮仍在左下角避让输入法浮条）。`App.tip_key/tip_since/tip_ready` 与 `TIMER_TIP` 实现 450ms 渐显提示，`density_tip` / `cols_tip` / `pin_tip` 组合当前状态、点击去向与快捷键；`paint_window` 在末尾绘制提示气泡。
+- 自适应列数（#35）：`cols_mode` 0 自动 / 1 单栏（默认）/ 2 双栏；`cols_mode_next` 1→2→0；`resolve_cols(window_mode, panel_cols, w_logical)` 侧边栏恒 1 列，自动模式 `w < 760` 1 列、`760..1040` 2 列、`>= AUTO_COL3_MIN_W=1040` 3 列（+0.05 容差）；`panel_min_width` 单栏/自动 460、手动双栏 760；`content_width_logical` 按列数扣除间距与内边距后均分卡片宽；设置「列表分栏」改三段（`Layout.seg_cols:[RECT;3]`，宽 64，单栏 / 双栏 / 自动）。
+- 视图快捷键与菜单入口（#36）：浮窗 `Ctrl+Shift+D` 密度、`Ctrl+Shift+L` 分栏、`Ctrl+Shift+E` 扩展，由 `view_shortcut_tests` 校验必须同时按 Ctrl+Shift，且分栏/扩展快捷键只在浮窗生效；行右键菜单与托盘菜单加入卡片密度项；侧边栏底栏含密度按钮。
 
 ## 四、数据结构
 
@@ -148,7 +157,8 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 | `panel_w` | u32 | 0 | 面板记忆宽度（逻辑像素），0 = 按视图取默认（标准 560 / 扩展 920）；load 校验 0 或 420..=2000，否则归 0；「恢复默认设置」清回 0 |
 | `panel_h` | u32 | 0 | 面板记忆高度（逻辑像素），0 = 按条目数自动（7 行上限）或扩展 20 行；load 校验 0 或 180..=4000，否则归 0；「恢复默认设置」清回 0 |
 | `panel_ext` | bool | false | 是否处于扩展视图；「恢复默认设置」清回 false |
-| `panel_cols` | u32 | 1 | 列表分栏：1 单栏 / 2 双栏竖排；load 校验仅 1/2，其余归 1；「恢复默认设置」清回 1 |
+| `panel_cols` | u32 | 1 | 列表分栏：0 自动（按宽度 1/2/3 列）/ 1 单栏 / 2 双栏；load 校验 >2 归 1；「恢复默认设置」清回 1 |
+| `panel_density` | u32 | 0 | 卡片密度：0 舒适 / 1 紧凑 / 2 单行；load 校验 >2 归 0；「恢复默认设置」清回 0 |
 | `panel_pos` | u32 | 0 | 浮窗位置：0 屏幕居中 / 1 鼠标指针位置（v0.10.1 起左右位置由 `window_mode` 承担）；load 校验 >1 归 0（旧配置 2/3 退回居中）；「恢复默认设置」清回 0 |
 | `window_mode` | u32 | 0 | 窗口形态：0 浮窗 / 1 左侧边栏 / 2 右侧边栏；load 校验 >2 归 0；「恢复默认设置」清回 0 |
 | `sidebar_w` | u32 | 0 | 侧边栏宽度（逻辑像素）：0 = 默认 360；load 仅接受 0 或 300..=560，其余归 0；在侧边栏拖内侧竖边时写回；「恢复默认设置」清回 0 |
@@ -205,7 +215,7 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 面板缩放与扩展视图（v0.6.0 #6，`ui.rs` + `main.rs` + `model.rs`）：
 
 - `ui::panel_height(count, cols, scale)`：自动高度——空态 `LIST_TOP + EMPTY_H + FOOTER_H`，非空按 `ceil(count / cols).min(DEFAULT_ROWS)` 行计算（单栏 `cols=1` 即原 `min(count, DEFAULT_ROWS)`；双栏 `cols=2` 时 14 条占 7 行）。`ui::rows_for_height(client_h, scale)`：`avail = h - px(LIST_TOP) - px(FOOTER_H)`，`rows = ((avail + 2) / px(ROW_H)).max(1).min(MAX_ROWS)`（`+2` 吸收取整，与自动化脚本的物理像素 floor 算法一致）；`App::capacity() = rows_visible * grid_cols()`，是翻页与滚轮步长的基数。
-- `App::panel_dimensions(count)`（物理像素）：`cols = grid_cols()`，`min_w = cols==2 ? 760 : 460`，`max_w = (work_logical_w - 16).max(min_w).min(1100)`，`max_h = (work_logical_h - 24).max(220)`；宽度取 `config.panel_w` 否则 `(panel_ext || cols==2) ? 920 : 560` 并按 `[min_w, max_w]` 钳制；高度取 `config.panel_h` 否则扩展为 `min(96 + 20*60 + 40, max_h)`、标准为 `panel_height(count, cols, scale)`；最终钳 `[220, max_h]`。`App::panel_w()` 在 `client_w > 0` 时返回实际客户区宽，否则默认 560。
+- `App::panel_dimensions(count)`（物理像素）：`cols = grid_cols()`（经 `resolve_cols` 按窗口形态 / `panel_cols` / 面板逻辑宽度得出 1–3 列），`min_w = panel_min_width(window_mode, panel_cols)`（单栏/自动 460、手动双栏 760），`max_w = (work_logical_w - 16).max(min_w).min(1100)`，`max_h = (work_logical_h - 24).max(220)`；宽度取 `config.panel_w` 否则 `(panel_ext || cols>=2) ? 920 : 560` 并按 `[min_w, max_w]` 钳制；高度取 `config.panel_h` 否则扩展为 `min(96 + 20*60 + 40, max_h)`、标准为 `panel_height(count, cols, scale)`；最终钳 `[220, max_h]`。自动模式在三列阈值（1040 逻辑像素）跨过时实时切换列数并重算卡片宽度与高度。`App::panel_w()` 在 `client_w > 0` 时返回实际客户区宽，否则默认 560。
 - 消息处理：`WM_GETMINMAXINFO` 设最小宽按当前分栏取 `460`/`760`、最小高 220、最大 `max_w × max_h`；`WM_NCHITTEST` 经 `ScreenToClient` 后用 `panel_resize_hit`（6px 边缘带）返回缩放命中码，`WM_SETCURSOR` 切换对应 `IDC_SIZE*` 光标；`WM_ENTERSIZEMOVE` 记录起始尺寸，`WM_EXITSIZEMOVE` 若尺寸变化则把逻辑尺寸四舍五入写入 `config.panel_w/panel_h` 并 `save`；`WM_SIZE` 更新 `client_w/client_h` 并调 `App::on_client_resized()`（重算 `rows_visible`、钳制滚动与选中、清 hover、移动搜索编辑框、重绘）。搜索框仍由 `relayout` 定位；列表 hover/绘制按当前宽度实时重排，不缓存行坐标。
 - 扩展视图：footer 右下角「设置」左侧（间隙 6、宽 64、高 26）有「扩展 / 标准」按钮（`ui::ext_btn_rect` / `hit_ext`，hover 动作码 `(usize::MAX, 1)`）；`App::toggle_extended_view` 翻转 `config.panel_ext`、清空 `panel_w/panel_h`、保存、刷新列表并重新定位，状态栏提示「已进入扩展视图 · 拖动边缘可调整大小」/「已回到标准视图」。
 - 双栏视图（v0.8.0 #19）：
@@ -274,7 +284,7 @@ Alt+V（或预设 Alt+Q / Win+V / 自定义）→ WM_HOTKEY(HOTKEY_ID=1)
 
 主题跟随系统注册表 `AppsUseLightTheme`，`WM_SETTINGCHANGE` 时重取。`QINGTIE_FORCE_DARK` / `QINGTIE_FORCE_LIGHT` 可强制覆盖，用于验收。
 
-对比度审计（v0.7.0 #11）：`tools/contrast_audit.py` 源码解析上述两个函数中的 `rgb(r,g,b)` 令牌，核算 `PAIRS` 中 37 组前景/背景（20 文字 ≥4.5:1、9 图形 ≥3.0:1、8 装饰豁免并写明理由），`--check` 输出 `pairs=37 text=20 graphic=9 exempt=8 failures=0`；CI 构建前执行同一检查。当前为达标调整了 `scroll_bar`（浅 `rgb(130,130,134)` / 深 `rgb(135,135,140)`）、`segment_track`（浅 `rgb(236,236,238)` / 深 `rgb(44,44,46)`）、`segment_selected`（与 `selected` 同色主色蓝），过滤分段条与设置 `draw_segment` 的选中项统一用 `selected` 底 + `selected_text` 白字。完整记录见 `docs/CONTRAST.md`，新增前景/背景组合时必须同步登记到脚本 `PAIRS` 并重新生成表格块。
+对比度审计（v0.7.0 #11；v0.11.0 #32 扩充至 42 组）：`tools/contrast_audit.py` 源码解析上述两个函数中的 `rgb(r,g,b)` 令牌，当前 `PAIRS` 为 42 组（22 文字 ≥4.5:1、11 图形 ≥3.0:1、9 装饰豁免并写明理由），`--check` 输出 `pairs=42 text=22 graphic=11 exempt=9 failures=0`；CI 构建前执行同一检查。当前为达标调整了 `scroll_bar`（浅 `rgb(130,130,134)` / 深 `rgb(135,135,140)`）、`segment_track`（浅 `rgb(236,236,238)` / 深 `rgb(44,44,46)`）、`segment_selected`（与 `selected` 同色主色蓝），过滤分段条与设置 `draw_segment` 的选中项统一用 `selected` 底 + `selected_text` 白字；v0.11.0 新增选中态描边、悬停命中区与工具提示配色审计。完整记录见 `docs/CONTRAST.md`，新增前景/背景组合时必须同步登记到脚本 `PAIRS` 并重新生成表格块。
 
 ## 七、搜索
 

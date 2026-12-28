@@ -1,17 +1,17 @@
 # 验收与测试
 
-除少量 Rust 单元测试（v0.9.0 起：`secure::tests` 4 项 DPAPI 加密、`rules::tests` 6 项自定义规则、`sensitive::tests` 2 项语料库指标；v0.10.0 新增 `rich::tests` 2 项 base64 编解码，共 14 项）外，核心行为（全局热键、跨进程焦点还原、SendInput 粘贴、剪贴板多格式、窗口布局与交互）靠 Python + ctypes 驱动真实窗口、真实剪贴板、真实按键验收。
+除少量 Rust 单元测试（v0.9.0 起：`secure::tests` 4 项 DPAPI 加密、`rules::tests` 6 项自定义规则、`sensitive::tests` 2 项语料库指标；v0.10.0 新增 `rich::tests` 2 项 base64 编解码；v0.11.0 新增 `ui::tests` 9 项密度/卡高/预览/列数与工具提示、`view_shortcut_tests` 3 项视图快捷键，共 26 项）外，核心行为（全局热键、跨进程焦点还原、SendInput 粘贴、剪贴板多格式、窗口布局与交互）靠 Python + ctypes 驱动真实窗口、真实剪贴板、真实按键验收。
 
 ## 一、脚本清单
 
 | 脚本 | 作用 | 断言 |
 | --- | --- | --- |
-| `tests/automation/test_panel_v05.py` | 主回归：过滤、行内按钮、仅复制、预览、设置入口、键盘导航、Enter 直贴 | 14 项，退出码非 0 即失败 |
+| `tests/automation/test_panel_v05.py` | 主回归：过滤、行内按钮、仅复制、预览、设置入口、键盘导航、Enter 直贴；v0.11.0 起按密度自适应卡高（含文本卡 3 行 92/图片 88/文件 68 与列表最小高 220）断言 | 15 项，退出码非 0 即失败 |
 | `tests/automation/test_settings_v06.py` | 设置窗口验收（Issue #2 可滚动/缩放/尺寸记忆 + Issue #3 五组导航/断点切换/键盘切组 + Issue #4 危险操作分区与恢复默认 + Issue #5 语义统一「关闭」）：默认尺寸、侧栏与顶部标签命中、Tab/Shift+Tab/←/→ 切组、拖拽缩放与尺寸记忆、最小尺寸、滚轮/键盘/滚动条滚动、小工作区收敛、恢复默认二次确认（取消无副作用 / 确认后全字段回出厂值并即时生效）、清空确认路径 | 68 项，退出码非 0 即失败 |
 | `tests/automation/test_panel_v06.py` | 面板缩放与扩展视图验收（Issue #6）：拖拽右/下边缘、尺寸写入 `config.json` 并重启记忆、高度推导可见行数与滚轮/键盘滚动、缩放后悬停命中、扩展/标准视图切换、最小/最大约束（含 `QINGTIE_FORCE_WORK_AREA` 模拟小屏与大工作区 20 行）、恢复默认清空尺寸记忆 | 14 项，退出码非 0 即失败 |
 | `tests/automation/test_preview_v06.py` | 预览窗口验收（Issue #7）：短文本/长文本/400×500 图片/文件列表四类高度收敛、编辑后「仅复制」与「复制并粘贴」路径、Esc 不写回、提示文案与按钮名静态核对 | 9 项，退出码非 0 即失败 |
 | `tests/automation/test_hotkey_v08.py` | 快捷键预设与 Win+V 接管验收（Issue #18）：三预设点击写盘、旧热键失效/新热键呼出、Win+V 注入接管且面板保持前台、自定义录制 Alt+K、恢复默认 | 14 项，退出码非 0 即失败 |
-| `tests/automation/test_columns_v08.py` | 面板单栏/双栏验收（Issue #19）：切双栏 920×556 与 14 条可见、右列点击与悬停操作命中、↓/→/PageDown/滚轮、切回单栏、最小宽 760、双栏扩展 920×828、设置页切换、恢复默认 | 16 项，退出码非 0 即失败 |
+| `tests/automation/test_columns_v08.py` | 面板单栏/双栏/自动验收（Issue #19 + v0.11.0 #35）：手动双栏 920×556 与 14 条可见、右列点击与悬停操作命中、↓/→/PageDown/滚轮、切回单栏、最小宽 760、双栏扩展高度、设置页三段（单栏/双栏/自动）、自动模式 920 两列、恢复默认 | 17 项，退出码非 0 即失败 |
 | `tests/automation/test_position_v08.py` | 浮窗位置验收（Issue #20，v0.10.1 设置精简）：源码核对只保留「居中 / 鼠标」两段；居中/鼠标（含右边缘钳制）坐标断言、设置页写入与切回、Esc 生效、重启持久化、恢复默认居中、旧配置 `panel_pos=3` 启动退回居中 | 13 项，退出码非 0 即失败 |
 | `tests/automation/test_scrollbar_v07.py` | 自绘滚动条验收（Issue #9）：面板/短预览内容不足不显示、预览移除 `WS_VSCROLL`、面板滑块常态 6px/悬停 8px、拖拽到底/到顶、轨道上下翻页、滚轮同步、`End` 同步滚动；长文本预览 82 行（22 行/屏）拖拽、轨道翻页、滚轮 ±3 行；深色面板与长文预览截图 | 21 项，退出码非 0 即失败 |
 | `tests/automation/test_menu_v07.py` | 自绘上下文/托盘菜单验收（Issue #8）：行菜单弹出与高度（191/225 逻辑像素）、浅/深色背景与首项高亮、Esc/Enter/↑↓/End 键盘操作（置顶/仅复制/显示敏感/删除）、鼠标点预览、点击外部关闭不穿透、托盘菜单高度（243 逻辑像素）/Esc/Enter 打开轻贴、文案快捷键静态核对、原生菜单 API 已移除 | 31 项，退出码非 0 即失败 |
@@ -20,7 +20,7 @@
 | `tests/automation/test_v10_features.py` | v0.10.0 窗口形态与富文本验收：HTML Format/RTF 捕获、base64 加密落盘、原格式/纯文本胶囊切换、原格式粘贴三格式、Shift+Enter 强制纯文本、去重保留富文本、超大 HTML 跳过；设置页窗口形态三段、左侧/右侧边栏贴边全高、边缘悬停约 120ms 唤出不抢焦点、点击首张直贴、移开约 320ms 自动收起、固定/取消固定、拖内外侧竖边到 420 并写回、重启保持、切回浮窗恢复居中 560 | 46 项，退出码非 0 即失败 |
 | `tests/automation/qt_history.py` | v0.9.0 辅助模块：用 Python ctypes 按同一 entropy `qingtie.history.v1` 调 `CryptUnprotectData`，供自动化脚本读取 DPAPI 密文 `history.json`（旧明文 JSON 也兼容） | 被 `test_settings_v06.py`、`test_v09_features.py` 等引用 |
 | `tests/automation/test_dark_theme.py` | 深色主题截图（`QINGTIE_FORCE_DARK`，不改系统设置） | 无断言，人工核对 5 张截图（含设置危险操作区） |
-| `tools/contrast_audit.py` | 深浅色对比度审计（Issue #11）：解析 `Theme::light()/dark()` 实际 `rgb()`，核算 37 组（20 文字 / 9 图形 / 8 装饰豁免）WCAG AA，`--check` 有失败退出码 1 | 37 组，0 失败 |
+| `tools/contrast_audit.py` | 深浅色对比度审计（Issue #11 + v0.11.0 #32）：解析 `Theme::light()/dark()` 实际 `rgb()`，核算 42 组（22 文字 / 11 图形 / 9 装饰豁免）WCAG AA，`--check` 有失败退出码 1 | 42 组，0 失败 |
 
 依赖：Python 3.12+（3.12.10 与 3.13 均实测）、Pillow（`pip install pillow`）。
 
@@ -42,10 +42,10 @@ python tests/automation/test_v09_features.py
 python tests/automation/test_v10_features.py
 python tests/automation/test_dark_theme.py
 python tools/contrast_audit.py --check
-cargo test -- --nocapture   # 14 项 Rust 单测（需先设置 CARGO_TARGET_DIR 与 GNU self-contained PATH）
+cargo test -- --nocapture   # 26 项 Rust 单测（需先设置 CARGO_TARGET_DIR 与 GNU self-contained PATH）
 ```
 
-当前全量断言 **315 项** = 主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 浮窗位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28 + v0.9.0 新功能 41 + v0.10.0 新功能 46（2026-12-28 v0.10.2 重跑，本机 2880×1704@200%，12 个脚本一次性全部通过；运行前临时停掉占用 Alt+V 的 CopyBox，测完恢复）；另 Rust 单元测试 **14 项**全过（`sensitive::tests` 输出 `cases=43 positives=23 negatives=20 recall=100.0% exact=100.0% fpr=0.0%`），`tools/contrast_audit.py --check` 37 组 0 失败。建议每个脚本之间先 `taskkill /IM qingtie.exe /F` 并等待 ≥1 秒再启动下一轮，避免上一进程刚退出时的焦点/剪贴板竞态造成偶发失败。`test_blindspots_v13.py` 需要在管理员/高完整性终端运行（需要创建真实受限令牌轻贴与真实提权目标；详见 4.12）。`test_v09_features.py` 注意导入顺序：先 `import test_panel_v05 as b` 再 `import test_settings_v06 as s`，否则 `SendInput` 的 `argtypes` 结构体类型会被覆盖。`test_columns_v08.py` 若出现多条 `got=''` 的连续失败，先确认易源 YiYuan 是否抢占前台（见 4.13），临时退出后单跑即 16/16。
+当前全量断言 **317 项** = 主回归 15 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏/自动分栏 17 + 浮窗位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28 + v0.9.0 新功能 41 + v0.10.0 新功能 46。v0.11.0 验收记录（2026-12-28，1920×1020@125% 隔离桌面，逻辑 1536×816）：版本号升级后的最终 release 构建（2,726,400 字节，SHA-256 `57d0250c2f75df5e025a5e6fda304c12dfad8ffcd36f6614a694c69ce0eea080`）主回归 15/15 通过；同一代码在升级版本号前完成全量 12 脚本 317/317（修复旧脚本写死的 200% 坐标、42.5 像素舍入差异与可变卡片高度期望，未改产品逻辑）；Rust 单元测试 **26 项**全过（`sensitive::tests` 输出 `cases=43 positives=23 negatives=20 recall=100.0% exact=100.0% fpr=0.0%`）；`tools/contrast_audit.py --check` **42 组 0 失败**（`pairs=42 text=22 graphic=11 exempt=9 failures=0`）。历史 200% 机器记录见下文各节。建议每个脚本之间先 `taskkill /IM qingtie.exe /F` 并等待 ≥1 秒再启动下一轮，避免上一进程刚退出时的焦点/剪贴板竞态造成偶发失败。`test_blindspots_v13.py` 需要在管理员/高完整性终端运行（需要创建真实受限令牌轻贴与真实提权目标；详见 4.12）。`test_v09_features.py` 注意导入顺序：先 `import test_panel_v05 as b` 再 `import test_settings_v06 as s`，否则 `SendInput` 的 `argtypes` 结构体类型会被覆盖。`test_columns_v08.py` 若出现多条 `got=''` 的连续失败，先确认易源 YiYuan 是否抢占前台（见 4.13），临时退出后单跑即可。
 
 `test_panel_v06.py` 会在真实屏幕内：启动 25 条样本，拖面板右边缘缩窄到 480、拖下边缘缩到 3 行高，校验 `data/config.json` 写入 `panel_w/panel_h`，重启验证记忆；3 行高下滚轮 2 格后首行与选中项一致；480 宽下悬停第 2 行点「删除」命中正确；点「扩展」进入 920 宽视图并核对可见行数（本机 1440×852 逻辑工作区下为 11 行）、再点回标准；拖到最小约束 460×220、`QINGTIE_FORCE_WORK_AREA=800x600` 下最大约束 784×576；「恢复默认设置」清空面板记忆回到 560×556；`QINGTIE_FORCE_WORK_AREA=1600x1700` 下扩展达到 920×1336（20 行）并用 Home+PageDown+Enter 贴出第 21 条。`test_preview_v06.py` 用 `QINGTIE_EXE` 指向副本运行，清空 `data/` 后依次造短文本、80 行长文本、400×500 图片、2 个文件共 4 条，逐条打开预览量窗口逻辑尺寸，再分别验证「仅复制」写回不粘贴、「复制并粘贴」三处一致、Esc 不写回，并静态核对 `src/preview.rs` 文案。
 
@@ -55,7 +55,7 @@ cargo test -- --nocapture   # 14 项 Rust 单测（需先设置 CARGO_TARGET_DIR
 
 运行期间不要动鼠标键盘。脚本会结束正在运行的 `qingtie.exe`，并清空其同目录 `data\history.json` 与 `data\images`，不要指向存有真实历史的 exe。
 
-## 二、主回归覆盖的 14 项
+## 二、主回归覆盖的 15 项
 
 1. 面板窗口存在
 2. Alt+V 呼出
@@ -71,6 +71,7 @@ cargo test -- --nocapture   # 14 项 Rust 单测（需先设置 CARGO_TARGET_DIR
 12. footer 设置按钮打开设置
 13. Enter 直贴回归（内容真的进了目标编辑区）
 14. 粘贴后面板已隐藏
+15. 卡片高度按密度与内容自适应（v0.11.0：文本 5 行高 436、图片单行 228、文件单行不低于最小高度 220）
 
 键盘导航（Tab/Shift+Tab、Home/End、Ctrl+Tab/Ctrl+Shift+Tab、PageUp/PageDown、F1）由脚本触发并截图，需人工核对 `v05_10_end`、`v05_11_tab2`、`v05_12_ctrlshifttab`、`v05_13_f1_help`。
 

@@ -1,6 +1,6 @@
 # 轻贴 QingTie · 任务交接书
 
-交接日期：2026-12-28　　当前版本：v0.10.2（代码 commit `0324001`，文档 commit `cbe0bbd`，发布记录 commit 见最新 `git log -1`；GitHub Release v0.10.2：https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.2 ；v0.10.1 Release：https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.1 ）　　仓库：https://github.com/dy377794249-png/qingtie
+交接日期：2026-12-28　　当前版本：v0.11.0（代码与测试 commit `998e0a9`，文档 commit 见最新 `git log -1`；GitHub Release v0.11.0：https://github.com/dy377794249-png/qingtie/releases/tag/v0.11.0 ；v0.10.2 Release：https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.2 ）　　仓库：https://github.com/dy377794249-png/qingtie
 
 本文件是接手人的唯一入口。读完本文即可开始开发；细节分别落在 `ROADMAP.md`（要做什么）、`CONTRIBUTING.md`（怎么做）、`docs/ARCHITECTURE.md`（代码怎么组织）、`docs/TESTING.md`（怎么验收）。GitHub Issues 与里程碑是任务状态的唯一权威来源，本文与 ROADMAP 只描述规格，不重复维护进度。
 
@@ -26,14 +26,14 @@
 
 | 项 | 值 |
 | --- | --- |
-| 最新版本 | **v0.10.2**（代码 commit `0324001`，文档 commit `cbe0bbd`，发布记录 commit 见最新 `git log -1`）；GitHub Release v0.10.2 已发布（tag `v0.10.2` 指向 `cbe0bbd`，资产 qingtie.exe 2,705,920 字节、sha256 与本地一致，下载复算哈希一致）；v0.10.1 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.1 ，v0.10.0 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.0 |
-| 发布件 | GitHub Release v0.10.2 资产 `qingtie.exe` 与当前 `dist/qingtie.exe`（版本号 0.10.2）一致：2,705,920 字节；v0.10.1 发布件 2,705,408 字节 |
-| SHA-256 | 当前 dist：`75fae80ef288ad4e8a26b12eca13d99e0220910b7e768933ebbcf1df0a879d3a`；v0.10.1：`752ca4bd72c9f7422526657a2b25772250000707a7c477714b621583bf5b52f9`；v0.10.0：`362a58a79238eff92f2addce6dab1a6a68d5348ac2d347bcd94dd29d997b57d1` |
-| 源码规模 | 13 个模块，约 11,895 行 Rust（v0.10.2 `ui.rs` 1663；其余 `main.rs` 3194、`clipboard.rs` 422、`model.rs` 1208、`settings.rs` 1907 等） |
+| 最新版本 | **v0.11.0**（代码与测试 commit `998e0a9`，文档 commit 见最新 `git log -1`）；GitHub Release v0.11.0 已发布（tag `v0.11.0`，资产 `qingtie.exe` 2,726,400 字节、SHA-256 与本地一致）；历史版本 v0.10.2 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.2 ，v0.10.1 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.1 |
+| 发布件 | GitHub Release v0.11.0 资产 `qingtie.exe` 与当前 `dist/qingtie.exe`（版本号 0.11.0）一致：2,726,400 字节；v0.10.2 发布件 2,705,920 字节 |
+| SHA-256 | 当前 dist：`57d0250c2f75df5e025a5e6fda304c12dfad8ffcd36f6614a694c69ce0eea080`；v0.10.2：`75fae80ef288ad4e8a26b12eca13d99e0220910b7e768933ebbcf1df0a879d3a`；v0.10.1：`752ca4bd72c9f7422526657a2b25772250000707a7c477714b621583bf5b52f9` |
+| 源码规模 | 13 个模块，约 13,777 行 Rust（v0.11.0：`ui.rs` 2798、`main.rs` 3573、`settings.rs` 1979、`model.rs` 1275、`preview.rs` 963、`menu.rs` 697、`rulesdlg.rs` 776 等） |
 | 依赖 | windows 0.61.3、serde/serde_json、pinyin 0.11、winreg 0.56、image 0.25（png+jpeg）、regex 1；DPAPI 走 `#[link(name="crypt32")]` FFI，v0.10.0 富文本 base64 为自实现，均无新增 crate |
-| 工作区状态 | v0.10.2 代码、测试、文档与截图已提交并推送（代码 commit `0324001`，文档 commit `cbe0bbd`，发布记录见最新 `git log -1`）；`main` 干净；`tag v0.10.2` 与 GitHub Release 已发布并校验；CI build 成功：https://github.com/dy377794249-png/qingtie/actions/runs/52276113539 |
-| 自动化验收 | **315 项断言全通过**：主回归 14 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏 16 + 浮窗位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28 + v0.9.0 新功能 41 + v0.10.0 新功能 46（2026-12-28，v0.10.2 构建，本机 2880×1704@200%，12 个脚本一次性全部通过，无抖动重跑；运行前临时停掉占用 Alt+V 的 CopyBox，跑完已恢复启动）；Rust 单测 **14 项**全过；`tools/contrast_audit.py --check` 37 组 0 失败 |
-| 未完成任务 | #13 已关闭；#14–#17 已实现、推送并关闭；#10 已取消；交接总览 #1 保持开启。v0.10.0–v0.10.2 用户新增需求（左右侧边栏、富文本原格式、浮窗位置精简、置顶图标重绘）已实现并发布（未单独建 Issue）。待产品决策：多显示器与 DPI 混合，以及 CopyBox 的其它能力（OCR、常用短语、钉屏、局域网快传、主题材质，未纳入），见 ROADMAP 末尾 |
+| 工作区状态 | v0.11.0 代码、测试、文档与截图已提交并推送（代码与测试 commit `998e0a9`，文档 commit 见最新 `git log -1`）；`main` 干净；`tag v0.11.0` 与 GitHub Release 已发布并校验；CI 相关说明见 `.github/workflows/build.yml` |
+| 自动化验收 | **317 项断言全通过**：主回归 15 + 设置 68 + 面板缩放/扩展 14 + 预览 9 + 快捷键预设/Win+V 14 + 双栏/自动分栏 17 + 浮窗位置 13 + 自绘滚动条 21 + 自绘菜单 31 + 验收盲区 28 + v0.9.0 新功能 41 + v0.10.0 新功能 46（2026-12-28，v0.11.0 代码，1920×1020@125% 隔离桌面，逻辑 1536×816；12 个脚本分 4 批跑完，全绿；版本号升级后的最终 release 构建主回归 15/15 复验通过）；Rust 单测 **26 项**全过；`tools/contrast_audit.py --check` **42 组 0 失败** |
+| 未完成任务 | #13 已关闭；#14–#17 已实现、推送并关闭；#10 已取消；交接总览 #1 保持开启。v0.11.0 按 Apple Design 审查报告完成 #30 / #36 / #31 / #32 / #33 / #35 六项界面改进与 #34 回归发布（#34 可关闭）；待产品决策：多显示器与 DPI 混合，以及 CopyBox 的其它能力（OCR、常用短语、钉屏、局域网快传、主题材质，未纳入），见 ROADMAP 末尾 |
 
 版本演进：
 
@@ -51,6 +51,7 @@
 | v0.10.0 | `a40687d` | 窗口形态：浮窗 / 左侧边栏 / 右侧边栏（贴边全高、边缘悬停唤出不抢焦点、移开自动收起、固定、拖宽 300–560）；富文本格式（捕获 HTML Format / RTF、随 DPAPI 历史保存、状态胶囊切换原格式/纯文本、`Shift+Enter` 强制纯文本） |
 | v0.10.1 | `9d4d940` | 设置精简：窗口形态已有左右侧边栏后，移除「浮窗位置」里重复的「左侧 / 右侧」两段，只保留「居中 / 鼠标」（每段宽 64 与列表分栏对齐）；旧配置 `panel_pos=2/3` 启动退回居中；`reposition` 仅保留 0/1 两分支 |
 | v0.10.2 | `0324001` | 置顶图标重绘：`ui::draw_action_icon` 分支 0 由像「♀ / 棒棒糖」的圆头+竖线+横杠改为常规竖直图钉轮廓（宽圆帽 7.2×2.3、细颈 4.8、宽底座 9.2×1.7、底部针尖，整体约 9.2×14.5，1.5 描边）；行内悬停四按钮与右键菜单 `Icon::Pin` 同步生效，命中区与置顶逻辑不变 |
+| v0.11.0 | `998e0a9` | 按 Apple Design 审查报告重构主面板：卡片密度三档与自适应卡高（#30）、视图开关快捷键/菜单/侧边栏入口（#36）、内容差异化预览（#31）、选中态与悬停命中区/对比度（#32）、底栏减负与 450ms 工具提示（#33）、自适应 1/2/3 列与卡片宽度（#35）；测试脚本 DPI/可变卡高适配与版本号升级（#34） |
 
 ## 三、第一天要跑通的事
 
@@ -116,7 +117,7 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 | `App::clear_all_with_confirm` / `App::restore_defaults_with_confirm` | main.rs | 两个危险操作的二次确认与执行（`restore_defaults_with_confirm` 会取消录制、恢复暂停、`Config::default()` + `save`、重注册热键、`store.configure` 按默认上限 prune、刷新面板与托盘，不改开机自启） |
 | `menu::open` / `activate` / `dismiss` / `menu_proc` / `WM_MENU_DONE` | menu.rs / main.rs | v0.7 #8：自绘 `QingTieMenu` 弹窗；`activate` 记录 `menu_pending`、隐藏菜单、恢复主面板焦点后 `PostMessage(WM_MENU_DONE)`；主窗口 `execute_menu_cmd` 派发置顶/仅复制/删除/预览/显示敏感/队列与托盘打开/暂停/清空/设置/关于/退出 |
 | `ui::panel_scrollbar` / `scrollbar_geom` / `scrollbar_hit` / `draw_scrollbar` / `panel_scroll_hit` | ui.rs / main.rs | v0.7 #9：自绘滚动条（常态 6 / 悬停拖拽 8 逻辑像素），面板轨道宽 `SCROLLBAR_RAIL_W=8.0`，`panel_scroll_hit` 排除最外侧 3 逻辑像素保留右边缘缩放；预览按 EDIT 实际行高计算一屏行数 |
-| `tools/contrast_audit.py` / `docs/CONTRAST.md` | tools/ / docs/ | v0.7 #11：解析 `Theme::light()/dark()` 的实际 `rgb()`，审计 37 组（20 文字 / 9 图形 / 8 豁免），`--check` 为 0 失败；CI 构建前执行 |
+| `tools/contrast_audit.py` / `docs/CONTRAST.md` | tools/ / docs/ | v0.7 #11 起：解析 `Theme::light()/dark()` 的实际 `rgb()`，审计 42 组（22 文字 / 11 图形 / 9 豁免，v0.11.0 #32 扩充），`--check` 为 0 失败；CI 构建前执行 |
 | `App::queue_load` / `App::queue_save` | main.rs | v0.9 #14：`data/queue.json` 只存有序历史 id 数组；启动按 id 从历史重建并过滤失效 id；增删/贴出/删除历史/清理/清空历史同步落盘 |
 | `secure::encode_history` / `decode_history` | secure.rs | v0.9 #15：DPAPI 当前用户 + entropy `qingtie.history.v1`，密文 = `QTHISTE1` + `CryptProtectData`，读取兼容旧明文；`Store::open/save` 接入 |
 | `rulesdlg::open` / `hide` / `rules_proc` | rulesdlg.rs | v0.9 #16：`QingTieRules` 规则窗口（列表 5 行、关键词/标签原生 EDIT、自动置顶/启用复选、新建/删除/保存修改/关闭），设置「内容处理」组「管理…」与整行均可打开 |
@@ -187,6 +188,13 @@ cp "$CARGO_TARGET_DIR/release/qingtie.exe" dist/qingtie.exe
 - 测试：`test_position_v08.py` 重写为 13 项并全部通过——源码静态核对只有「居中 / 鼠标」两段且 `seg_pos: [RECT; 2]`；默认居中；鼠标坐标与右边缘钳制；设置页写入/切回；重启保持；恢复默认居中；旧配置 `panel_pos=3` 启动退回居中。旧截图 `v08_pos_03_left.png`、`v08_pos_04_right.png` 删除，新增 `v08_pos_03_legacy_centered.png`；重拍设置相关截图（`v08_hotkey_01/02/03/05`、`v08_cols_06`、`v08_pos_00/01/02/05`、`v10_settings_window_mode_left`）。
 - 验收与发布：Rust 单测 14/14；全量 12 个自动化脚本 315 项通过（首轮主回归 Enter 直贴与预览「复制并粘贴」各 1 项因焦点/粘贴时序抖动失败，单跑复验分别 14/14、9/9 通过；其余脚本一次通过）；`tools/contrast_audit.py --check` 37 组 0 失败。版本号 `0.10.0 → 0.10.1`；`dist/qingtie.exe` 2,705,408 字节，sha256 `752ca4bd72c9f7422526657a2b25772250000707a7c477714b621583bf5b52f9`；`C:\Users\MechRevo\qtest\qingtie.exe` 同哈希。README / ROADMAP / HANDOFF / ARCHITECTURE / TESTING / screenshots README 已同步。
 
+### 已完成 · v0.11.0（按 Apple Design 审查报告改版，2026-12-28）
+
+- 背景：用户重装 apple-design 技能后要求重新审查主面板 UI，并对照 CopyBox 的卡片密度/窗口形态/预览能力。审查报告拆出 #30 / #36 / #31 / #32 / #33 / #35 六项界面改进，外加 #34 回归、截图、文档与发布收尾。
+- 功能（提交链 `dcee3de` #30 → `c18420b` #36 → `295d0b4` #31 → `51a8038` #32 → `cb0a998` #33 → `3be07e0` #35 → `998e0a9` #34）：卡片密度三档（舒适/紧凑/单行，`config.panel_density`）与按类型/行数自适应卡高；`Ctrl+Shift+D/L/E` 视图快捷键、行右键/托盘菜单密度项、浮窗与侧边栏密度按钮；内容差异化预览（图片缩略图、文本 1–3 行摘要、文件类型块与目录摘要）；选中态描边+底色、行内按钮命中区 32 逻辑像素；浮窗底栏精简为密度/分栏/扩展/设置四个 52×28 按钮与 450ms 工具提示；分栏改「单栏/双栏/自动」三段，自动模式 760 以下 1 列、760–1039 两列、1040 以上三列，卡片宽度随列数均分。
+- 测试脚本适配（不改产品逻辑）：修复旧脚本写死 200% 坐标、`round(42.5)` Python 银行家舍入与 Rust `round` 半入差异、可变卡片高度与 220 最小面板高期望；`test_v10_features.py` 侧边栏段改按实际 DPI 计算工作区逻辑尺寸，并修正其返回值误用 `b.FAIL` 导致失败也退出 0 的问题。
+- 验收与发布：全量 12 个自动化脚本 **317/317** 通过（15+68+14+9+14+17+13+21+31+28+41+46，125% 隔离桌面）；`cargo test` **26/26**；`contrast_audit.py --check` **42 组 0 失败**；最终 release 构建主回归 15/15。版本 `0.10.2 → 0.11.0`；`dist/qingtie.exe` 2,726,400 字节，SHA-256 `57d0250c2f75df5e025a5e6fda304c12dfad8ffcd36f6614a694c69ce0eea080`；15 张 v0.11 截图入库 `docs/screenshots/v11_*.png`；README / ROADMAP / HANDOFF / ARCHITECTURE / TESTING / CONTRIBUTING / screenshots README 已同步；代码与测试 commit `998e0a9`，文档 commit 见最新 `git log -1`。
+
 ### 已完成 · v0.10.2（置顶图标重绘为常规图钉，2026-12-28）
 
 - 背景：用户反馈行内操作按钮的第一个「置顶」标识看着奇怪、不像常规置顶符号。排查 `ui.rs::draw_action_icon` 分支 0 原为「圆头 + 竖线 + 横杠」，在 24px 按钮里像女符号「♀」或棒棒糖；行内悬停按钮与右键菜单 `Icon::Pin` 共用该函数，两处一起受影响。
@@ -252,7 +260,7 @@ UI 必须遵守 apple-design skill 的规则，来源 https://github.com/dickwu/
 - 设计约束（v0.8 起）：单栏默认 560×556（7 行）、最小 460×220、宽上限 1100、扩展 920 宽最多 20 行；双栏默认 920×556（7 行×2 列）、最小宽 760、列间隙 8、双栏扩展 920×828（11 行×2 列）；预览窗宽 740、高 240–560 自适应；按钮名统一「仅复制」「复制并粘贴」「关闭」。（v0.10 起）侧边栏默认宽 360（300–560）、贴所选屏幕侧边全高、固定单栏；右侧边栏 footer 的「设置 / 固定」移到左下角避开系统输入法浮条；富文本状态胶囊文案固定为「原格式」/「纯文本」，点击切换且不触发粘贴。
 - 无入场动画；不透明表面 + 1px 描边 + 圆角，不用毛玻璃。
 - 状态一律用文字胶囊，不能只靠颜色区分。
-- 主题令牌集中在 `ui::Theme::light()` / `dark()`，不要在绘制代码里散落硬编码颜色；改令牌必须跑 `python tools/contrast_audit.py --check` 并同步 `docs/CONTRAST.md`（37 组 AA 校验）。
+- 主题令牌集中在 `ui::Theme::light()` / `dark()`，不要在绘制代码里散落硬编码颜色；改令牌必须跑 `python tools/contrast_audit.py --check` 并同步 `docs/CONTRAST.md`（42 组 AA 校验）。
 - 设置窗口重构须按 `references/hig/settings.md` 的桌面端分组导航范式，不是简单加几个标题。
 - 窗口须随尺寸流畅适配（`references/hig/windows.md`），固定尺寸不可滚动的做法已被判定为缺陷。
 
@@ -260,14 +268,14 @@ UI 必须遵守 apple-design skill 的规则，来源 https://github.com/dickwu/
 
 改完任何 UI 或交互，必须跑 `tests/automation/` 下的回归脚本并核对截图，方法见 `docs/TESTING.md`。发布流程（构建 → 替换 dist → commit/push → `gh release create`）见 `CONTRIBUTING.md`。
 
-发布前检查：`dist/data` 测试残留已清、版本号已升、README 功能与快捷键表已同步、已知限制已更新、SHA-256 已记录进 Release 说明（当前 dist 为 v0.10.2：2,705,920 字节，sha256 `75fae80ef288ad4e8a26b12eca13d99e0220910b7e768933ebbcf1df0a879d3a`）。v0.10.2 Release 已发布并上传 `qingtie.exe`（https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.2）；v0.10.1 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.1；v0.10.0 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.0；v0.9.0 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.9.0；v0.6.0–v0.8.0 未单独打 tag，其改动已包含在 v0.9.0 中。
+发布前检查：`dist/data` 测试残留已清、版本号已升、README 功能与快捷键表已同步、已知限制已更新、SHA-256 已记录进 Release 说明（当前 dist 为 v0.11.0：2,726,400 字节，SHA-256 `57d0250c2f75df5e025a5e6fda304c12dfad8ffcd36f6614a694c69ce0eea080`）。v0.11.0 Release 已发布并上传 `qingtie.exe`（https://github.com/dy377794249-png/qingtie/releases/tag/v0.11.0）；v0.10.2 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.2；v0.10.1 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.1；v0.10.0 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.10.0；v0.9.0 Release 见 https://github.com/dy377794249-png/qingtie/releases/tag/v0.9.0；v0.6.0–v0.8.0 未单独打 tag，其改动已包含在 v0.9.0 中。
 
 ## 九、接手人第一天 checklist
 
 - [ ] 克隆仓库，按第三节跑通构建与直贴
 - [ ] 读 `docs/ARCHITECTURE.md`，重点看粘贴链路与消息处理
-- [ ] 跑一遍 `tests/automation/test_panel_v05.py`（主回归 14 项），再跑 `test_settings_v06.py`、`test_panel_v06.py`、`test_preview_v06.py`、`test_hotkey_v08.py`、`test_columns_v08.py`、`test_position_v08.py`、`test_scrollbar_v07.py`、`test_menu_v07.py`、`test_blindspots_v13.py`（管理员/高完整性终端运行）、`test_v09_features.py`（v0.9.0，41 项）、`test_v10_features.py`（v0.10.0，46 项）确认 315 项断言全通过（`test_hotkey_v08.py` 与 `test_columns_v08.py` 前临时退出易源 YiYuan，测完恢复；若主回归/预览首轮粘贴项偶发失败，先单跑复验排除焦点抖动）；跑 `cargo test -- --nocapture` 确认 14 项 Rust 单测全过；运行 `python tools/contrast_audit.py --check` 确认 37 组 0 失败
-- [ ] 读 `ROADMAP.md` 与 GitHub Issues：v0.6.0 / v0.7.0 / v0.8.0 / v0.9.0 / v0.10.0 / v0.10.1 / v0.10.2 均已完成；待决策只剩多显示器与 DPI 混合、CopyBox 其它能力（OCR/常用短语/钉屏/局域网快传/主题材质，未纳入）与交接总览 #1
+- [ ] 跑一遍 `tests/automation/test_panel_v05.py`（主回归 15 项），再跑 `test_settings_v06.py`、`test_panel_v06.py`、`test_preview_v06.py`、`test_hotkey_v08.py`、`test_columns_v08.py`、`test_position_v08.py`、`test_scrollbar_v07.py`、`test_menu_v07.py`、`test_blindspots_v13.py`（管理员/高完整性终端运行）、`test_v09_features.py`（v0.9.0，41 项）、`test_v10_features.py`（v0.10.0，46 项）确认 317 项断言全通过（`test_hotkey_v08.py` 与 `test_columns_v08.py` 前临时退出易源 YiYuan，测完恢复；若主回归/预览首轮粘贴项偶发失败，先单跑复验排除焦点抖动）；跑 `cargo test -- --nocapture` 确认 26 项 Rust 单测全过；运行 `python tools/contrast_audit.py --check` 确认 42 组 0 失败
+- [ ] 读 `ROADMAP.md` 与 GitHub Issues：v0.6.0 / v0.7.0 / v0.8.0 / v0.9.0 / v0.10.0 / v0.10.1 / v0.10.2 / v0.11.0 均已完成；待决策只剩多显示器与 DPI 混合、CopyBox 其它能力（OCR/常用短语/钉屏/局域网快传/主题材质，未纳入）与交接总览 #1
 - [ ] 在交接总览 Issue 下留言确认接手，并更新自己的开发环境信息
 
 ## 十、资料索引
@@ -278,7 +286,7 @@ UI 必须遵守 apple-design skill 的规则，来源 https://github.com/dickwu/
 | 开发、构建、提交、发布规范 | `CONTRIBUTING.md` |
 | 架构、数据结构、决策记录、坑清单 | `docs/ARCHITECTURE.md` |
 | 自动化验收方法与踩坑 | `docs/TESTING.md` |
-| 深浅色对比度审计报告（37 组） | `docs/CONTRAST.md` |
+| 深浅色对比度审计报告（42 组） | `docs/CONTRAST.md` |
 | 对比度审计脚本 | `tools/contrast_audit.py` |
 | 回归脚本 | `tests/automation/`（v0.9 新增 `test_v09_features.py`、`qt_history.py`；v0.10 新增 `test_v10_features.py`） |
 | 敏感识别语料库 | `tests/fixtures/sensitive_corpus.json`（43 条合成样本） |

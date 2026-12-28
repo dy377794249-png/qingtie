@@ -76,16 +76,16 @@ release profile 为体积优先：`opt-level = "z"`、`lto = true`、`codegen-un
 
 ## 三、测试
 
-除 v0.9.0 起的少量 Rust 单测（DPAPI 加密、自定义规则、敏感识别语料库、v0.10.0 富文本 base64 编解码，共 14 项）外，核心行为验收靠 Python + ctypes 驱动真实窗口与剪贴板。脚本在 `tests/automation/`，方法与踩坑见 `docs/TESTING.md`。
+除少量 Rust 单测（v0.9.0 起：DPAPI 加密 4、自定义规则 6、敏感识别语料库 2、富文本 base64 2；v0.11.0 新增 UI 几何/密度/自适应分栏/内容预览/工具提示 9 项与视图快捷键 3 项，共 26 项）外，核心行为验收靠 Python + ctypes 驱动真实窗口与剪贴板。脚本在 `tests/automation/`，方法与踩坑见 `docs/TESTING.md`。
 
 ```bash
 pip install pillow
-python tests/automation/test_panel_v05.py     # 主回归，14 项断言
+python tests/automation/test_panel_v05.py     # 主回归，15 项断言（v0.11.0 新增文本卡 3 行高度断言）
 python tests/automation/test_settings_v06.py  # 设置窗口，68 项断言
 python tests/automation/test_panel_v06.py     # 面板缩放/扩展视图，14 项断言
 python tests/automation/test_preview_v06.py   # 预览窗口高度自适应与文案，9 项断言
 python tests/automation/test_hotkey_v08.py    # 快捷键预设与 Win+V 接管，14 项断言
-python tests/automation/test_columns_v08.py   # 面板单栏/双栏，16 项断言
+python tests/automation/test_columns_v08.py   # 面板单栏/双栏/自动与 1/2/3 列，17 项断言
 python tests/automation/test_position_v08.py  # 面板呼出位置，13 项断言
 python tests/automation/test_scrollbar_v07.py # 自绘滚动条，21 项断言
 python tests/automation/test_menu_v07.py      # 自绘上下文/托盘菜单，31 项断言
@@ -93,15 +93,15 @@ python tests/automation/test_blindspots_v13.py # 验收盲区（管理员窗口/
 python tests/automation/test_v09_features.py  # v0.9.0 加密/队列持久化/自定义规则，41 项断言
 python tests/automation/test_v10_features.py  # v0.10.0 富文本与左/右侧边栏，46 项断言
 python tests/automation/test_dark_theme.py    # 深色主题截图
-python tools/contrast_audit.py --check        # 37 组对比度，0 失败
-cargo test -- --nocapture                     # 14 项 Rust 单测（DPAPI 4 / 自定义规则 6 / 敏感语料 2 / 富文本 2）
+python tools/contrast_audit.py --check        # 42 组对比度（文字 22 / 图形 11 / 豁免 9），0 失败
+cargo test -- --nocapture                     # 26 项 Rust 单测（DPAPI 4 / 自定义规则 6 / 敏感语料 2 / 富文本 2 / UI 与视图快捷键 12）
 ```
 
-合计 315 项断言 + 14 项 Rust 单测 + 37 组对比度审计（`test_blindspots_v13.py` 的 28 项含真实管理员窗口与真实资源管理器，需在管理员/高完整性终端运行）。脚本之间先结束 `qingtie.exe` 并等待 ≥1 秒再跑下一个，减少焦点/剪贴板竞态（见 `docs/TESTING.md` 4.7）。注意本机后台工具可能占用 `F1` / `Alt+Q` / `Ctrl+Alt+C` 等全局热键或抢占前台焦点（见 4.13；`test_columns_v08.py` 在易源 YiYuan 运行时可能因前台被抢导致直贴断言失败，临时停掉易源即通过），跑快捷键/主回归前先关闭占用程序。自动化读 `history.json` 需用 `tests/automation/qt_history.py` 的 DPAPI 解密辅助，不要直接 `json.loads`。
+合计 317 项断言 + 26 项 Rust 单测 + 42 组对比度审计（`test_blindspots_v13.py` 的 28 项含真实管理员窗口与真实资源管理器，需在管理员/高完整性终端运行）。脚本按当前机器 DPI 动态计算逻辑坐标（v0.11.0 #34 已在 125% / 逻辑 1536×816 环境全量通过；旧文档中的 200% 坐标说明为 v0.10.2 历史记录）。脚本之间先结束 `qingtie.exe` 并等待 ≥1 秒再跑下一个，减少焦点/剪贴板竞态（见 `docs/TESTING.md` 4.7）。注意本机后台工具可能占用 `F1` / `Alt+Q` / `Ctrl+Alt+C` 等全局热键或抢占前台焦点（见 4.13；`test_columns_v08.py` 在易源 YiYuan 运行时可能因前台被抢导致直贴断言失败，临时停掉易源即通过），跑快捷键/主回归前先关闭占用程序。自动化读 `history.json` 需用 `tests/automation/qt_history.py` 的 DPAPI 解密辅助，不要直接 `json.loads`。
 
 规则：
 
-- 改 UI 几何、命中判定、快捷键、粘贴链路，必须跑主回归并核对截图；改双栏布局必跑 `test_columns_v08.py`，改快捷键预设必跑 `test_hotkey_v08.py`，改呼出位置必跑 `test_position_v08.py`，改滚动条或面板缩放必跑 `test_scrollbar_v07.py` 与 `test_panel_v06.py`，改右键/托盘菜单必跑 `test_menu_v07.py`，改窗口形态/侧边栏/富文本胶囊必跑 `test_v10_features.py` 与 `test_settings_v06.py`（通用组 7 行布局）。
+- 改 UI 几何、命中判定、快捷键、粘贴链路，必须跑主回归并核对截图；改双栏布局必跑 `test_columns_v08.py`，改快捷键预设必跑 `test_hotkey_v08.py`，改呼出位置必跑 `test_position_v08.py`，改滚动条或面板缩放必跑 `test_scrollbar_v07.py` 与 `test_panel_v06.py`，改右键/托盘菜单必跑 `test_menu_v07.py`，改窗口形态/侧边栏/富文本胶囊必跑 `test_v10_features.py` 与 `test_settings_v06.py`（通用组 7 行布局）；v0.11.0 起改卡片密度、内容预览、底栏按钮、工具提示或自适应列数，必跑 `cargo test`、`test_columns_v08.py`、`test_panel_v05.py` 与 `test_settings_v06.py`。
 - 改 `history.json` / 队列 / 自动规则 / 敏感识别，必跑 `cargo test -- --nocapture` 与 `test_v09_features.py`；改富文本捕获/存储/粘贴必跑 `cargo test` 与 `test_v10_features.py`；改落盘格式或敏感语料需同步更新 `qt_history.py`、旧脚本读取历史的 helper 与 `tests/fixtures/sensitive_corpus.json` 指标。
 - 改主题令牌，必须跑 `python tools/contrast_audit.py --check` 并同步 `docs/CONTRAST.md`，再跑深色脚本，浅色深色都要看。
 - 新增交互必须补断言，不能只靠肉眼。

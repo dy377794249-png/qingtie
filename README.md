@@ -130,15 +130,15 @@ export CARGO_TARGET_DIR=C:/Users/<你>/qingtie-target
 | 文档 | 内容 |
 | --- | --- |
 | [HANDOFF.md](HANDOFF.md) | 交接总览：现状、边界、代码地图、未完成工作、坑清单 |
-| [ROADMAP.md](ROADMAP.md) | v0.6.0–v0.10.0 逐项规格与验收标准 |
+| [ROADMAP.md](ROADMAP.md) | v0.6.0–v0.11.0 逐项规格与验收标准 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 环境、构建、测试、提交、发布流程 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构、数据结构、核心链路、决策记录 |
 | [docs/TESTING.md](docs/TESTING.md) | 自动化验收方法与踩坑 |
-| [docs/screenshots/](docs/screenshots/) | v0.5.0 实拍 + v0.6.0 设置、面板缩放/扩展视图与预览窗口 + v0.7.0 自绘滚动条与菜单 + v0.8.0 快捷键预设、双栏与呼出位置 + v0.9.0 加密/队列持久化/自定义规则 + v0.10.0 富文本与侧边栏参考图 |
+| [docs/screenshots/](docs/screenshots/) | v0.5.0 实拍 + v0.6.0 设置、面板缩放/扩展视图与预览窗口 + v0.7.0 自绘滚动条与菜单 + v0.8.0 快捷键预设、双栏与呼出位置 + v0.9.0 加密/队列持久化/自定义规则 + v0.10.0 富文本与侧边栏参考图 + v0.11.0 密度三档、内容差异化预览、选中态、底栏与自适应列数 |
 | [tests/automation/](tests/automation/) | 回归脚本（Python + ctypes） |
 | [tests/fixtures/sensitive_corpus.json](tests/fixtures/sensitive_corpus.json) | 敏感识别合成语料库（43 条，含正/负例） |
 
-任务看板见 [Issues](https://github.com/dy377794249-png/qingtie/issues) 与里程碑 v0.6.0、v0.7.0、v0.8.0、v0.9.0、v0.10.0、v0.10.1、v0.10.2。
+任务看板见 [Issues](https://github.com/dy377794249-png/qingtie/issues) 与里程碑 v0.6.0、v0.7.0、v0.8.0、v0.9.0、v0.10.0、v0.10.1、v0.10.2、v0.11.0。
 
 ## 目录
 
