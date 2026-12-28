@@ -105,6 +105,9 @@ pub struct Config {
     /// 侧边栏宽度（逻辑像素）；0 表示默认 360，范围 300–560
     #[serde(default)]
     pub sidebar_w: u32,
+    /// UI 配置版本：0/缺省 = 旧版（保存了旧版面板/设置窗尺寸），2 = 已迁移到 v0.12 新默认尺寸
+    #[serde(default)]
+    pub ui_revision: u32,
 }
 
 fn default_panel_cols() -> u32 {
@@ -134,6 +137,7 @@ impl Default for Config {
             panel_pos: 0,
             window_mode: 0,
             sidebar_w: 0,
+            ui_revision: 2,
         }
     }
 }
@@ -188,6 +192,16 @@ impl Config {
         }
         if cfg.sidebar_w != 0 && !(300..=560).contains(&cfg.sidebar_w) {
             cfg.sidebar_w = 0;
+        }
+        // v0.12.0-beta.2：旧版保存的面板 / 设置窗记忆尺寸随新默认布局作废，清零回到新默认尺寸；
+        // 迁移到 revision 2 后用户手动调整仍会正常写入并记住，不会再次重置。
+        if cfg.ui_revision < 2 {
+            cfg.settings_w = 0;
+            cfg.settings_h = 0;
+            cfg.panel_w = 0;
+            cfg.panel_h = 0;
+            cfg.ui_revision = 2;
+            cfg.save(dir);
         }
         cfg
     }
@@ -1272,4 +1286,73 @@ pub fn ensure_data_dir() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("data"));
     let _ = fs::create_dir_all(fallback.join("images"));
     fallback
+}
+
+#[cfg(test)]
+mod config_migration_tests {
+    use super::*;
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let mut d = std::env::temp_dir();
+        d.push(format!("qingtie_cfg_mig_{}_{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn old_config_sizes_reset_on_load() {
+        let dir = tmp_dir("old");
+        // 旧配置：无 ui_revision，且保存了旧版面板 / 设置窗尺寸
+        let json = r#"{
+            "settings_w": 660,
+            "settings_h": 540,
+            "panel_w": 560,
+            "panel_h": 400
+        }"#;
+        fs::write(dir.join("config.json"), json).unwrap();
+
+        let cfg = Config::load(&dir);
+        assert_eq!(cfg.ui_revision, 2);
+        assert_eq!(cfg.settings_w, 0);
+        assert_eq!(cfg.settings_h, 0);
+        assert_eq!(cfg.panel_w, 0);
+        assert_eq!(cfg.panel_h, 0);
+
+        // 迁移结果已落盘，再次读取版本号仍是 2、尺寸保持清零
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(saved["ui_revision"], serde_json::json!(2));
+        let again = Config::load(&dir);
+        assert_eq!(again.settings_w, 0);
+        assert_eq!(again.panel_w, 0);
+    }
+
+    #[test]
+    fn saved_size_kept_after_revision_two() {
+        let dir = tmp_dir("keep");
+        // 已是 revision 2 的配置：手动尺寸应被保留，二次加载不被重置
+        let json = r#"{
+            "ui_revision": 2,
+            "settings_w": 800,
+            "settings_h": 600,
+            "panel_w": 620,
+            "panel_h": 480
+        }"#;
+        fs::write(dir.join("config.json"), json).unwrap();
+
+        let mut cfg = Config::load(&dir);
+        assert_eq!(cfg.settings_w, 800);
+        assert_eq!(cfg.panel_w, 620);
+
+        // 模拟用户再次手动调整后保存
+        cfg.settings_w = 820;
+        cfg.save(&dir);
+        let again = Config::load(&dir);
+        assert_eq!(again.settings_w, 820);
+        assert_eq!(again.settings_h, 600);
+        assert_eq!(again.panel_w, 620);
+        assert_eq!(again.panel_h, 480);
+        assert_eq!(again.ui_revision, 2);
+    }
 }

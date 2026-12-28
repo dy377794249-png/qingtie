@@ -20,7 +20,9 @@
 
 注意：
     - 脚本会真实操作鼠标，运行期间不要动输入设备。
-    - 会结束正在运行的 qingtie.exe，并清空被测 exe 同目录 data\\ 下的测试数据与配置（可用 QINGTIE_EXE 指向测试副本）。
+    - 只结束本脚本自己启动的实例（按 PID）；清空被测 exe 同目录 data\\ 下的测试数据与配置（可用 QINGTIE_EXE 指向测试副本）。
+    - v0.12.0-beta.2：默认窗 1100×720、侧栏 238、断点 640；下面 C/D/E 段里拖拽中间尺寸与小工作区收敛值（560/420/544×404 等）
+      仍按旧 660×540 布局编写，需跑一遍 GUI 回归后按新 settings.rs 复核。
     - 布局常量必须与 src/settings.rs 同步。
 """
 
@@ -64,15 +66,17 @@ DATA = os.path.join(os.path.dirname(EXE), "data")
 os.makedirs(OUT, exist_ok=True)
 from qt_history import read_history as _read_history  # noqa: E402  (Issue #15 DPAPI 解密)
 
-# ---------- 布局常量（必须与 src/settings.rs 同步，单位逻辑像素） ----------
-WIN_W, WIN_H = 660.0, 540.0
+# ---------- 布局常量（必须与 src/settings.rs 同步，v0.12.0-beta.2 逻辑像素） ----------
+WIN_W, WIN_H = 1100.0, 720.0
 MIN_W, MIN_H = 420.0, 360.0
-SIDEBAR_W = 168.0
-BREAKPOINT = 600.0
-HEADER_WIDE, HEADER_NARROW = 78.0, 144.0
+SIDEBAR_W = 238.0
+BREAKPOINT = 640.0
+HEADER_WIDE, HEADER_NARROW = 88.0, 144.0
 FOOTER_H = 62.0
-ROW_H, RH52, GAP = 44.0, 52.0, 10.0
+ROW_H, RH52, GAP = 55.0, 56.0, 14.0
 GROUP_COUNT = 5
+# TODO(beta.2)：下列各组内容总高与危险卡片行高仍按新 settings.rs 的行排布现场复核；
+# 常量已对齐 ROW_H=55 / ROW_H2=56 / GAP=14，但行内控件 Y 坐标需跑一遍 GUI 回归确认。
 # 各组内容总高：通用（v0.10 新增窗口形态行，7 行）/ 内容处理（Issue #16 新增自定义规则行，3 行）/ 隐私 / 存储与清理 / 关于
 # 存储与清理（352）= 卡片1(3×44=132) + 间距10 + 存储位置(52) + 危险区间距16 + 标题18 + 间距4 + 危险卡片(2×52=104) + 底部留白16
 CARD3_TOP = 3 * ROW_H + GAP + RH52 + 16.0 + 18.0 + 4.0  # 232：危险操作卡片顶（相对内容起点）
@@ -86,11 +90,11 @@ def card_l(w): return side_w(w) + 24.0
 def card_r(w): return w - 24.0
 def max_scroll(w, h, group=3): return max(0.0, GROUP_H[group] - (h - FOOTER_H - header_h(w)))
 def nav_center(w, i):
-    """第 i 个分组导航项中心：宽模式左侧栏项，窄模式顶部标签"""
+    """第 i 个分组导航项中心：宽模式左侧栏项（nh=37、起始 y=80、间隙 4），窄模式顶部标签"""
     if is_wide(w):
-        return 84.0, 72.0 + i * 36.0 + 16.0
+        return SIDEBAR_W / 2.0, 80.0 + i * 41.0 + 18.5
     tw = int(w - 48.0 - 2 * (GROUP_COUNT - 1)) // GROUP_COUNT
-    return 24.0 + i * (tw + 2) + tw / 2.0, 64.0
+    return 24.0 + i * (tw + 2) + tw / 2.0, 69.0
 def seg_x(w, i): return (card_r(w) - 14.0) - (3 - i) * 56.0 - 28.0
 def hotkey_x(w): return card_r(w) - 14.0 - 70.0
 def toggle_xy(w, cy): return card_r(w) - 36.0, cy
@@ -246,9 +250,17 @@ def check(name, cond, extra=""):
     print(("  PASS " if cond else "  FAIL ") + name + ((" | " + str(extra)) if extra else ""))
 
 # ---------- 应用控制 ----------
+# 仅跟踪本脚本自己启动的进程 PID；结束时只结束该 PID，不按映像名强杀所有 qingtie.exe。
+_PROC = None
 def kill_app():
-    subprocess.run(["taskkill", "/IM", "qingtie.exe", "/F"], capture_output=True)
-    time.sleep(0.5)
+    global _PROC
+    if _PROC is not None and _PROC.poll() is None:
+        subprocess.run(["taskkill", "/PID", str(_PROC.pid), "/F"], capture_output=True)
+        time.sleep(0.3)
+    _PROC = None
+    # 注意：不要随意放开下面这行（会误杀用户正在用的实例）；仅确认无其它实例保留时使用：
+    # subprocess.run(["taskkill", "/IM", "qingtie.exe", "/F"], capture_output=True)
+    # time.sleep(0.5)
 
 def clear_data(keep_history=False):
     if not os.path.isdir(DATA): return
@@ -260,9 +272,10 @@ def clear_data(keep_history=False):
         if os.path.isdir(d): shutil.rmtree(d)
 
 def launch(env_extra=None):
+    global _PROC
     env = dict(os.environ)
     if env_extra: env.update(env_extra)
-    subprocess.Popen([EXE], cwd=os.path.dirname(EXE), env=env)
+    _PROC = subprocess.Popen([EXE], cwd=os.path.dirname(EXE), env=env)
     time.sleep(1.3)
 
 def open_settings():
@@ -272,10 +285,10 @@ def open_settings():
         hotkey(0x56, alt=True); time.sleep(0.7)
     l, t, r, b = win_rect(panel)
     w, h = r - l, b - t
-    sc = w / 560.0
-    # v0.11.1：设置按钮在顶部工具栏最右侧（中心距右缘 26、垂直中心 32）
-    sx = w - 26 * sc
-    sy = 32 * sc
+    sc = w / 600.0
+    # v0.12.0-beta.2：设置按钮在顶部工具栏最右侧 34×34（中心距右缘 29、垂直中心 33）
+    sx = w - 29 * sc
+    sy = 33 * sc
     click_client(panel, sx, sy); time.sleep(0.9)
     st = find_cls("QingTieSettings")
     if st: u.SetForegroundWindow(st); time.sleep(0.15)
@@ -331,7 +344,7 @@ def main():
     if not st: return 1
     lw, lh, sc = logical_size(st)
     print(f"  settings client={client_size(st)} scale={sc:.2f} logical={lw:.0f}x{lh:.0f}")
-    check("默认尺寸 660×540", abs(lw - WIN_W) <= 1 and abs(lh - WIN_H) <= 1, f"{lw:.0f}x{lh:.0f}")
+    check("默认尺寸 1100×720", abs(lw - WIN_W) <= 1 and abs(lh - WIN_H) <= 1, f"{lw:.0f}x{lh:.0f}")
     l, t, r, b = win_rect(st); wl, wt_, wr, wb = work_area()
     check("默认窗口完整位于工作区内", l >= wl and t >= wt_ and r <= wr and b <= wb, f"win={(l,t,r,b)} work={(wl,wt_,wr,wb)}")
     check("默认宽度处于宽模式（左侧栏导航）", is_wide(lw))
@@ -639,11 +652,11 @@ def main():
     tap(0x1B); time.sleep(0.35)  # Esc 收起面板
     check("Esc 收起面板，准备复核清空确认", u.IsWindowVisible(panel) == 0)
 
-    # 重开设置：尺寸记忆已清空 → 回到默认 660×540；分组仍记得存储与清理（上次所在组）
+    # 重开设置：尺寸记忆已清空 → 回到默认 1100×720；分组仍记得存储与清理（上次所在组）
     st3 = open_settings()
     lwF2, lhF2, scF2 = logical_size(st3)
-    check("恢复默认后尺寸记忆清空，重开回到默认 660×540",
-          abs(lwF2 - 660) <= 1.5 and abs(lhF2 - 540) <= 1.5, f"{lwF2:.0f}x{lhF2:.0f}")
+    check("恢复默认后尺寸记忆清空，重开回到默认 1100×720",
+          abs(lwF2 - WIN_W) <= 1.5 and abs(lhF2 - WIN_H) <= 1.5, f"{lwF2:.0f}x{lhF2:.0f}")
     # 清空全部历史：确认路径
     click_l(st3, clear_x(lwF2), clear_cy(lwF2, 0), scF2)
     dlg = wait_dialog("清空全部历史")

@@ -118,9 +118,16 @@ BTN_W_PASTE, BTN_W_COPY, BTN_W_CLOSE, BTN_H, BTN_GAP = 96.0, 66.0, 66.0, 32.0, 1
 CHROME_H = 118.0
 
 
+_PROC = None
 def kill():
-    subprocess.run(["taskkill", "/IM", "qingtie.exe", "/F"], capture_output=True)
-    time.sleep(1.0)
+    global _PROC
+    if _PROC is not None and _PROC.poll() is None:
+        subprocess.run(["taskkill", "/PID", str(_PROC.pid), "/F"], capture_output=True)
+        time.sleep(0.3)
+    _PROC = None
+    # 注意：不要随意放开下面这行（会误杀用户正在用的实例）；仅确认无其它实例保留时使用：
+    # subprocess.run(["taskkill", "/IM", "qingtie.exe", "/F"], capture_output=True)
+    # time.sleep(1.0)
 
 
 def clean_data():
@@ -155,11 +162,12 @@ def wait_until(fn, timeout=6.0, step=0.15):
 
 
 def launch_normal():
+    global _PROC
     env = os.environ.copy()
     env.pop("QINGTIE_SIMULATE_UIPI", None)
     env.pop("QINGTIE_FORCE_WORK_AREA", None)
     env["QINGTIE_DEBUG"] = "1"
-    subprocess.Popen([EXE], cwd=os.path.dirname(EXE), env=env)
+    _PROC = subprocess.Popen([EXE], cwd=os.path.dirname(EXE), env=env)
     wait_until(lambda: b.find_cls("QingTiePanel") != 0, timeout=6.0, step=0.1)
     time.sleep(0.7)
 

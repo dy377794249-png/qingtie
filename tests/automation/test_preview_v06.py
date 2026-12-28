@@ -32,9 +32,16 @@ BTN_W_PASTE, BTN_W_COPY, BTN_W_CLOSE, BTN_H, GAP = 96.0, 66.0, 66.0, 32.0, 10.0
 LINE_H, TEXT_PAD_H, MIN_CONTENT_H, MAX_CONTENT_H = 22.0, 16.0, 96.0, 442.0
 
 
+_PROC = None
 def kill():
-    subprocess.run(["taskkill", "/IM", "qingtie.exe", "/F"], capture_output=True)
-    time.sleep(0.5)
+    global _PROC
+    if _PROC is not None and _PROC.poll() is None:
+        subprocess.run(["taskkill", "/PID", str(_PROC.pid), "/F"], capture_output=True)
+        time.sleep(0.3)
+    _PROC = None
+    # 注意：不要随意放开下面这行（会误杀用户正在用的实例）；仅确认无其它实例保留时使用：
+    # subprocess.run(["taskkill", "/IM", "qingtie.exe", "/F"], capture_output=True)
+    # time.sleep(0.5)
 
 
 def clear():
@@ -164,7 +171,8 @@ def main():
         return 2
     kill()
     clear()
-    subprocess.Popen([EXE], cwd=os.path.dirname(EXE))
+    global _PROC
+    _PROC = subprocess.Popen([EXE], cwd=os.path.dirname(EXE))
     time.sleep(1.3)
 
     short = "短文本"

@@ -10,7 +10,7 @@
 
 注意：
     - 脚本会真实操作剪贴板、前台窗口与鼠标键盘，运行期间不要动输入设备。
-    - 会结束正在运行的 qingtie.exe，并清空其同目录 data\\history.json 与 data\\images。
+    - 只结束本脚本自己启动的实例（按 PID）；清空其同目录 data\\history.json 与 data\\images。
     - 断言依赖 ui.rs 的布局常量，改布局后必须同步本文件的常量区。
     - 退出码 0 表示全部通过，1 表示有失败项。
 """
@@ -260,13 +260,22 @@ def check(name, cond, extra=""):
     (PASS if cond else FAIL).append(name)
     print(("  PASS " if cond else "  FAIL ") + name + ((" | " + str(extra)) if extra else ""))
 
-# ---------- 布局常量（必须与 src/ui.rs 同步） ----------
-PANEL_W = 560.0
-LIST_TOP, ROW_H, CARD_H = 96.0, 60.0, 56.0
-FILTER_TOP, FILTER_H = 60.0, 28.0
-FOOTER_H = 40.0
+# ---------- 布局常量（必须与 src/ui.rs 同步，v0.12.0-beta.2 逻辑像素） ----------
+PANEL_W = 600.0
+LIST_TOP, ROW_H, CARD_H = 98.0, 60.0, 56.0
+FILTER_TOP, FILTER_H = 58.0, 34.0
+FOOTER_H = 38.0
 EMPTY_H = 126.0
 ACTION_BTN, ACTION_GAP, ACTION_COUNT = 28.0, 4.0, 4
+
+# 仅跟踪本脚本自己启动的进程 PID；结束时只结束该 PID，不按映像名强杀所有 qingtie.exe。
+_PROC = None
+def kill_own():
+    global _PROC
+    if _PROC is not None and _PROC.poll() is None:
+        subprocess.run(["taskkill", "/PID", str(_PROC.pid), "/F"], capture_output=True)
+        time.sleep(0.3)
+    _PROC = None
 # v0.11 卡片密度：舒适档内容自适应高度（1 行文本 56 / 文件 68 / 图片 88），行距 4
 CARD_GAP_Y, IMG_CARD_H, FILE_CARD_H = 4.0, 88.0, 68.0
 
@@ -330,8 +339,9 @@ def filter_xy(i, w, sc):
     seg = total / 6
     return 12 * sc + i * seg + seg / 2, (FILTER_TOP + FILTER_H / 2) * sc
 def settings_xy(w, h, sc):
-    # v0.11.1：设置按钮移到顶部搜索栏右侧（距右缘 12 + 14 = 26，垂直中心 12 + 20 = 32）
-    return w - 26 * sc, 32 * sc
+    # v0.12.0-beta.2：顶部工具栏 34×34 圆形按钮；设置按钮最右，
+    # 中心距右缘 12 + 17 = 29，垂直中心 12 + 4 + 17 = 33
+    return w - 29 * sc, 33 * sc
 def row_center(j, w, sc):
     return w / 2, row_top(j, sc) + CARD_H * sc / 2
 
@@ -340,7 +350,9 @@ def main():
         print("找不到被测 exe:", EXE)
         print("先构建：cargo build --release，再把产物拷到 dist/qingtie.exe")
         return 2
-    subprocess.run(["taskkill", "/IM", "qingtie.exe", "/F"], capture_output=True)
+    # 注意：不要随意按映像名强杀全部 qingtie.exe（会误杀用户正在用的实例）。
+    # 仅在确认没有其它实例需要保留时，才放开下面这行：
+    # subprocess.run(["taskkill", "/IM", "qingtie.exe", "/F"], capture_output=True)
     time.sleep(0.5)
     # 清测试数据，保证可复现（只动被测 exe 同目录的 data）
     dd = os.path.join(os.path.dirname(EXE), "data")
@@ -348,10 +360,11 @@ def main():
     if os.path.isfile(hj): os.remove(hj)
     imgd = os.path.join(dd, "images")
     if os.path.isdir(imgd): shutil.rmtree(imgd)
-    # 清配置，保证面板从默认 560 宽 / 自动高度（最多 7 行）起步，行数断言不受历史记忆尺寸影响
+    # 清配置，保证面板从默认 600 宽 / 自动高度（最多 7 行）起步，行数断言不受历史记忆尺寸影响
     cfgf = os.path.join(dd, "config.json")
     if os.path.isfile(cfgf): os.remove(cfgf)
-    subprocess.Popen([EXE], cwd=os.path.dirname(EXE))
+    global _PROC
+    _PROC = subprocess.Popen([EXE], cwd=os.path.dirname(EXE))
     time.sleep(1.3)
 
     # 造数据：文本 5 条 + 图片 1 张 + 文件 1 组

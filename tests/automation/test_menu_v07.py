@@ -38,9 +38,16 @@ def px(v, sc):
     return int(v * sc + 0.5)
 
 
+_PROC = None
 def kill():
-    subprocess.run(["taskkill", "/IM", "qingtie.exe", "/F"], capture_output=True)
-    time.sleep(0.85)
+    global _PROC
+    if _PROC is not None and _PROC.poll() is None:
+        subprocess.run(["taskkill", "/PID", str(_PROC.pid), "/F"], capture_output=True)
+        time.sleep(0.3)
+    _PROC = None
+    # 注意：不要随意放开下面这行（会误杀用户正在用的实例）；仅确认无其它实例保留时使用：
+    # subprocess.run(["taskkill", "/IM", "qingtie.exe", "/F"], capture_output=True)
+    # time.sleep(0.85)
 
 
 def clear():
@@ -53,6 +60,7 @@ def clear():
 
 
 def launch(theme="light"):
+    global _PROC
     env = dict(os.environ)
     env.pop("QINGTIE_FORCE_LIGHT", None)
     env.pop("QINGTIE_FORCE_DARK", None)
@@ -60,7 +68,7 @@ def launch(theme="light"):
         env["QINGTIE_FORCE_DARK"] = "1"
     else:
         env["QINGTIE_FORCE_LIGHT"] = "1"
-    subprocess.Popen([EXE], cwd=os.path.dirname(EXE), env=env)
+    _PROC = subprocess.Popen([EXE], cwd=os.path.dirname(EXE), env=env)
     time.sleep(1.4)
 
 

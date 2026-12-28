@@ -41,6 +41,8 @@ pub const K_SET_CONTENT: u32 = 11;
 pub const K_SET_NAV: u32 = 12;
 /// 设置窗口：内容滚动位置（物理像素，浮点）
 pub const K_SET_SCROLL: u32 = 13;
+/// v0.12.0-beta.2：面板水平滑入位移（物理像素，侧边栏从屏幕边缘滑入用）
+pub const K_PANEL_DX: u32 = 14;
 
 /// 设置开关滑块位置 key（0 = 关，1 = 开）
 pub fn toggle_key(id: u32) -> u32 {

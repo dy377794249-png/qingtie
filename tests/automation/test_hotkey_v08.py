@@ -14,18 +14,19 @@ u = b.u
 u.GetForegroundWindow.restype = wt.HWND
 u.GetForegroundWindow.argtypes = []
 
-# 设置窗口（默认 660×540，宽模式）通用组几何（逻辑像素）
-SW = 660.0
-ROW_H = 44.0
-CT = 78.0
-Y_PRESET = CT + 3 * ROW_H + ROW_H / 2.0      # 232
+# 设置窗口（默认 1100×720，宽模式）通用组几何（逻辑像素）
+# TODO(beta.2)：行号/行高/分段宽度坐标基于旧 660×540 布局，需按新 settings.rs（ROW_H=55、侧栏 238）现场复核
+SW = 1100.0
+ROW_H = 55.0
+CT = 88.0
+Y_PRESET = CT + 3 * ROW_H + ROW_H / 2.0      # 预设行中心
 CARD_R = SW - 24.0
 SEG_R = CARD_R - 14.0
-X_ALT_V = SEG_R - 3 * 60.0 + 30.0            # 472
-X_ALT_Q = SEG_R - 2 * 60.0 + 30.0            # 532
-X_WIN_V = SEG_R - 60.0 + 30.0                # 592
-X_HOTKEY = SEG_R - 70.0                      # 552
-Y_HOTKEY = CT + ROW_H / 2.0                  # 100
+X_ALT_V = SEG_R - 3 * 60.0 + 30.0
+X_ALT_Q = SEG_R - 2 * 60.0 + 30.0
+X_WIN_V = SEG_R - 60.0 + 30.0
+X_HOTKEY = SEG_R - 70.0
+Y_HOTKEY = CT + ROW_H / 2.0
 
 
 def press_win_v():

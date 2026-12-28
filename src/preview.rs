@@ -1,8 +1,10 @@
 //! 预览 / 编辑窗口：大图查看，长文本与文件列表可编辑后复制或贴回原窗口
 //!
-//! 材质与主面板 / 设置窗同一套 Apple 令牌：`window_bg` 窗口底、圆角 14 内容卡片 +
-//! 极淡描边与轻阴影、圆角 10 输入/图片区、主操作蓝底白字圆角按钮、次要中性胶囊按钮。
+//! 材质与主面板 / 设置窗同一套 Apple 令牌：外壳挂真背景毛玻璃（`crate::glass`）与窗外柔和
+//! 投影（`crate::shadow`）；标题区透玻璃，内容卡 / 编辑区保持高不透明；圆角 20 浮层卡片、
+//! 主操作蓝底白字按钮、次要中性胶囊按钮，hover / pressed / focus 态补齐。
 
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::mem::size_of;
 use std::ptr;
@@ -15,27 +17,28 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateRoundRectRgn, DeleteObject,
     EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow, SelectClipRgn,
-    SelectObject, SetBkColor, SetTextColor, StretchDIBits, BITMAPINFO, DIB_RGB_COLORS, DT_CENTER,
-    DT_END_ELLIPSIS, DT_LEFT, DT_VCENTER, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    SelectObject, SetBkColor, SetTextColor, SetWindowRgn, StretchDIBits, BITMAPINFO, DIB_RGB_COLORS,
+    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_VCENTER, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-    GetForegroundWindow, GetWindowLongPtrW, IsWindow, LoadCursorW, PostMessageW, RegisterClassW,
-    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    CS_DROPSHADOW, GWLP_USERDATA, GWLP_WNDPROC, HICON, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR,
-    WM_CLOSE, WM_CTLCOLOREDIT, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSW, WNDPROC,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindow, LoadCursorW, PostMessageW,
+    RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowWindow, CS_DROPSHADOW, GWLP_USERDATA, GWLP_WNDPROC, HICON, HWND_TOPMOST,
+    IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_APP, WM_CHAR, WM_CLOSE, WM_CTLCOLOREDIT, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCHITTEST, WM_PAINT, WM_SETFONT,
+    WM_SIZE, WNDCLASSW, WNDPROC,
 };
 use windows::Win32::Foundation::POINT;
 
 use crate::model::Entry;
 use crate::ui;
-use crate::visual::{colorref, Argb, Gfx, Palette};
-use crate::App;
+use crate::visual::{colorref, mix, over, rgb, Argb, Gfx, Palette};
+use crate::{glass, shadow, App};
 
 pub const WIN_W: f32 = 740.0;
 /// 最大高度（长文本/大图时沿用原默认高度）
@@ -66,10 +69,21 @@ const EM_LINEINDEX: u32 = 0x00BB;
 const EM_POSFROMCHAR: u32 = 0x00D6;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_CAPTURECHANGED: u32 = 0x0215;
+const WM_EXITSIZEMOVE: u32 = 0x0232;
+const WM_DPICHANGED: u32 = 0x02E0;
 /// 编辑区右侧留给自绘滚动条的宽度（逻辑像素）
 pub const SCROLL_GUTTER: f32 = 14.0;
 /// 滚轮一格滚动的行数
 const WHEEL_LINES: i32 = 3;
+/// 窗口圆角半径（逻辑像素）
+const CARD_RADIUS: f32 = 20.0;
+
+// 按钮编号：0 复制并粘贴 / 1 仅复制 / 2 关闭
+thread_local! {
+    static HOVER: RefCell<Option<u8>> = RefCell::new(None);
+    static PRESSED: RefCell<Option<u8>> = RefCell::new(None);
+    static FOCUS: Cell<u8> = Cell::new(0);
+}
 
 #[derive(Clone)]
 pub struct Frame {
@@ -208,6 +222,19 @@ fn contains(r: RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
+/// 命中三个按钮，返回编号 0/1/2
+fn button_hit(l: &Layout, x: i32, y: i32) -> Option<u8> {
+    if contains(l.paste, x, y) {
+        Some(0)
+    } else if contains(l.copy, x, y) {
+        Some(1)
+    } else if contains(l.close, x, y) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
 fn rgb_parts(c: Argb) -> (u8, u8, u8) {
     (((c >> 16) & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, (c & 0xFF) as u8)
 }
@@ -270,21 +297,77 @@ fn build_frame(app: &App, entry: &Entry, bw: i32, bh: i32) -> Option<Frame> {
     })
 }
 
+/// 圆角客户区裁剪区域（物理像素）。
+unsafe fn apply_region(hwnd: HWND, w: i32, h: i32, radius: f32, scale: f32) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let r = (radius * scale).round() as i32;
+    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
+    let _ = SetWindowRgn(hwnd, Some(rgn), true);
+}
+
+/// 刷新玻璃抓屏缓存并同步窗外投影（调用时窗口应尚未显示，避免抓到自己）。
+unsafe fn refresh_surface(app: &App, hwnd: HWND) {
+    let mut rc = RECT::default();
+    let _ = GetWindowRect(hwnd, &mut rc);
+    let _ = glass::refresh(hwnd, rc, app.theme.dark, app.scale);
+    shadow::sync(hwnd, CARD_RADIUS, app.theme.dark);
+}
+
+/// 按钮绘制：role 0 主操作（蓝底），1/2 次要胶囊；补齐 hover / pressed / focus 态。
 unsafe fn draw_button(
     hdc: HDC,
     r: RECT,
     text: &str,
-    fill: Argb,
-    fg: Argb,
-    border: Option<Argb>,
+    role: u8,
+    hover: bool,
+    pressed: bool,
+    focus: bool,
     app: &App,
 ) {
+    let pal = Palette::of(app.theme.dark);
     let g = Gfx::new(hdc);
     let rad = ui::px(10.0, app.scale) as f32;
+    let (fill, fg, border) = if role == 0 {
+        let fill = if pressed {
+            mix(pal.primary, rgb(0, 0, 0), 0.14)
+        } else if hover {
+            mix(pal.primary, rgb(255, 255, 255), 0.06)
+        } else {
+            pal.primary
+        };
+        (fill, pal.primary_text, None)
+    } else {
+        let base = pal.keycap_bg;
+        let fill = if pressed {
+            over(base, pal.selected_soft)
+        } else if hover {
+            over(base, pal.hover)
+        } else {
+            base
+        };
+        (fill, pal.text, Some(pal.keycap_border))
+    };
     if let Some(g) = &g {
-        g.fill_round(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, rad, fill);
+        g.fill_round(
+            r.left as f32, r.top as f32,
+            (r.right - r.left) as f32, (r.bottom - r.top) as f32,
+            rad, fill,
+        );
         if let Some(b) = border {
-            g.stroke_round(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, rad, 1.0, b);
+            g.stroke_round(
+                r.left as f32, r.top as f32,
+                (r.right - r.left) as f32, (r.bottom - r.top) as f32,
+                rad, 1.0, b,
+            );
+        }
+        if focus {
+            g.stroke_round(
+                r.left as f32 - 1.5, r.top as f32 - 1.5,
+                (r.right - r.left) as f32 + 3.0, (r.bottom - r.top) as f32 + 3.0,
+                rad, 2.0, pal.focus_ring,
+            );
         }
     }
     ui::draw_text(hdc, text, r, &app.fonts.badge, colorref(fg), DT_CENTER | DT_VCENTER);
@@ -379,11 +462,14 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
     let l = layout(w, h, s);
     let g = Gfx::new(hdc);
 
-    // 窗口底
-    if let Some(g) = &g {
-        g.fill_rect(0.0, 0.0, w as f32, h as f32, pal.window_bg);
-    } else {
-        ui::fill_rect(hdc, RECT { left: 0, top: 0, right: w, bottom: h }, colorref(pal.window_bg));
+    // 外壳：真毛玻璃铺底；无缓存时退回不透明窗口底。
+    let glass_ok = glass::paint_full(app.preview_hwnd, hdc, w, h);
+    if !glass_ok {
+        if let Some(g) = &g {
+            g.fill_rect(0.0, 0.0, w as f32, h as f32, pal.window_bg);
+        } else {
+            ui::fill_rect(hdc, RECT { left: 0, top: 0, right: w, bottom: h }, colorref(pal.window_bg));
+        }
     }
 
     let title = match app.preview_kind.as_str() {
@@ -409,7 +495,7 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
     );
 
-    // 内容卡片（圆角 14 + 轻阴影 + 极淡描边）
+    // 内容卡片（圆角 14 + 内阴影 + 顶部亮边 + 极淡描边），保持高不透明
     let card = l.content;
     if let Some(g) = &g {
         g.shadow_round(
@@ -425,7 +511,13 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         g.stroke_round(
             card.left as f32, card.top as f32,
             (card.right - card.left) as f32, (card.bottom - card.top) as f32,
-            14.0, 1.0, pal.hairline,
+            14.0, 1.0, pal.content_border,
+        );
+        // 卡片顶部亮边
+        g.line(
+            card.left as f32 + 10.0, card.top as f32 + 1.0,
+            card.right as f32 - 10.0, card.top as f32 + 1.0,
+            1.0, pal.shell_highlight,
         );
     }
 
@@ -499,11 +591,12 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         }
         // 自绘滚动条：内容不足一屏不显示；悬停/拖动时加宽
         if let Some((sb, _, _, _)) = edit_scrollbar(app, w, h) {
+            let scroll_opaque = over(pal.window_bg, pal.scroll);
             ui::draw_scrollbar(
                 hdc,
                 &sb,
                 s,
-                colorref(pal.scroll),
+                colorref(scroll_opaque),
                 app.preview_drag.is_some() || app.preview_scroll_hover,
             );
         }
@@ -524,24 +617,20 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
     );
 
-    draw_button(hdc, l.paste, "复制并粘贴", pal.primary, pal.primary_text, None, app);
+    let hover = HOVER.with(|c| *c.borrow());
+    let pressed = PRESSED.with(|c| *c.borrow());
+    let focus = FOCUS.with(|c| c.get());
     draw_button(
-        hdc,
-        l.copy,
-        "仅复制",
-        pal.keycap_bg,
-        pal.text,
-        Some(pal.keycap_border),
-        app,
+        hdc, l.paste, "复制并粘贴", 0,
+        hover == Some(0), pressed == Some(0), focus == 0, app,
     );
     draw_button(
-        hdc,
-        l.close,
-        "关闭",
-        pal.keycap_bg,
-        pal.text,
-        Some(pal.keycap_border),
-        app,
+        hdc, l.copy, "仅复制", 1,
+        hover == Some(1), pressed == Some(1), focus == 1, app,
+    );
+    draw_button(
+        hdc, l.close, "关闭", 2,
+        hover == Some(2), pressed == Some(2), focus == 2, app,
     );
 }
 
@@ -595,6 +684,9 @@ pub unsafe fn open(app: &mut App, entry: &Entry) {
     app.preview_frame = None;
     app.preview_drag = None;
     app.preview_scroll_hover = false;
+    HOVER.with(|c| *c.borrow_mut() = None);
+    PRESSED.with(|c| *c.borrow_mut() = None);
+    FOCUS.with(|c| c.set(0));
 
     let base_w = ui::px(WIN_W, app.scale);
     let monitor = if !app.target_hwnd.0.is_null() && IsWindow(Some(app.target_hwnd)).as_bool() {
@@ -650,6 +742,7 @@ pub unsafe fn open(app: &mut App, entry: &Entry) {
     };
     app.preview_sub = sub;
 
+    // 先定位但不显示：抓玻璃时不会抓到自己
     let _ = SetWindowPos(
         app.preview_hwnd,
         Some(HWND_TOPMOST),
@@ -657,9 +750,12 @@ pub unsafe fn open(app: &mut App, entry: &Entry) {
         y,
         w,
         h,
-        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        SWP_NOACTIVATE | SWP_NOZORDER,
     );
+    apply_region(app.preview_hwnd, w, h, CARD_RADIUS, app.scale);
+    refresh_surface(app, app.preview_hwnd);
     let _ = ShowWindow(app.preview_hwnd, SW_SHOW);
+    shadow::sync(app.preview_hwnd, CARD_RADIUS, app.theme.dark);
     let _ = SetForegroundWindow(app.preview_hwnd);
 
     if entry.is_text() || entry.is_file() {
@@ -758,12 +854,16 @@ pub unsafe fn close(app: &mut App, action: u8) {
         app.preview_edit_old_proc = 0;
     }
     let _ = ShowWindow(app.preview_hwnd, SW_HIDE);
+    shadow::hide(app.preview_hwnd);
+    glass::invalidate(app.preview_hwnd);
     app.preview_entry_id = 0;
     app.preview_kind.clear();
     app.preview_frame = None;
     app.preview_sub.clear();
     app.preview_drag = None;
     app.preview_scroll_hover = false;
+    HOVER.with(|c| *c.borrow_mut() = None);
+    PRESSED.with(|c| *c.borrow_mut() = None);
     let _ = ReleaseCapture();
 
     let target = app.target_hwnd;
@@ -857,12 +957,14 @@ pub unsafe extern "system" fn preview_proc(
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
             let l = layout(rc.right - rc.left, rc.bottom - rc.top, app.scale);
-            if contains(l.close, x, y) {
-                close(app, 0);
-            } else if contains(l.copy, x, y) {
-                close(app, 1);
-            } else if contains(l.paste, x, y) {
-                close(app, 2);
+            if let Some(id) = button_hit(&l, x, y) {
+                PRESSED.with(|c| *c.borrow_mut() = Some(id));
+                FOCUS.with(|c| c.set(id));
+                match id {
+                    0 => close(app, 2),
+                    1 => close(app, 1),
+                    _ => close(app, 0),
+                }
             }
             LRESULT(0)
         }
@@ -871,10 +973,12 @@ pub unsafe extern "system" fn preview_proc(
                 let _ = ReleaseCapture();
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
+            PRESSED.with(|c| *c.borrow_mut() = None);
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
             app.preview_drag = None;
+            PRESSED.with(|c| *c.borrow_mut() = None);
             let _ = InvalidateRect(Some(hwnd), None, false);
             LRESULT(0)
         }
@@ -895,11 +999,20 @@ pub unsafe extern "system" fn preview_proc(
                 }
                 return LRESULT(0);
             }
-            let hover = edit_scrollbar(app, w, h)
+            let hover_sb = edit_scrollbar(app, w, h)
                 .map(|(sb, _, _, _)| ui::scrollbar_hit(&sb, x, y))
                 .unwrap_or(false);
-            if hover != app.preview_scroll_hover {
-                app.preview_scroll_hover = hover;
+            if hover_sb != app.preview_scroll_hover {
+                app.preview_scroll_hover = hover_sb;
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let l = layout(rc.right - rc.left, rc.bottom - rc.top, app.scale);
+            let bid = button_hit(&l, x, y);
+            let changed = bid != HOVER.with(|c| *c.borrow());
+            HOVER.with(|c| *c.borrow_mut() = bid);
+            if changed {
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
             let mut tme = windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT {
@@ -915,16 +1028,68 @@ pub unsafe extern "system" fn preview_proc(
         WM_MOUSELEAVE => {
             if app.preview_scroll_hover {
                 app.preview_scroll_hover = false;
-                let _ = InvalidateRect(Some(hwnd), None, false);
             }
+            HOVER.with(|c| *c.borrow_mut() = None);
+            PRESSED.with(|c| *c.borrow_mut() = None);
+            let _ = InvalidateRect(Some(hwnd), None, false);
             LRESULT(0)
         }
         WM_KEYDOWN => {
-            if wparam.0 as u16 == 0x1B {
-                close(app, 0);
-                return LRESULT(0);
+            let vk = wparam.0 as u16;
+            match vk {
+                0x1B => {
+                    close(app, 0);
+                    return LRESULT(0);
+                }
+                0x09 => {
+                    // Tab：循环切换按钮焦点
+                    let cur = FOCUS.with(|c| c.get());
+                    FOCUS.with(|c| c.set((cur + 1) % 3));
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                0x25 => {
+                    // ←
+                    let cur = FOCUS.with(|c| c.get());
+                    FOCUS.with(|c| c.set((cur + 2) % 3));
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                0x27 => {
+                    // →
+                    let cur = FOCUS.with(|c| c.get());
+                    FOCUS.with(|c| c.set((cur + 1) % 3));
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                0x0D | 0x20 => {
+                    let id = FOCUS.with(|c| c.get());
+                    match id {
+                        0 => close(app, 2),
+                        1 => close(app, 1),
+                        _ => close(app, 0),
+                    }
+                    return LRESULT(0);
+                }
+                _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
             }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
+            LRESULT(0)
+        }
+        WM_MOVE => {
+            refresh_surface(app, hwnd);
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            apply_region(hwnd, w, h, CARD_RADIUS, app.scale);
+            refresh_surface(app, hwnd);
+            LRESULT(0)
+        }
+        WM_EXITSIZEMOVE => {
+            refresh_surface(app, hwnd);
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            refresh_surface(app, hwnd);
+            LRESULT(0)
         }
         WM_NCHITTEST => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
@@ -937,17 +1102,20 @@ pub unsafe extern "system" fn preview_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_CTLCOLOREDIT => {
-            let hdc = HDC(lparam.0 as *mut core::ffi::c_void);
-            let pal = Palette::of(app.theme.dark);
-            SetTextColor(hdc, colorref(pal.text));
-            SetBkColor(hdc, colorref(crate::visual::over(pal.window_bg, pal.field_bg)));
-            LRESULT(app.edit_brush.0 as isize)
+            // WM_CTLCOLOREDIT 的 wParam 才是 HDC，lParam 是子控件 HWND
+            let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
+            SetTextColor(hdc, colorref(Palette::of(app.theme.dark).text));
+            // 与全局 bg_brush（theme.bg）同色，保证深/浅色底与画刷一致，不再出现深色白底
+            SetBkColor(hdc, app.theme.bg);
+            LRESULT(app.bg_brush.0 as isize)
         }
         WM_CLOSE | PREVIEW_CLOSE => {
             close(app, 0);
             LRESULT(0)
         }
         WM_DESTROY => {
+            shadow::remove(hwnd);
+            glass::invalidate(hwnd);
             app.preview_hwnd = HWND(ptr::null_mut());
             app.preview_edit = HWND(ptr::null_mut());
             LRESULT(0)

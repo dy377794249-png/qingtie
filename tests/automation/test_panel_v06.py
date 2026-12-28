@@ -19,21 +19,30 @@ DATA = os.path.join(os.path.dirname(EXE), "data")
 CFG = os.path.join(DATA, "config.json")
 HIST = os.path.join(DATA, "history.json")
 
-# 与 src/ui.rs 同步
-PANEL_W = 560.0
+# 与 src/ui.rs 同步（v0.12.0-beta.2 逻辑像素）
+PANEL_W = 600.0
 MIN_W, MIN_H = 460.0, 220.0
 MAX_W = 1100.0
 EXT_W = 920.0
 EXT_ROWS = 20
-LIST_TOP, ROW_H, FOOTER_H, CARD_H = 96.0, 60.0, 40.0, 56.0
+LIST_TOP, ROW_H, FOOTER_H, CARD_H = 98.0, 60.0, 38.0, 56.0
 DEFAULT_ROWS = 7
 
 check = b.check
 
 
+# 仅跟踪本脚本自己启动的进程 PID；结束时只结束该 PID，不按映像名强杀所有 qingtie.exe。
+_PROC = None
+
 def kill():
-    subprocess.run(["taskkill", "/IM", "qingtie.exe", "/F"], capture_output=True)
-    time.sleep(0.5)
+    global _PROC
+    if _PROC is not None and _PROC.poll() is None:
+        subprocess.run(["taskkill", "/PID", str(_PROC.pid), "/F"], capture_output=True)
+        time.sleep(0.3)
+    _PROC = None
+    # 注意：不要随意放开下面这行（会误杀用户正在用的实例）；仅确认无其它实例保留时使用：
+    # subprocess.run(["taskkill", "/IM", "qingtie.exe", "/F"], capture_output=True)
+    # time.sleep(0.5)
 
 
 def clear():
@@ -46,10 +55,11 @@ def clear():
 
 
 def launch(env_extra=None):
+    global _PROC
     env = dict(os.environ)
     if env_extra:
         env.update(env_extra)
-    subprocess.Popen([EXE], cwd=os.path.dirname(EXE), env=env)
+    _PROC = subprocess.Popen([EXE], cwd=os.path.dirname(EXE), env=env)
     time.sleep(1.3)
 
 
@@ -119,12 +129,12 @@ def wheel(hwnd, notches):
 
 
 def ext_center(w, h, sc):
-    # v0.11.1 顶部工具栏：设置中心 w-26sc，扩展在其左侧 32sc；搜索栏垂直中心 32sc
-    return w - 58.0 * sc, 32.0 * sc
+    # v0.12.0-beta.2 顶部工具栏 34×34 按钮：设置中心 w-29sc，扩展在其左侧 38sc；垂直中心 33sc
+    return w - 67.0 * sc, 33.0 * sc
 
 
 def settings_center(w, h, sc):
-    return w - 26.0 * sc, 32.0 * sc
+    return w - 29.0 * sc, 33.0 * sc
 
 
 def find_dialog(title):
@@ -184,11 +194,11 @@ def main():
     l, t, r, bt = rect(panel)
     w, h = r - l, bt - t
     print(f"  panel {w}x{h} scale={sc:.2f} rows={rows_from_h(h, sc)}")
-    check("默认 560 宽、最多 7 行高（25 条只显示 7 行）",
+    check("默认 600 宽、最多 7 行高（25 条只显示 7 行）",
           abs(w / sc - PANEL_W) <= 1 and abs(h / sc - (LIST_TOP + 7 * ROW_H + FOOTER_H)) <= 1.5,
           f"{w/sc:.0f}x{h/sc:.0f}")
 
-    # 1) 拖右边缘缩窄：560 → 480
+    # 1) 拖右边缘缩窄：600 → 480
     drag_right_edge(panel, -80 * sc)
     l, t, r, bt = rect(panel)
     w, h = r - l, bt - t
@@ -267,13 +277,13 @@ def main():
           f"{w/sc:.0f}x{h/sc:.0f} rows={ext_rows} ext={cfg.get('panel_ext')}")
     b.shot(panel, "v06_panel_05_extended")
 
-    # 7) 再点「标准」回到 560 宽、自动 7 行
+    # 7) 再点「标准」回到 600 宽、自动 7 行
     ex, ey = ext_center(w, h, sc)
     b.click(panel, ex, ey)
     time.sleep(0.6)
     w, h, sc = rrect(panel)
     cfg = read_cfg()
-    check("再点「标准」回到 560 宽自动 7 行",
+    check("再点「标准」回到 600 宽自动 7 行",
           abs(w / sc - PANEL_W) <= 2 and abs(h / sc - (LIST_TOP + 7 * ROW_H + FOOTER_H)) <= 2
           and cfg.get("panel_ext") is False,
           f"{w/sc:.0f}x{h/sc:.0f} ext={cfg.get('panel_ext')}")
@@ -302,7 +312,7 @@ def main():
           f"{w/sc:.0f}x{h/sc:.0f} cfg={cfg.get('panel_w')}x{cfg.get('panel_h')}")
     b.shot(panel, "v06_panel_07_max_784x576")
 
-    # 10) 恢复默认设置会清掉面板尺寸记忆与扩展标志，面板回到 560×556
+    # 10) 恢复默认设置会清掉面板尺寸记忆与扩展标志，面板回到 600×556
     sx, sy = settings_center(w, h, sc)
     b.click(panel, sx, sy)
     time.sleep(0.9)
@@ -310,6 +320,8 @@ def main():
     if st:
         ssc = dpi_scale(st)
         ox, oy = origin(st)
+        # TODO(beta.2)：下面导航项 x/y 与危险卡片「恢复默认」按钮坐标基于旧 660×540 布局，
+        # 需按新 settings.rs（1100×720、侧栏 238、ROW_H=55）跑一次 GUI 回归后复核。
         # 左侧栏「存储与清理」（第 4 项，下标 3）
         u.SetCursorPos(ox + int(84 * ssc), oy + int((72 + 3 * 36 + 16) * ssc))
         time.sleep(0.15)
@@ -325,7 +337,7 @@ def main():
             time.sleep(0.6)
     w, h, sc = rrect(panel)
     cfg = read_cfg()
-    check("恢复默认设置清空面板尺寸记忆（回到 560×556、panel_ext=false）",
+    check("恢复默认设置清空面板尺寸记忆（回到 600×556、panel_ext=false）",
           abs(w / sc - PANEL_W) <= 2 and abs(h / sc - (LIST_TOP + 7 * ROW_H + FOOTER_H)) <= 2
           and cfg.get("panel_w", 0) == 0 and cfg.get("panel_h", 0) == 0 and cfg.get("panel_ext") is not True,
           f"{w/sc:.0f}x{h/sc:.0f} cfg={cfg.get('panel_w')}x{cfg.get('panel_h')} ext={cfg.get('panel_ext')}")

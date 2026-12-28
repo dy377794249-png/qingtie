@@ -2,6 +2,7 @@
 
 mod anim;
 mod clipboard;
+mod glass;
 mod img;
 mod menu;
 mod model;
@@ -12,6 +13,7 @@ mod rulesdlg;
 mod secure;
 mod sensitive;
 mod settings;
+mod shadow;
 mod ui;
 mod visual;
 
@@ -23,15 +25,18 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE,
     DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateSolidBrush, DeleteObject, EndPaint, GetMonitorInfoW, InvalidateRect,
-    MonitorFromPoint, MonitorFromWindow, ScreenToClient, SetBkColor, SetTextColor, UpdateWindow, HBRUSH, HDC,
-    HGDIOBJ, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    ClientToScreen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject,
+    GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ScreenToClient, SetBkColor,
+    SetTextColor, SetWindowRgn, UpdateWindow, HBRUSH, HDC,
+    HGDIOBJ, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, GetClipboardSequenceNumber, RemoveClipboardFormatListener,
@@ -62,17 +67,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
     IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, TranslateMessage, CS_DBLCLKS, CS_DROPSHADOW, EN_CHANGE, GA_ROOT, GWLP_USERDATA,
+    RegisterClassW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW,
+    ShowWindow, TranslateMessage, CS_DBLCLKS, EN_CHANGE, GA_ROOT, GWLP_USERDATA,
     GWLP_WNDPROC, HICON, HWND_TOPMOST, IDC_ARROW, IDC_SIZENS, IDC_SIZENESW, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, IDYES, LR_DEFAULTCOLOR,
     MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MINMAXINFO, MSG,
-    GUITHREADINFO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+    GUITHREADINFO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR,
     WM_CLIPBOARDUPDATE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
     WM_CAPTURECHANGED,
     WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SETFONT, WM_SIZE, WM_TIMER,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
+    WM_SETFONT, WM_SIZE, WM_TIMER,
     WNDCLASSW, WNDPROC,
 };
 
@@ -91,6 +98,8 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_ACTIVATE_SECOND: u32 = WM_APP + 5;
 pub const WM_MENU_DONE: u32 = WM_APP + 6;
 const EM_SETLIMITTEXT: u32 = 0x00C5;
+/// 左右内边距消息（占位文字改为 edit_proc 在原生 WM_PAINT 之后叠绘，见 ui::paint_edit_placeholder / edit_proc）
+const EM_SETMARGINS: u32 = 0x00D3;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_STATUS: usize = 1;
 const TIMER_EDGE: usize = 2;
@@ -239,6 +248,14 @@ pub struct App {
     pub last_clipboard_seq: u32,
     pub in_menu: bool,
     pub edit_brush: HBRUSH,
+    /// 搜索框背景色（融合顶部玻璃平均色后的 GDI 颜色）；无玻璃缓存时退回主题 field
+    pub edit_bg: COLORREF,
+    /// 收起动画播完后再真正隐藏面板（粘贴等路径仍直接 hide_panel 立即隐藏）
+    pub hide_when_settled: bool,
+    /// 侧边栏滑入起点 X（物理像素）；None 表示未在滑入动画中
+    pub slide_from_x: Option<i32>,
+    /// 侧边栏滑入目标 X（物理像素）
+    pub slide_target_x: i32,
     /// 子输入框（规则窗口）背景画刷，与卡片 field 底区分开
     pub bg_brush: HBRUSH,
     pub tray_added: bool,
@@ -742,6 +759,54 @@ impl App {
                 self.anim.snap(anim::K_MENU, 0.0);
             }
         }
+        // 侧边栏滑入：按 K_PANEL 进度把窗口从起点平移到目标位置（移动中不重抓玻璃）
+        if let Some(from) = self.slide_from_x {
+            let target = self.slide_target_x;
+            let p = self.anim.get(anim::K_PANEL).clamp(0.0, 1.0);
+            let e = anim::ease_out_back(p, 1.4);
+            let from_f = from as f32;
+            let target_f = target as f32;
+            let mut x = from_f + (target_f - from_f) * e;
+            // 回弹不越过目标位置：左栏不左越目标、右栏不右越目标
+            x = if self.config.window_mode == 1 { x.max(target_f) } else { x.min(target_f) };
+            unsafe {
+                let mut rc = RECT::default();
+                let _ = GetWindowRect(self.hwnd, &mut rc);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    x.round() as i32,
+                    rc.top,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                shadow::sync(self.hwnd, 26.0, self.theme.dark);
+            }
+            if !self.anim.active(anim::K_PANEL) || p >= 1.0 {
+                unsafe {
+                    let mut rc = RECT::default();
+                    let _ = GetWindowRect(self.hwnd, &mut rc);
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        None,
+                        target,
+                        rc.top,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                self.slide_from_x = None;
+            }
+        }
+        // 收起动画播完后再真正隐藏面板
+        if self.hide_when_settled
+            && (!self.anim.active(anim::K_PANEL) || self.anim.get(anim::K_PANEL) < 0.05)
+        {
+            self.hide_when_settled = false;
+            self.hide_panel();
+        }
         self.invalidate();
         unsafe {
             if !self.settings_hwnd.0.is_null() && IsWindow(Some(self.settings_hwnd)).as_bool() {
@@ -1011,14 +1076,41 @@ impl App {
 
     fn apply_theme(&mut self, dark: bool) {
         self.theme = if dark { Theme::dark() } else { Theme::light() };
+        self.refresh_panel_glass();
+        unsafe { shadow::sync(self.hwnd, 26.0, self.theme.dark) };
+        self.invalidate();
+        settings::invalidate(self);
+    }
+
+    /// 刷新主面板玻璃背景缓存，并按顶部平均色重建搜索框底色画刷。
+    /// 只在显示 / 移动结束 / 缩放结束 / 主题切换 / DPI 变化 / 系统设置变化时调用，动画帧里不要调。
+    fn refresh_panel_glass(&mut self) {
         unsafe {
+            let visible = IsWindowVisible(self.hwnd).as_bool();
+            if glass::reduce_transparency() {
+                // 系统关闭透明效果 / 高对比度 / 远程会话：丢弃缓存，绘制层自动退回渐变玻璃
+                glass::invalidate(self.hwnd);
+            } else if !visible {
+                // 只有隐藏状态下抓屏才不含自身窗口
+                let mut rect = RECT::default();
+                let _ = GetWindowRect(self.hwnd, &mut rect);
+                let _ = glass::refresh(self.hwnd, rect, self.theme.dark, self.scale);
+            } else if glass::cached_dark(self.hwnd) != Some(self.theme.dark) {
+                // 可见状态下主题切换：不能重抓（会抓到自己），丢弃旧主题缓存退回渐变，下次隐藏后重抓
+                glass::invalidate(self.hwnd);
+            }
+            let pal = visual::Palette::of(self.theme.dark);
+            let bg = if let Some(top) = glass::top_avg(self.hwnd) {
+                visual::colorref(glass::blend_over_top(top, pal.field_bg))
+            } else {
+                self.theme.field
+            };
+            self.edit_bg = bg;
             if !self.edit_brush.0.is_null() {
                 let _ = DeleteObject(HGDIOBJ(self.edit_brush.0));
             }
-            self.edit_brush = CreateSolidBrush(self.theme.field);
+            self.edit_brush = CreateSolidBrush(bg);
         }
-        self.invalidate();
-        settings::invalidate(self);
     }
 
     fn rebuild_fonts(&mut self) {
@@ -1051,7 +1143,9 @@ impl App {
         }
     }
 
-    fn reposition(&self) {
+    fn reposition(&mut self) {
+        // 动画期间被重新定位：放弃旧的滑入起点，直接对齐到新位置
+        self.slide_from_x = None;
         unsafe {
             let (w, h) = self.panel_dimensions(self.filtered.len());
             let sc = self.scale;
@@ -1139,11 +1233,39 @@ impl App {
             self.sidebar_edge_since = None;
             self.refresh_list();
             self.reposition();
+            // 抓屏缓存必须在窗口隐藏且位于最终目标位置时进行（侧边栏滑入前先按目标位抓屏）
+            self.refresh_panel_glass();
+            // 侧边栏：记录目标位置并先放到屏幕边缘外的起点，由 anim_tick 按 K_PANEL 进度滑入
+            if self.config.window_mode != 0 {
+                let mut rc = RECT::default();
+                let _ = GetWindowRect(self.hwnd, &mut rc);
+                let w = (rc.right - rc.left).max(1);
+                let tx = rc.left;
+                let from = if self.config.window_mode == 1 {
+                    tx - (w as f32 * 0.5) as i32
+                } else {
+                    tx + (w as f32 * 0.5) as i32
+                };
+                self.slide_from_x = Some(from);
+                self.slide_target_x = tx;
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    from,
+                    rc.top,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            } else {
+                self.slide_from_x = None;
+            }
             let _ = ShowWindow(self.hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
             if activate {
                 let _ = SetForegroundWindow(self.hwnd);
                 let _ = SetFocus(Some(self.edit));
             }
+            shadow::sync(self.hwnd, 26.0, self.theme.dark);
             // v0.12 呼出动效：进度 0→1、位移 12*scale→0；选中条 / 滑块先对齐，不从 0 飞入
             self.anim.set_from(anim::K_PANEL, self.anim.get(anim::K_PANEL), 1.0);
             self.anim.set_from(anim::K_PANEL_DY, 12.0 * self.scale, 0.0);
@@ -1160,7 +1282,12 @@ impl App {
     fn hide_panel(&mut self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
+            shadow::hide(self.hwnd);
+            // 隐藏后让下次呼出重新抓屏：同位置矩形命中缓存会复用旧背景
+            glass::invalidate(self.hwnd);
         }
+        self.hide_when_settled = false;
+        self.slide_from_x = None;
         self.hover = None;
         self.hover_action = None;
         self.sidebar_mouse_entered = false;
@@ -1171,9 +1298,23 @@ impl App {
         // 面板隐藏：复位入场动效并清按压态，下次呼出重新播放
         self.anim.snap(anim::K_PANEL, 0.0);
         self.anim.snap(anim::K_PANEL_DY, 0.0);
+        self.anim.snap(anim::K_PANEL_DX, 0.0);
         self.anim.snap(anim::K_SEL_A, 0.0);
         self.anim.snap(anim::K_STATUS, 0.0);
         self.clear_press();
+    }
+
+    /// 带动画收起面板（非粘贴路径）：先播放淡出 / 收回动效，结束后由 anim_tick 调 hide_panel 隐藏。
+    /// 窗口不可见时直接返回；粘贴、打开子窗等需要零等待的路径仍直接调 hide_panel。
+    fn dismiss_panel_animated(&mut self) {
+        let visible = unsafe { IsWindowVisible(self.hwnd).as_bool() };
+        if !visible {
+            return;
+        }
+        self.hide_when_settled = true;
+        self.anim.set_from(anim::K_PANEL, self.anim.get(anim::K_PANEL), 0.0);
+        self.anim.set_from(anim::K_PANEL_DY, self.anim.get(anim::K_PANEL_DY), 10.0 * self.scale);
+        self.anim_kick();
     }
 
     fn sidebar_overlay_open(&self) -> bool {
@@ -1264,7 +1405,7 @@ impl App {
             } else if self.sidebar_mouse_entered {
                 let since = *self.sidebar_outside_since.get_or_insert(now);
                 if now.saturating_sub(since) >= SIDEBAR_RETRACT_MS {
-                    self.hide_panel();
+                    self.dismiss_panel_animated();
                 }
             }
         }
@@ -1314,7 +1455,7 @@ impl App {
     fn dismiss_panel(&mut self) {
         let target = self.target_hwnd;
         let focus = self.target_focus;
-        self.hide_panel();
+        self.dismiss_panel_animated();
         self.restore_target(target, focus, false);
     }
 
@@ -2533,6 +2674,7 @@ impl App {
             let h = ui::px(lh, scale);
             let x = l + ((r - l - w) / 2).max(0);
             let y = t + ((b - t - h) / 2).max(0);
+            // 先隐藏态定位并抓屏做玻璃背景（抓屏时不含自身），再显示并挂上阴影
             let _ = SetWindowPos(
                 self.settings_hwnd,
                 Some(HWND_TOPMOST),
@@ -2540,8 +2682,16 @@ impl App {
                 y,
                 w,
                 h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_NOACTIVATE,
             );
+            let sr = RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            };
+            let _ = glass::refresh(self.settings_hwnd, sr, self.theme.dark, self.scale);
+            shadow::sync(self.settings_hwnd, 22.0, self.theme.dark);
             let _ = ShowWindow(self.settings_hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.settings_hwnd);
             let _ = InvalidateRect(Some(self.settings_hwnd), None, false);
@@ -2928,19 +3078,11 @@ unsafe extern "system" fn edit_proc(
             if vk == VK_ESCAPE.0 {
                 if !app.query.is_empty() {
                     app.clear_query();
+                } else if app.filter != 0 {
+                    app.set_filter(0);
                 } else {
                     app.dismiss_panel();
                 }
-                return LRESULT(0);
-            }
-        } else if msg == WM_PAINT {
-            if app.query.is_empty() && GetWindowTextLengthW(hwnd) <= 0 {
-                let mut ps = PAINTSTRUCT::default();
-                let hdc = BeginPaint(hwnd, &mut ps);
-                let mut rc = windows::Win32::Foundation::RECT::default();
-                let _ = GetClientRect(hwnd, &mut rc);
-                ui::paint_edit_placeholder(app, hdc, rc);
-                let _ = EndPaint(hwnd, &ps);
                 return LRESULT(0);
             }
         } else if msg == WM_CHAR {
@@ -2949,6 +3091,43 @@ unsafe extern "system" fn edit_proc(
                 app.block_next_char = false;
                 return LRESULT(0);
             }
+        } else if msg == WM_ERASEBKGND {
+            // 搜索框底色始终用与玻璃融合的动态画刷
+            let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let _ = windows::Win32::Graphics::Gdi::FillRect(hdc, &rc, app.edit_brush);
+            return LRESULT(1);
+        } else if msg == WM_PAINT {
+            // 先让原生 EDIT 正常绘制文字 / 光标，再在空搜索时叠加占位提示（水平垂直居中）
+            let old: WNDPROC = std::mem::transmute::<isize, WNDPROC>(app.edit_old_proc);
+            let res = CallWindowProcW(old, hwnd, msg, wparam, lparam);
+            if app.query.is_empty() && GetWindowTextLengthW(hwnd) == 0 {
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                rc.left += ui::px(2.0, app.scale);
+                rc.right -= ui::px(4.0, app.scale);
+                let hdc = windows::Win32::Graphics::Gdi::GetDC(Some(hwnd));
+                if !hdc.0.is_null() {
+                    let pal = crate::visual::Palette::of(app.theme.dark);
+                    ui::draw_text(
+                        hdc,
+                        "搜索内容 · 拼音首字母 · @来源 · #标签",
+                        rc,
+                        &app.fonts.body,
+                        crate::visual::colorref(pal.text_tertiary),
+                        windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT(
+                            windows::Win32::Graphics::Gdi::DT_LEFT.0
+                                | windows::Win32::Graphics::Gdi::DT_VCENTER.0
+                                | windows::Win32::Graphics::Gdi::DT_SINGLELINE.0
+                                | windows::Win32::Graphics::Gdi::DT_END_ELLIPSIS.0
+                                | windows::Win32::Graphics::Gdi::DT_NOPREFIX.0,
+                        ),
+                    );
+                    let _ = windows::Win32::Graphics::Gdi::ReleaseDC(Some(hwnd), hdc);
+                }
+            }
+            return res;
         }
         let old: WNDPROC = std::mem::transmute::<isize, WNDPROC>(app.edit_old_proc);
         return CallWindowProcW(old, hwnd, msg, wparam, lparam);
@@ -3018,9 +3197,10 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_CTLCOLOREDIT => {
-            let hdc = HDC(lparam.0 as *mut core::ffi::c_void);
+            // WM_CTLCOLOREDIT 的 wParam 才是 HDC，lParam 是子控件 HWND（此前取反导致深色搜索框仍被按白底绘制）
+            let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
             SetTextColor(hdc, app.theme.text);
-            SetBkColor(hdc, app.theme.field);
+            SetBkColor(hdc, app.edit_bg);
             LRESULT(app.edit_brush.0 as isize)
         }
         WM_ERASEBKGND => LRESULT(1),
@@ -3269,6 +3449,9 @@ unsafe extern "system" fn wnd_proc(
                     app.apply_theme(dark);
                 }
             }
+            // 重读系统“减少动画”，并按当前位置重抓玻璃背景
+            app.anim.reduce_motion = read_reduce_motion();
+            app.refresh_panel_glass();
             LRESULT(0)
         }
         WM_DPICHANGED => {
@@ -3279,6 +3462,8 @@ unsafe extern "system" fn wnd_proc(
                 app.rebuild_fonts();
                 app.relayout();
                 app.sync_selection_anim(false);
+                app.refresh_panel_glass();
+                unsafe { shadow::sync(app.hwnd, 26.0, app.theme.dark) };
             }
             LRESULT(0)
         }
@@ -3333,6 +3518,8 @@ unsafe extern "system" fn wnd_proc(
                     app.config.save(&app.store.data_dir);
                 }
             }
+            app.refresh_panel_glass();
+            unsafe { shadow::sync(app.hwnd, 26.0, app.theme.dark) };
             LRESULT(0)
         }
         WM_SIZE => {
@@ -3342,6 +3529,22 @@ unsafe extern "system" fn wnd_proc(
                 app.client_w = w;
                 app.client_h = h;
                 app.on_client_resized();
+                unsafe {
+                    // 圆角裁剪（HRGN 交给系统后不再 Delete）
+                    let r = ui::px(26.0, app.scale);
+                    let hrgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
+                    let _ = SetWindowRgn(app.hwnd, Some(hrgn), true);
+                    app.refresh_panel_glass();
+                    shadow::sync(app.hwnd, 26.0, app.theme.dark);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOVE => {
+            unsafe {
+                if IsWindowVisible(app.hwnd).as_bool() {
+                    shadow::sync(app.hwnd, 26.0, app.theme.dark);
+                }
             }
             LRESULT(0)
         }
@@ -3406,6 +3609,10 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            unsafe {
+                shadow::remove(app.hwnd);
+            }
+            glass::invalidate(app.hwnd);
             menu::close(app);
             app.anim.snap(anim::K_MENU, 0.0);
             if app.tray_added {
@@ -3440,7 +3647,7 @@ unsafe extern "system" fn wnd_proc(
                 // 侧边栏固定展开时，点击其他窗口不自动收起；浮窗与未固定的侧边栏仍按原逻辑收起
                 let pinned_sidebar = app.config.window_mode != 0 && app.sidebar_pinned;
                 if active == 0 && !app.in_menu && !pinned_sidebar && IsWindowVisible(hwnd).as_bool() {
-                    app.hide_panel();
+                    app.dismiss_panel_animated();
                 }
                 return LRESULT(0);
             }
@@ -3513,7 +3720,7 @@ fn main() {
         let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
         let icon = load_app_icon();
         let wc = WNDCLASSW {
-            style: CS_DROPSHADOW | CS_DBLCLKS,
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(wnd_proc),
             cbClsExtra: 0,
             cbWndExtra: 0,
@@ -3588,6 +3795,10 @@ fn main() {
             last_clipboard_seq: GetClipboardSequenceNumber(),
             in_menu: false,
             edit_brush,
+            edit_bg: theme.field,
+            hide_when_settled: false,
+            slide_from_x: None,
+            slide_target_x: 0,
             bg_brush,
             tray_added: false,
             suppress_change: false,
@@ -3704,6 +3915,15 @@ fn main() {
             Some(WPARAM(128)),
             Some(LPARAM(0)),
         );
+        // 占位文字改为 edit_proc 在原生 WM_PAINT 之后叠加绘制（EM_SETCUEBANNER 在无 v6 清单/深色场景下不可靠），
+        // 这里仅设置左右内边距与自绘占位左缘对齐（左 2 逻辑像素）
+        let edit_left = ui::px(2.0, scale);
+        let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+            edit,
+            EM_SETMARGINS,
+            None,
+            Some(LPARAM((edit_left & 0xFFFF) as isize)),
+        );
 
         let app = &mut *boxed;
         // v0.12：跟随系统“减少动画”设置；开启后弹簧直接对齐目标
@@ -3777,8 +3997,9 @@ fn main() {
 }
 
 // ---------------------------------------------------------------------------
-// v0.12 开发/验收用离屏截图（仅当环境变量 QINGTIE_SNAPSHOT_DIR 指向目录时启用）
-// 不显示任何窗口、不抢焦点、不读写剪贴板；画完 PNG 立即退出，用于无干扰自检视觉。
+// v0.12.0-beta.2 真桌面截图（仅当环境变量 QINGTIE_SNAPSHOT_DIR 指向目录时启用）
+// 在当前桌面短暂显示真实窗口（SW_SHOWNOACTIVATE 不抢焦点、不注入键鼠、不读写剪贴板），
+// 再用 BitBlt 抓取包含桌面壁纸与窗外投影的整块屏幕区域存 PNG，拍完即退出。
 // ---------------------------------------------------------------------------
 
 #[cfg(target_os = "windows")]
@@ -3798,54 +4019,107 @@ fn snapshot_if_requested(_app: &mut App) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn snapshot_save_png(
-    path: &str,
-    w: i32,
-    h: i32,
-    paint: &dyn Fn(windows::Win32::Graphics::Gdi::HDC),
-) {
-    use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
-        BI_RGB, DIB_RGB_COLORS,
+unsafe fn snap_pump(ms: u64) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, TranslateMessage, PM_REMOVE,
     };
-    if w <= 0 || h <= 0 {
-        return;
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    loop {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if std::time::Instant::now() >= end {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(4));
     }
-    let mem = CreateCompatibleDC(None);
+}
+
+/// 抓取屏幕区域（物理像素，裁到虚拟屏幕范围）存 PNG。
+#[cfg(target_os = "windows")]
+unsafe fn snap_grab(rect: RECT, path: &str) {
+    use windows::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, GetDC, ReleaseDC,
+        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+    let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+    let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+    let l = rect.left.max(vx);
+    let t = rect.top.max(vy);
+    let r = rect.right.min(vx + vw);
+    let b = rect.bottom.min(vy + vh);
+    let w = (r - l).max(1);
+    let h = (b - t).max(1);
+    let screen = GetDC(None);
+    let mem = CreateCompatibleDC(Some(screen));
+    let bmp = CreateCompatibleBitmap(screen, w, h);
+    let old = SelectObject(mem, HGDIOBJ(bmp.0));
+    let _ = BitBlt(mem, 0, 0, w, h, Some(screen), l, t, SRCCOPY);
     let mut bmi = BITMAPINFO::default();
     bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
     bmi.bmiHeader.biWidth = w;
-    bmi.bmiHeader.biHeight = -h; // top-down
+    bmi.bmiHeader.biHeight = -h;
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB.0;
-    let mut bits: *mut core::ffi::c_void = ptr::null_mut();
-    let bmp = match CreateDIBSection(Some(mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-        Ok(b) => b,
-        Err(_) => {
-            let _ = DeleteDC(mem);
-            return;
-        }
-    };
-    let old = SelectObject(mem, HGDIOBJ(bmp.0));
-    paint(mem);
-    let n = (w as usize) * (h as usize);
-    if !bits.is_null() {
-        let src = std::slice::from_raw_parts(bits as *const u8, n * 4);
-        let mut buf = vec![0u8; n * 4];
-        for i in 0..n {
-            buf[i * 4] = src[i * 4 + 2];
-            buf[i * 4 + 1] = src[i * 4 + 1];
-            buf[i * 4 + 2] = src[i * 4];
-            buf[i * 4 + 3] = 255;
-        }
-        if let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, buf) {
-            let _ = img.save(path);
-        }
-    }
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+    let _ = windows::Win32::Graphics::Gdi::GetDIBits(
+        mem,
+        bmp,
+        0,
+        h as u32,
+        Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+        &mut bmi,
+        DIB_RGB_COLORS,
+    );
     SelectObject(mem, old);
     let _ = DeleteObject(HGDIOBJ(bmp.0));
     let _ = DeleteDC(mem);
+    let _ = ReleaseDC(None, screen);
+    for px in buf.chunks_exact_mut(4) {
+        px.swap(0, 2);
+        px[3] = 255;
+    }
+    if let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, buf) {
+        let _ = img.save(path);
+    }
+}
+
+/// 抓 owner 窗口矩形 ± margin（物理像素）存 PNG：包含窗外阴影与桌面壁纸。
+#[cfg(target_os = "windows")]
+unsafe fn snap_window(owner: HWND, path: &str, margin: i32) {
+    let mut rc = RECT::default();
+    if GetWindowRect(owner, &mut rc).is_err() {
+        return;
+    }
+    let r = RECT {
+        left: rc.left - margin,
+        top: rc.top - margin,
+        right: rc.right + margin,
+        bottom: rc.bottom + margin,
+    };
+    snap_grab(r, path);
+}
+
+/// 把握手/入场动效对齐到终态并重绘，等一帧合成稳定。
+#[cfg(target_os = "windows")]
+unsafe fn snap_settle(app: &mut App, hwnd: HWND) {
+    app.anim.snap(anim::K_PANEL, 1.0);
+    app.anim.snap(anim::K_PANEL_DY, 0.0);
+    app.anim
+        .snap(anim::K_STATUS, if app.status.is_some() { 1.0 } else { 0.0 });
+    app.anim.snap(anim::K_TIP, 0.0);
+    app.sync_selection_anim(false);
+    let _ = InvalidateRect(Some(hwnd), None, false);
+    let _ = UpdateWindow(hwnd);
+    snap_pump(90);
 }
 
 #[cfg(target_os = "windows")]
@@ -3891,26 +4165,38 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
     app.refresh_list();
     app.selected = 0;
     app.scroll = 0;
+    // 快照期间停掉真实环境的边缘呼出 / 状态 / 托盘提示定时器，防止窗口在场景切换时被定时器重新呼出
+    for id in [TIMER_STATUS, TIMER_EDGE, TIMER_TIP] {
+        let _ = KillTimer(Some(app.hwnd), id);
+    }
 
-    // 主浮窗（默认宽度）
+    let sc = app.scale;
+    let margin = (72.0 * sc).round() as i32;
+    let (wl, wh) = app.work_logical();
+    let (dis_l, dis_t, dis_r, dis_b) = app.monitor_work_rect();
+    let dis_w = (dis_r - dis_l).max(1);
+
+    // ---------- 1~3 主浮窗：浅色 / 浅色 hover+状态 / 深色 ----------
+    app.config.window_mode = 0;
+    app.sidebar_pinned = false;
     let (pw, ph) = app.panel_dimensions(app.filtered.len());
-    let _ = SetWindowPos(
-        app.hwnd,
-        None,
-        0,
-        0,
-        pw,
-        ph,
-        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
-    );
+    let px0 = dis_l + ((dis_w - pw) / 2).max(0);
+    let py0 = dis_t + (((dis_b - dis_t - ph) as f32 * 0.20).max(0.0) as i32);
+    let _ = ShowWindow(app.hwnd, SW_HIDE);
+    shadow::hide(app.hwnd);
+    glass::invalidate(app.hwnd);
+    let _ = SetWindowPos(app.hwnd, None, px0, py0, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
     app.client_w = pw;
     app.client_h = ph;
     app.rows_visible = ui::rows_for_view(app, pw, ph);
+
     for (dark, name, hover, status) in [
-        (false, "v012_snap_panel_light.png", false, false),
-        (false, "v012_snap_panel_light_hover_status.png", true, true),
-        (true, "v012_snap_panel_dark.png", false, false),
+        (false, "v012b2_panel_light.png", false, false),
+        (false, "v012b2_panel_light_hover_status.png", true, true),
+        (true, "v012b2_panel_dark.png", false, false),
     ] {
+        let _ = ShowWindow(app.hwnd, SW_HIDE);
+        shadow::hide(app.hwnd);
         app.theme = if dark { Theme::dark() } else { Theme::light() };
         app.hover = if hover { Some(2) } else { None };
         app.hover_action = if hover { Some((2, 3)) } else { None };
@@ -3919,84 +4205,220 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
         } else {
             None
         };
-        let path = format!("{}\\{}", dir, name);
-        snapshot_save_png(&path, pw, ph, &|hdc| {
-            ui::paint_window(app, hdc);
-        });
+        app.selected = 0;
+        let r = ui::px(26.0, sc);
+        let _ = SetWindowRgn(
+            app.hwnd,
+            Some(CreateRoundRectRgn(0, 0, pw + 1, ph + 1, r * 2, r * 2)),
+            true,
+        );
+        // 隐藏态：抓屏做玻璃 + 更新搜索框底色画刷
+        app.refresh_panel_glass();
+        let _ = ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
+        shadow::sync(app.hwnd, 26.0, dark);
+        snap_settle(app, app.hwnd);
+        snap_window(app.hwnd, &format!("{}\\{}", dir, name), margin);
     }
-
-    // 左侧边栏（固定，360 逻辑宽）
-    app.config.window_mode = 1;
-    app.sidebar_pinned = true;
-    app.theme = Theme::light();
+    let _ = ShowWindow(app.hwnd, SW_HIDE);
+    shadow::hide(app.hwnd);
+    glass::invalidate(app.hwnd);
     app.hover = None;
     app.hover_action = None;
     app.status = None;
-    let sw_px = ui::px(360.0, app.scale);
-    let sh_px = ui::px(760.0, app.scale);
-    let _ = SetWindowPos(
-        app.hwnd,
-        None,
-        0,
-        0,
-        sw_px,
-        sh_px,
-        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
-    );
-    app.client_w = sw_px;
-    app.client_h = sh_px;
-    app.rows_visible = ui::rows_for_view(app, sw_px, sh_px);
-    app.sync_selection_anim(false);
-    snapshot_save_png(
-        &format!("{}\\v012_snap_sidebar_left.png", dir),
-        sw_px,
-        sh_px,
-        &|hdc| {
-            ui::paint_window(app, hdc);
-        },
-    );
+
+    // ---------- 4~5 侧边栏：左固定 / 右未固定 ----------
+    for (mode, pinned, name) in [
+        (1u32, true, "v012b2_sidebar_left_pinned.png"),
+        (2u32, false, "v012b2_sidebar_right_unpinned.png"),
+    ] {
+        app.config.window_mode = mode;
+        app.sidebar_pinned = pinned;
+        app.sidebar_work = (dis_l, dis_t, dis_r, dis_b);
+        app.theme = Theme::light();
+        let sw = ui::px(360.0, sc);
+        let sh = (dis_b - dis_t).max(240);
+        let sx = if mode == 1 { dis_l } else { dis_r - sw };
+        app.refresh_list();
+        app.selected = 0;
+        let _ = SetWindowPos(app.hwnd, None, sx, dis_t, sw, sh, SWP_NOZORDER | SWP_NOACTIVATE);
+        app.client_w = sw;
+        app.client_h = sh;
+        app.rows_visible = ui::rows_for_view(app, sw, sh);
+        let r = ui::px(26.0, sc);
+        let _ = SetWindowRgn(
+            app.hwnd,
+            Some(CreateRoundRectRgn(0, 0, sw + 1, sh + 1, r * 2, r * 2)),
+            true,
+        );
+        app.refresh_panel_glass();
+        let _ = ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
+        shadow::sync(app.hwnd, 26.0, app.theme.dark);
+        snap_settle(app, app.hwnd);
+        snap_window(app.hwnd, &format!("{}\\{}", dir, name), margin);
+        let _ = ShowWindow(app.hwnd, SW_HIDE);
+        shadow::hide(app.hwnd);
+        glass::invalidate(app.hwnd);
+    }
     app.config.window_mode = 0;
     app.sidebar_pinned = false;
 
-    // 设置窗（浅色 / 深色，分组 0 通用）
+    // ---------- 6 设置窗：浅色 / 深色 ----------
     if app.settings_hwnd.0.is_null() {
         app.settings_hwnd = settings::create_window(app as *mut App);
     }
     if !app.settings_hwnd.0.is_null() {
-        let sc = app.scale;
-        let (wl, wh) = app.work_logical();
         let (lw, lh) = settings::initial_size(wl, wh, 0, 0);
         let sw = ui::px(lw, sc);
         let sh = ui::px(lh, sc);
-        let _ = SetWindowPos(
-            app.settings_hwnd,
-            None,
-            0,
-            0,
-            sw,
-            sh,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
-        );
+        let sx = dis_l + ((dis_w - sw) / 2).max(0);
+        let sy = dis_t + ((dis_b - dis_t - sh) / 2).max(0);
         for dark in [false, true] {
+            let _ = ShowWindow(app.settings_hwnd, SW_HIDE);
+            shadow::hide(app.settings_hwnd);
             app.theme = if dark { Theme::dark() } else { Theme::light() };
-            app.status = None;
-            app.hover = None;
-            app.hover_action = None;
             app.settings_group = 0;
             app.settings_scroll = 0;
             app.anim.snap(anim::K_SET_NAV, 0.0);
             app.anim.snap(anim::K_SET_CONTENT, 1.0);
-            let name = if dark {
-                "v012_snap_settings_dark.png"
-            } else {
-                "v012_snap_settings_light.png"
+            let _ = SetWindowPos(
+                app.settings_hwnd,
+                Some(HWND_TOPMOST),
+                sx,
+                sy,
+                sw,
+                sh,
+                SWP_NOACTIVATE,
+            );
+            let sr = RECT {
+                left: sx,
+                top: sy,
+                right: sx + sw,
+                bottom: sy + sh,
             };
-            let path = format!("{}\\{}", dir, name);
-            snapshot_save_png(&path, sw, sh, &|hdc| {
-                settings::paint_window(app, hdc);
-            });
+            let _ = glass::refresh(app.settings_hwnd, sr, app.theme.dark, sc);
+            shadow::sync(app.settings_hwnd, 22.0, app.theme.dark);
+            let _ = ShowWindow(app.settings_hwnd, SW_SHOWNOACTIVATE);
+            settings::invalidate(app);
+            snap_pump(160);
+            let name = if dark {
+                "v012b2_settings_dark.png"
+            } else {
+                "v012b2_settings_light.png"
+            };
+            snap_window(app.settings_hwnd, &format!("{}\\{}", dir, name), margin);
+        }
+        let _ = ShowWindow(app.settings_hwnd, SW_HIDE);
+        shadow::hide(app.settings_hwnd);
+        glass::invalidate(app.settings_hwnd);
+    }
+    // 设置窗场景结束后把主浮窗隐藏，避免它出现在后面的弹窗截图背景里
+    let _ = ShowWindow(app.hwnd, SW_HIDE);
+    shadow::hide(app.hwnd);
+    glass::invalidate(app.hwnd);
+    app.theme = Theme::light();
+    snap_pump(60);
+
+    // ---------- 7 预览窗（浅色 / 深色） ----------
+    let _ = ShowWindow(app.hwnd, SW_HIDE);
+    shadow::hide(app.hwnd);
+    glass::invalidate(app.hwnd);
+    app.config.window_mode = 0;
+    app.filter = 0;
+    app.query.clear();
+    app.refresh_list();
+    app.selected = 0;
+    let sample = app.store.entries.iter().find(|e| e.id == 5).cloned();
+    if let Some(entry) = sample {
+        for dark in [false, true] {
+            app.theme = if dark { Theme::dark() } else { Theme::light() };
+            let _ = ShowWindow(app.hwnd, SW_HIDE);
+            preview::open(app, &entry);
+            let _ = ShowWindow(app.hwnd, SW_HIDE);
+            shadow::hide(app.hwnd);
+            snap_pump(120);
+            // 桌面中央有正在运行的旧实例窗口，预览窗改放右下角避免叠在它上面
+            let phwnd = app.preview_hwnd;
+            if !phwnd.0.is_null() {
+                let mut pr = RECT::default();
+                let _ = GetWindowRect(phwnd, &mut pr);
+                let nx = dis_r - 70 - (pr.right - pr.left);
+                let ny = dis_b - 70 - (pr.bottom - pr.top);
+                let _ = SetWindowPos(
+                    phwnd,
+                    Some(HWND_TOPMOST),
+                    nx,
+                    ny,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                snap_pump(160);
+            }
+            let _ = ShowWindow(app.hwnd, SW_HIDE);
+            let phwnd = app.preview_hwnd;
+            if !phwnd.0.is_null() && IsWindowVisible(phwnd).as_bool() {
+                let name = if dark {
+                    "v012b2_preview_dark.png"
+                } else {
+                    "v012b2_preview_light.png"
+                };
+                snap_window(phwnd, &format!("{}\\{}", dir, name), margin);
+            }
+            preview::close(app, 2);
+            snap_pump(80);
         }
     }
+
+    // ---------- 8 自动规则窗（浅色） ----------
+    let _ = ShowWindow(app.hwnd, SW_HIDE);
+    shadow::hide(app.hwnd);
+    glass::invalidate(app.hwnd);
+    app.theme = Theme::light();
+    rulesdlg::open(app);
+    let _ = ShowWindow(app.hwnd, SW_HIDE);
+    shadow::hide(app.hwnd);
+    snap_pump(200);
+    if !app.rules_hwnd.0.is_null() {
+        let mut rr = RECT::default();
+        let _ = GetWindowRect(app.rules_hwnd, &mut rr);
+        let nx = dis_l + 60;
+        let ny = dis_b - 60 - (rr.bottom - rr.top);
+        let _ = SetWindowPos(
+            app.rules_hwnd,
+            Some(HWND_TOPMOST),
+            nx,
+            ny,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        snap_pump(160);
+    }
+    if !app.rules_hwnd.0.is_null() && IsWindowVisible(app.rules_hwnd).as_bool() {
+        snap_window(
+            app.rules_hwnd,
+            &format!("{}\\v012b2_rules_light.png", dir),
+            margin,
+        );
+    }
+    rulesdlg::hide(app);
+    snap_pump(80);
+
+    // ---------- 9 右键菜单（浅色） ----------
+    menu::dismiss(app);
+    snap_pump(60);
+    let _ = SetWindowPos(app.hwnd, None, px0, py0, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+    app.context_menu_for_row(1, px0 + pw / 2, py0 + ph / 2);
+    snap_pump(280);
+    if !app.menu_hwnd.0.is_null() && IsWindowVisible(app.menu_hwnd).as_bool() {
+        snap_window(
+            app.menu_hwnd,
+            &format!("{}\\v012b2_menu_light.png", dir),
+            margin,
+        );
+    }
+    menu::dismiss(app);
+    snap_pump(80);
 }
 
 #[cfg(test)]

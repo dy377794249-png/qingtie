@@ -12,7 +12,7 @@
     G. 左侧边栏：贴左边全高、宽 360、边缘悬停唤出不抢焦点、移开自动收起、无焦点时点击卡片可直贴
     H. 固定按钮：点「固定」后鼠标移开不收起，再点取消固定恢复自动收起
     I. 宽度拖拽：拖内侧边写回 sidebar_w=420，并在重启、右侧边栏沿用
-    J. 右侧边栏：贴右边全高、边缘唤出/自动收起；切回浮窗后 Alt+V 恢复居中 560 宽
+    J. 右侧边栏：贴右边全高、边缘唤出/自动收起；切回浮窗后 Alt+V 恢复居中 600 宽
 """
 
 import base64
@@ -186,17 +186,17 @@ def move_logical(hwnd, lx, ly, sc):
     b.move(hwnd, lx * sc, ly * sc)
 
 
-def pill_xy(panel_w=560.0):
+def pill_xy(panel_w=600.0):
     """单栏第 0 行卡片「原格式/纯文本」胶囊中心（逻辑坐标）。"""
     content_r = panel_w - 8.0 - 12.0 - 102.0
-    return content_r - 24.0, 96.0 + 2.0 + 9.0 + 9.0
+    return content_r - 24.0, 98.0 + 2.0 + 9.0 + 9.0
 
 
 def open_settings_from_panel(panel):
     _x, _y, lw, lh, sc = logical_rect(panel)
-    # v0.11.1：三种窗口形态的设置按钮都在顶部工具栏最右侧（中心距右缘 26、垂直中心 32）
-    sx = lw - 26.0
-    click_logical(panel, sx, 32.0, sc, pause=0.9)
+    # v0.12.0-beta.2：三种窗口形态的设置按钮都在顶部工具栏最右侧 34×34，中心距右缘 29、垂直中心 33
+    sx = lw - 29.0
+    click_logical(panel, sx, 33.0, sc, pause=0.9)
     st = b.find_cls("QingTieSettings")
     if st:
         u.SetForegroundWindow(st)
@@ -357,7 +357,7 @@ def test_sidebar():
 
     # 打开设置切到左侧边栏
     panel = show_alt_v()
-    check("浮窗默认存在（560 宽）", is_visible(panel) and abs(logical_rect(panel)[2] - 560) <= 2,
+    check("浮窗默认存在（600 宽）", is_visible(panel) and abs(logical_rect(panel)[2] - 600) <= 2,
           logical_rect(panel)[2])
     st = open_settings_from_panel(panel)
     check("从浮窗打开设置窗口", is_visible(st))
@@ -410,7 +410,7 @@ def test_sidebar():
     panel = b.find_cls("QingTiePanel")
     check("准备测试固定：左侧边栏已再次唤出", is_visible(panel))
     lw, lh, sc = logical_rect(panel)[2], logical_rect(panel)[3], logical_rect(panel)[4]
-    pin_x, pin_y = lw - 58.0, 32.0  # v0.11.1 顶部工具栏：固定按钮在设置左侧第二个（中心距右缘 58）
+    pin_x, pin_y = lw - 67.0, 33.0  # v0.12.0-beta.2 顶部工具栏：固定按钮在设置左侧第二个（中心距右缘 67）
     click_logical(panel, pin_x, pin_y, sc)
     b.shot(panel, "v10_06_sidebar_left_pinned")
     u.SetCursorPos(int((wl / sc0 + 150.0) * sc0), int((wt_ / sc0 + 300.0) * sc0)); time.sleep(0.18)
@@ -505,8 +505,8 @@ def test_sidebar():
             b.focus_target(); time.sleep(0.15)
             panel = show_alt_v()
             x, y, pw, ph, sc = logical_rect(panel)
-            check("切回浮窗后 Alt+V 恢复 560 宽并水平居中",
-                  is_visible(panel) and abs(pw - 560) <= 2
+            check("切回浮窗后 Alt+V 恢复 600 宽并水平居中",
+                  is_visible(panel) and abs(pw - 600) <= 2
                   and abs(x - wl / sc - (W - pw) / 2.0) <= 2,
                   f"rect=({x:.0f},{y:.0f},{pw:.0f}x{ph:.0f})")
             b.shot(panel, "v10_09_back_to_floating")

@@ -4,9 +4,11 @@
 //! 关键词 / 标签输入框与「自动置顶」「启用」两个 iOS 开关，底部提供新建、删除、
 //! 保存与关闭。输入框使用原生 EDIT 子控件以支持中文输入法。
 //!
-//! v0.12 材质与主面板 / 设置窗同一套 Apple 令牌：`window_bg` 窗口底、圆角 14 内容卡片、
-//! 圆角 10 字段、淡蓝胶囊选中行、绿轨 iOS 开关、主次 / 危险按钮。
+//! v0.12 材质与主面板 / 设置窗同一套 Apple 令牌：外壳挂真背景毛玻璃（`crate::glass`）与
+//! 窗外柔和投影（`crate::shadow`）；圆角 20 浮层卡片、圆角 10 字段、淡蓝胶囊选中行、
+//! 绿轨 iOS 开关、主次 / 危险按钮，hover / pressed / focus 态补齐。
 
+use std::cell::{Cell, RefCell};
 use std::ptr;
 
 use windows::core::{w, PCWSTR};
@@ -15,26 +17,28 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow,
-    ScreenToClient, SetBkColor, SetTextColor, HBRUSH, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    PAINTSTRUCT, DT_CENTER, DT_LEFT, DT_RIGHT, DT_VCENTER, DT_END_ELLIPSIS,
+    BeginPaint, CreateRoundRectRgn, EndPaint, GetMonitorInfoW, InvalidateRect,
+    MonitorFromPoint, MonitorFromWindow, ScreenToClient, SetBkColor, SetTextColor, SetWindowRgn,
+    HBRUSH, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    DT_CENTER, DT_LEFT, DT_RIGHT, DT_VCENTER, DT_END_ELLIPSIS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, GetCursorPos, GetWindowLongPtrW,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, LoadCursorW,
     RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowWindow, CS_DROPSHADOW, GWLP_USERDATA, GWLP_WNDPROC, HWND_TOPMOST,
-    IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CLOSE, WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSW, WNDPROC,
+    SetWindowTextW, ShowWindow, CS_DROPSHADOW, GWLP_USERDATA, GWLP_WNDPROC,
+    HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_CLOSE, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCHITTEST, WM_PAINT,
+    WM_SETFONT, WM_SIZE, WNDCLASSW, WNDPROC,
 };
 
 use crate::model::{
     CustomRule, MAX_CUSTOM_RULES, MAX_RULE_KEYWORD_CHARS, MAX_RULE_TAG_CHARS,
 };
 use crate::ui;
-use crate::visual::{colorref, Argb, Gfx, Palette};
-use crate::App;
+use crate::visual::{colorref, mix, over, rgb, Gfx, Palette};
+use crate::{glass, shadow, App};
 
 const WIN_W: f32 = 540.0;
 const WIN_H: f32 = 520.0;
@@ -58,9 +62,22 @@ const BTN_CLOSE_X: (f32, f32, f32, f32) = (488.0, 16.0, 516.0, 44.0);
 const SW_W: f32 = 51.0;
 const SW_H: f32 = 31.0;
 const SW_KNOB: f32 = 27.0;
+/// 窗口圆角半径（逻辑像素）
+const CARD_RADIUS: f32 = 20.0;
 
 const EM_SETLIMITTEXT: u32 = 0x00C5;
 const EM_SETCUEBANNER: u32 = 0x1501;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_EXITSIZEMOVE: u32 = 0x0232;
+const WM_DPICHANGED: u32 = 0x02E0;
+
+// 控件编号：0 关闭× / 1 新建 / 2 删除 / 3 保存 / 4 关闭 / 5 置顶开关 / 6 启用开关
+thread_local! {
+    static HOVER: RefCell<Option<u8>> = RefCell::new(None);
+    static PRESSED: RefCell<Option<u8>> = RefCell::new(None);
+    static ROW_HOVER: RefCell<Option<usize>> = RefCell::new(None);
+    static FOCUS: Cell<u8> = Cell::new(3);
+}
 
 fn rect_px(r: (f32, f32, f32, f32), s: f32) -> RECT {
     RECT {
@@ -153,6 +170,24 @@ fn invalidate(app: &App) {
     }
 }
 
+/// 圆角客户区裁剪区域（物理像素）。
+unsafe fn apply_region(hwnd: HWND, w: i32, h: i32, radius: f32, scale: f32) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let r = (radius * scale).round() as i32;
+    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
+    let _ = SetWindowRgn(hwnd, Some(rgn), true);
+}
+
+/// 刷新玻璃抓屏缓存并同步窗外投影（调用时窗口应尚未显示，避免抓到自己）。
+unsafe fn refresh_surface(app: &App, hwnd: HWND) {
+    let mut rc = RECT::default();
+    let _ = GetWindowRect(hwnd, &mut rc);
+    let _ = glass::refresh(hwnd, rc, app.theme.dark, app.scale);
+    shadow::sync(hwnd, CARD_RADIUS, app.theme.dark);
+}
+
 fn load_form(app: &mut App, idx: Option<usize>) {
     app.rules_sel = idx;
     let (kw, tag, pin, en) = if let Some(i) = idx {
@@ -184,8 +219,13 @@ pub fn hide(app: &mut App) {
     if !app.rules_hwnd.0.is_null() {
         unsafe {
             let _ = ShowWindow(app.rules_hwnd, SW_HIDE);
+            shadow::hide(app.rules_hwnd);
+            glass::invalidate(app.rules_hwnd);
         }
     }
+    HOVER.with(|c| *c.borrow_mut() = None);
+    PRESSED.with(|c| *c.borrow_mut() = None);
+    ROW_HOVER.with(|c| *c.borrow_mut() = None);
     crate::settings::invalidate(app);
 }
 
@@ -214,6 +254,10 @@ pub fn open(app: &mut App) {
         clamp_rules_scroll(app);
         new_form(app);
         sync_edit_positions(app);
+        HOVER.with(|c| *c.borrow_mut() = None);
+        PRESSED.with(|c| *c.borrow_mut() = None);
+        ROW_HOVER.with(|c| *c.borrow_mut() = None);
+        FOCUS.with(|c| c.set(3));
 
         let s = app.scale;
         let w = ui::px(WIN_W, s);
@@ -255,6 +299,7 @@ pub fn open(app: &mut App) {
         };
         let x = x.clamp(ml, (mr - w).max(ml));
         let y = y.clamp(mt, (mb - h).max(mt));
+        // 先定位但不显示：抓玻璃时不会抓到自己
         let _ = SetWindowPos(
             app.rules_hwnd,
             Some(HWND_TOPMOST),
@@ -262,9 +307,12 @@ pub fn open(app: &mut App) {
             y,
             w,
             h,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            SWP_NOACTIVATE | SWP_NOZORDER,
         );
+        apply_region(app.rules_hwnd, w, h, CARD_RADIUS, s);
+        refresh_surface(app, app.rules_hwnd);
         let _ = ShowWindow(app.rules_hwnd, SW_SHOW);
+        shadow::sync(app.rules_hwnd, CARD_RADIUS, app.theme.dark);
         let _ = SetForegroundWindow(app.rules_hwnd);
         let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(app.rules_key_edit));
         let _ = InvalidateRect(Some(app.rules_hwnd), None, false);
@@ -345,6 +393,28 @@ fn delete_rule(app: &mut App) {
     invalidate(app);
 }
 
+/// 命中控件编号；返回 None 表示空白处
+fn control_hit(app: &App, x: i32, y: i32) -> Option<u8> {
+    let s = app.scale;
+    if contains(rect_px(BTN_CLOSE_X, s), x, y) {
+        Some(0)
+    } else if contains(rect_px(BTN_NEW, s), x, y) {
+        Some(1)
+    } else if contains(rect_px(BTN_DEL, s), x, y) {
+        Some(2)
+    } else if contains(rect_px(BTN_SAVE, s), x, y) {
+        Some(3)
+    } else if contains(rect_px(BTN_CLOSE, s), x, y) {
+        Some(4)
+    } else if contains(rect_px(CHK_PIN, s), x, y) {
+        Some(5)
+    } else if contains(rect_px(CHK_ENABLED, s), x, y) {
+        Some(6)
+    } else {
+        None
+    }
+}
+
 fn handle_click(app: &mut App, x: i32, y: i32) {
     let s = app.scale;
     if contains(rect_px(BTN_CLOSE_X, s), x, y) || contains(rect_px(BTN_CLOSE, s), x, y) {
@@ -386,14 +456,72 @@ fn handle_click(app: &mut App, x: i32, y: i32) {
     }
 }
 
-unsafe fn draw_btn(hdc: HDC, r: RECT, text: &str, fill: Argb, fg: Argb,
-                   border: Option<Argb>, app: &App) {
+/// 按钮绘制：role 0 主操作 / 1 危险 / 2 次要；补齐 hover / pressed / focus 态。
+unsafe fn draw_btn(
+    hdc: HDC,
+    r: RECT,
+    text: &str,
+    role: u8,
+    hover: bool,
+    pressed: bool,
+    focus: bool,
+    app: &App,
+) {
+    let pal = Palette::of(app.theme.dark);
     let g = Gfx::new(hdc);
     let rad = ui::px(10.0, app.scale) as f32;
+    let (fill, fg, border) = match role {
+        0 => {
+            let fill = if pressed {
+                mix(pal.primary, rgb(0, 0, 0), 0.14)
+            } else if hover {
+                mix(pal.primary, rgb(255, 255, 255), 0.06)
+            } else {
+                pal.primary
+            };
+            (fill, pal.primary_text, None)
+        }
+        1 => {
+            let fill = if pressed {
+                mix(pal.danger_fill, rgb(0, 0, 0), 0.14)
+            } else if hover {
+                mix(pal.danger_fill, rgb(255, 255, 255), 0.06)
+            } else {
+                pal.danger_fill
+            };
+            (fill, pal.primary_text, None)
+        }
+        _ => {
+            let base = pal.keycap_bg;
+            let fill = if pressed {
+                over(base, pal.selected_soft)
+            } else if hover {
+                over(base, pal.hover)
+            } else {
+                base
+            };
+            (fill, pal.text, Some(pal.keycap_border))
+        }
+    };
     if let Some(g) = &g {
-        g.fill_round(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, rad, fill);
+        g.fill_round(
+            r.left as f32, r.top as f32,
+            (r.right - r.left) as f32, (r.bottom - r.top) as f32,
+            rad, fill,
+        );
         if let Some(b) = border {
-            g.stroke_round(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, rad, 1.0, b);
+            g.stroke_round(
+                r.left as f32, r.top as f32,
+                (r.right - r.left) as f32, (r.bottom - r.top) as f32,
+                rad, 1.0, b,
+            );
+        }
+        if focus {
+            g.stroke_round(
+                r.left as f32 - 1.5, r.top as f32 - 1.5,
+                (r.right - r.left) as f32 + 3.0, (r.bottom - r.top) as f32 + 3.0,
+                rad, 2.0, pal.focus_ring,
+            );
         }
     }
     ui::draw_text(hdc, text, r, &app.fonts.badge, colorref(fg), DT_CENTER | DT_VCENTER);
@@ -431,10 +559,15 @@ unsafe fn paint(app: &App, hdc: HDC) {
     let (w, h) = (ui::px(WIN_W, s), ui::px(WIN_H, s));
     let full = RECT { left: 0, top: 0, right: w, bottom: h };
     let g = Gfx::new(hdc);
-    if let Some(g) = &g {
-        g.fill_rect(0.0, 0.0, w as f32, h as f32, pal.window_bg);
-    } else {
-        ui::fill_rect(hdc, full, colorref(pal.window_bg));
+
+    // 外壳：真毛玻璃铺底；无缓存时退回不透明窗口底。
+    let glass_ok = glass::paint_full(app.rules_hwnd, hdc, w, h);
+    if !glass_ok {
+        if let Some(g) = &g {
+            g.fill_rect(0.0, 0.0, w as f32, h as f32, pal.window_bg);
+        } else {
+            ui::fill_rect(hdc, full, colorref(pal.window_bg));
+        }
     }
 
     let title_r = rect_px((24.0, 14.0, WIN_W - 70.0, 44.0), s);
@@ -449,23 +582,22 @@ unsafe fn paint(app: &App, hdc: HDC) {
         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
     );
     let close_x = rect_px(BTN_CLOSE_X, s);
-    if let Some(g) = &g {
-        g.fill_round(
-            close_x.left as f32, close_x.top as f32,
-            (close_x.right - close_x.left) as f32, (close_x.bottom - close_x.top) as f32,
-            8.0, pal.keycap_bg,
-        );
-        g.stroke_round(
-            close_x.left as f32, close_x.top as f32,
-            (close_x.right - close_x.left) as f32, (close_x.bottom - close_x.top) as f32,
-            8.0, 1.0, pal.keycap_border,
-        );
-    }
-    ui::draw_text(hdc, "×", close_x, &app.fonts.heading, colorref(pal.text), DT_CENTER | DT_VCENTER);
+    let hover = HOVER.with(|c| *c.borrow());
+    let pressed = PRESSED.with(|c| *c.borrow());
+    let focus = FOCUS.with(|c| c.get());
+    draw_btn(
+        hdc, close_x, "×", 2,
+        hover == Some(0), pressed == Some(0), focus == 0, app,
+    );
 
-    // 规则列表卡片
+    // 规则列表卡片（内阴影 + 顶部亮边 + 极淡描边，保持高不透明）
     let list_card = rect_px((24.0, LIST_TOP, WIN_W - 24.0, LIST_TOP + LIST_H), s);
     if let Some(g) = &g {
+        g.shadow_round(
+            list_card.left as f32, list_card.top as f32,
+            (list_card.right - list_card.left) as f32, (list_card.bottom - list_card.top) as f32,
+            14.0, 6.0, pal.card_shadow, 0.35,
+        );
         g.fill_round(
             list_card.left as f32, list_card.top as f32,
             (list_card.right - list_card.left) as f32, (list_card.bottom - list_card.top) as f32,
@@ -474,7 +606,12 @@ unsafe fn paint(app: &App, hdc: HDC) {
         g.stroke_round(
             list_card.left as f32, list_card.top as f32,
             (list_card.right - list_card.left) as f32, (list_card.bottom - list_card.top) as f32,
-            14.0, 1.0, pal.hairline,
+            14.0, 1.0, pal.content_border,
+        );
+        g.line(
+            list_card.left as f32 + 10.0, list_card.top as f32 + 1.0,
+            list_card.right as f32 - 10.0, list_card.top as f32 + 1.0,
+            1.0, pal.shell_highlight,
         );
     }
     let n = app.config.custom_rules.len();
@@ -494,6 +631,7 @@ unsafe fn paint(app: &App, hdc: HDC) {
             let rule = &app.config.custom_rules[idx];
             let row = row_rect(vis, s);
             let selected = app.rules_sel == Some(idx);
+            let row_hover = ROW_HOVER.with(|c| *c.borrow()) == Some(vis);
             let rr = RECT {
                 left: row.left + ui::px(4.0, s),
                 top: row.top + ui::px(2.0, s),
@@ -506,6 +644,14 @@ unsafe fn paint(app: &App, hdc: HDC) {
                         rr.left as f32, rr.top as f32,
                         (rr.right - rr.left) as f32, (rr.bottom - rr.top) as f32,
                         8.0, pal.selected_soft,
+                    );
+                }
+            } else if row_hover {
+                if let Some(g) = &g {
+                    g.fill_round(
+                        rr.left as f32, rr.top as f32,
+                        (rr.right - rr.left) as f32, (rr.bottom - rr.top) as f32,
+                        8.0, over(pal.content_bg, pal.hover),
                     );
                 }
             }
@@ -562,9 +708,14 @@ unsafe fn paint(app: &App, hdc: HDC) {
     let cap_r = rect_px((24.0, LIST_TOP + LIST_H + 2.0, WIN_W - 24.0, LIST_TOP + LIST_H + 20.0), s);
     ui::draw_text(hdc, &cap, cap_r, &app.fonts.small, colorref(pal.text_secondary), DT_LEFT | DT_VCENTER);
 
-    // 表单卡片
+    // 表单卡片（内阴影 + 顶部亮边）
     let form_card = rect_px((24.0, FORM_TOP, WIN_W - 24.0, FORM_BOTTOM), s);
     if let Some(g) = &g {
+        g.shadow_round(
+            form_card.left as f32, form_card.top as f32,
+            (form_card.right - form_card.left) as f32, (form_card.bottom - form_card.top) as f32,
+            14.0, 6.0, pal.card_shadow, 0.35,
+        );
         g.fill_round(
             form_card.left as f32, form_card.top as f32,
             (form_card.right - form_card.left) as f32, (form_card.bottom - form_card.top) as f32,
@@ -573,7 +724,12 @@ unsafe fn paint(app: &App, hdc: HDC) {
         g.stroke_round(
             form_card.left as f32, form_card.top as f32,
             (form_card.right - form_card.left) as f32, (form_card.bottom - form_card.top) as f32,
-            14.0, 1.0, pal.hairline,
+            14.0, 1.0, pal.content_border,
+        );
+        g.line(
+            form_card.left as f32 + 10.0, form_card.top as f32 + 1.0,
+            form_card.right as f32 - 10.0, form_card.top as f32 + 1.0,
+            1.0, pal.shell_highlight,
         );
     }
     let label_l = rect_px((40.0, KEY_EDIT.1, 112.0, KEY_EDIT.3), s);
@@ -595,10 +751,10 @@ unsafe fn paint(app: &App, hdc: HDC) {
 
     // 底部按钮
     let save_label = if app.rules_sel.is_some() { "保存修改" } else { "新增规则" };
-    draw_btn(hdc, rect_px(BTN_NEW, s), "新建", pal.keycap_bg, pal.text, Some(pal.keycap_border), app);
-    draw_btn(hdc, rect_px(BTN_DEL, s), "删除", pal.danger_fill, pal.primary_text, None, app);
-    draw_btn(hdc, rect_px(BTN_SAVE, s), save_label, pal.primary, pal.primary_text, None, app);
-    draw_btn(hdc, rect_px(BTN_CLOSE, s), "关闭", pal.keycap_bg, pal.text, Some(pal.keycap_border), app);
+    draw_btn(hdc, rect_px(BTN_NEW, s), "新建", 2, hover == Some(1), pressed == Some(1), focus == 1, app);
+    draw_btn(hdc, rect_px(BTN_DEL, s), "删除", 1, hover == Some(2), pressed == Some(2), focus == 2, app);
+    draw_btn(hdc, rect_px(BTN_SAVE, s), save_label, 0, hover == Some(3), pressed == Some(3), focus == 3, app);
+    draw_btn(hdc, rect_px(BTN_CLOSE, s), "关闭", 2, hover == Some(4), pressed == Some(4), focus == 4, app);
 
     if let Some((msg, err)) = &app.rules_msg {
         let msg_r = rect_px((170.0, 462.0, 330.0, 494.0), s);
@@ -668,7 +824,61 @@ unsafe extern "system" fn rules_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            if let Some(id) = control_hit(app, x, y) {
+                PRESSED.with(|c| *c.borrow_mut() = Some(id));
+                FOCUS.with(|c| c.set(id));
+            } else {
+                let n = app.config.custom_rules.len();
+                for vis in 0..LIST_ROWS.min(n.saturating_sub(app.rules_scroll)) {
+                    if contains(row_rect(vis, app.scale), x, y) {
+                        ROW_HOVER.with(|c| *c.borrow_mut() = Some(vis));
+                        break;
+                    }
+                }
+            }
             handle_click(app, x, y);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            PRESSED.with(|c| *c.borrow_mut() = None);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let id = control_hit(app, x, y);
+            let id_changed = id != HOVER.with(|c| *c.borrow());
+            HOVER.with(|c| *c.borrow_mut() = id);
+            let mut row_h: Option<usize> = None;
+            if id.is_none() {
+                let n = app.config.custom_rules.len();
+                for vis in 0..LIST_ROWS.min(n.saturating_sub(app.rules_scroll)) {
+                    if contains(row_rect(vis, app.scale), x, y) {
+                        row_h = Some(vis);
+                        break;
+                    }
+                }
+            }
+            let row_changed = row_h != ROW_HOVER.with(|c| *c.borrow());
+            ROW_HOVER.with(|c| *c.borrow_mut() = row_h);
+            if id_changed || row_changed {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            let mut tme = windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT>()
+                    as u32,
+                dwFlags: windows::Win32::UI::Input::KeyboardAndMouse::TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::TrackMouseEvent(&mut tme);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            HOVER.with(|c| *c.borrow_mut() = None);
+            PRESSED.with(|c| *c.borrow_mut() = None);
+            ROW_HOVER.with(|c| *c.borrow_mut() = None);
+            let _ = InvalidateRect(Some(hwnd), None, false);
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -683,17 +893,58 @@ unsafe extern "system" fn rules_proc(
             LRESULT(0)
         }
         WM_KEYDOWN => {
-            if wparam.0 as u16 == 0x1B {
-                close(app);
-                return LRESULT(0);
+            let vk = wparam.0 as u16;
+            match vk {
+                0x1B => {
+                    close(app);
+                    return LRESULT(0);
+                }
+                0x09 => {
+                    // Tab：在 新建 / 删除 / 保存 / 关闭 间循环切换焦点
+                    let order = [1u8, 2, 3, 4];
+                    let cur = FOCUS.with(|c| c.get());
+                    let pos = order.iter().position(|&v| v == cur).unwrap_or(2);
+                    let next = order[(pos + 1) % order.len()];
+                    FOCUS.with(|c| c.set(next));
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                0x0D | 0x20 => {
+                    match FOCUS.with(|c| c.get()) {
+                        1 => new_form(app),
+                        2 => delete_rule(app),
+                        3 => save_rule(app),
+                        _ => close(app),
+                    }
+                    return LRESULT(0);
+                }
+                _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
             }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
+            LRESULT(0)
+        }
+        WM_MOVE => {
+            refresh_surface(app, hwnd);
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            apply_region(hwnd, w, h, CARD_RADIUS, app.scale);
+            refresh_surface(app, hwnd);
+            LRESULT(0)
+        }
+        WM_EXITSIZEMOVE => {
+            refresh_surface(app, hwnd);
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            refresh_surface(app, hwnd);
+            LRESULT(0)
         }
         WM_CTLCOLOREDIT => {
             let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
-            let pal = Palette::of(app.theme.dark);
-            SetBkColor(hdc, colorref(crate::visual::over(pal.window_bg, pal.field_bg)));
-            SetTextColor(hdc, colorref(pal.text));
+            SetTextColor(hdc, colorref(Palette::of(app.theme.dark).text));
+            // 与全局 bg_brush（theme.bg）同色，保证深/浅色底与画刷一致，不再出现深色白底
+            SetBkColor(hdc, app.theme.bg);
             LRESULT(app.bg_brush.0 as isize)
         }
         WM_NCHITTEST => {
@@ -712,6 +963,12 @@ unsafe extern "system" fn rules_proc(
         }
         WM_CLOSE => {
             close(app);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            shadow::remove(hwnd);
+            glass::invalidate(hwnd);
+            app.rules_hwnd = HWND(ptr::null_mut());
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),

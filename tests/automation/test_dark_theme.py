@@ -39,6 +39,7 @@ REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 EXE = os.environ.get("QINGTIE_EXE") or os.path.join(REPO, "dist", "qingtie.exe")
 OUT = os.environ.get("QINGTIE_OUT") or os.path.join(HERE, "_out")
 os.makedirs(OUT, exist_ok=True)
+_PROC = None
 
 class KEYBDINPUT(ctypes.Structure):
     _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD),
@@ -85,9 +86,10 @@ def shot(h, name, pad=16):
 def main():
     if not os.path.isfile(EXE):
         print("找不到被测 exe:", EXE); return 2
-    subprocess.run(["taskkill", "/IM", "qingtie.exe", "/F"], capture_output=True); time.sleep(0.5)
+    # 仅结束本脚本自己启动的实例；不要按映像名强杀全部 qingtie.exe（会误杀其它实例）
+    global _PROC
     env = dict(os.environ); env["QINGTIE_FORCE_DARK"] = "1"
-    subprocess.Popen([EXE], cwd=os.path.dirname(EXE), env=env); time.sleep(1.3)
+    _PROC = subprocess.Popen([EXE], cwd=os.path.dirname(EXE), env=env); time.sleep(1.3)
     for s in ["【验证码】您的验证码是 483920，5分钟内有效。",
               "https://item.jd.com/100012043978.html?utm_source=weixin",
               "13800138000",
@@ -98,16 +100,16 @@ def main():
         print("未找到 QingTiePanel"); return 1
     hotkey(0x56, alt=True); time.sleep(0.7)
     r = wt.RECT(); u.GetWindowRect(panel, ctypes.byref(r))
-    w = r.right - r.left; sc = w / 560.0
+    w = r.right - r.left; sc = w / 600.0
     shot(panel, "dark_01_panel")
 
     pt = wt.POINT(0, 0); u.ClientToScreen(panel, ctypes.byref(pt))
-    row_top = (96 + 1 * 60 + 2) * sc
+    row_top = (98 + 1 * 60 + 2) * sc
     u.SetCursorPos(pt.x + int(w / 2), pt.y + int(row_top + 28 * sc)); time.sleep(0.35)
     shot(panel, "dark_02_hover")
 
     seg = (w - 24 * sc) / 6
-    u.SetCursorPos(pt.x + int(12 * sc + 2 * seg + seg / 2), pt.y + int(74 * sc)); time.sleep(0.15)
+    u.SetCursorPos(pt.x + int(12 * sc + 2 * seg + seg / 2), pt.y + int(75 * sc)); time.sleep(0.15)
     u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0); time.sleep(0.4)
     shot(panel, "dark_03_filter_empty")
 
@@ -117,7 +119,8 @@ def main():
         shot(st, "dark_04_settings")
         # 切到「存储与清理」组，核对深色危险操作分区（danger_bg / danger_fill / danger_text）
         sr = wt.RECT(); u.GetWindowRect(st, ctypes.byref(sr))
-        ssc = (sr.right - sr.left) / 660.0
+        # TODO(beta.2)：设置窗默认 1100×720，下面分组导航点击坐标需按新 settings.rs 布局现场复核
+        ssc = (sr.right - sr.left) / 1100.0
         sp = wt.POINT(0, 0); u.ClientToScreen(st, ctypes.byref(sp))
         u.SetCursorPos(sp.x + int(84 * ssc), sp.y + int(196 * ssc)); time.sleep(0.15)
         u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0); time.sleep(0.45)

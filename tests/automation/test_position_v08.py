@@ -16,7 +16,7 @@ import test_settings_v06 as s
 
 u = b.u
 OUT = b.OUT
-SW, SH = 660.0, 540.0
+SW, SH = 1100.0, 720.0
 
 
 def work_area():

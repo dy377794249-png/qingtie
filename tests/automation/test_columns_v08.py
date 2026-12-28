@@ -37,14 +37,14 @@ def show_alt_v():
 
 def cols_btn_click(hwnd):
     lw, lh, sc = panel_logical(hwnd)
-    # v0.11.1 顶部工具栏：28×28 图标按钮，间距 4；设置/扩展/分栏/密度中心距右缘 26/58/90/122
-    b.click(hwnd, (lw - 90.0) * sc, 32.0 * sc)
+    # v0.12.0-beta.2 顶部工具栏 34×34 图标按钮，间距 4；设置/扩展/分栏/密度中心距右缘 29/67/105/143，垂直中心 33
+    b.click(hwnd, (lw - 105.0) * sc, 33.0 * sc)
     time.sleep(0.6)
 
 
 def ext_btn_click(hwnd):
     lw, lh, sc = panel_logical(hwnd)
-    b.click(hwnd, (lw - 58.0) * sc, 32.0 * sc)
+    b.click(hwnd, (lw - 67.0) * sc, 33.0 * sc)
     time.sleep(0.6)
 
 
@@ -52,7 +52,7 @@ def cell_center(j, col, cols, lw):
     inner_l, inner_r, gap = 8.0, lw - 8.0, 8.0
     cw = (inner_r - inner_l - gap * (cols - 1)) / cols
     left = inner_l + col * (cw + gap)
-    return left + cw / 2.0, 96.0 + j * 60.0 + 30.0
+    return left + cw / 2.0, 98.0 + j * 60.0 + 30.0
 
 
 def action_xy2(j, col, cols, lw, a):
@@ -60,9 +60,9 @@ def action_xy2(j, col, cols, lw, a):
     cw = (inner_r - inner_l - gap * (cols - 1)) / cols
     right = inner_l + col * (cw + gap) + cw
     area_right = right - 12.0
-    d, ag = 24.0, 2.0
+    d, ag = 28.0, 4.0
     r = area_right - (3 - a) * (d + ag)
-    return r - d / 2.0, 96.0 + j * 60.0 + 30.0
+    return r - d / 2.0, 98.0 + j * 60.0 + 30.0
 
 
 def click_logical(hwnd, lx, ly, sc, dbl=False):
@@ -87,7 +87,7 @@ def main():
 
     panel = show_alt_v()
     lw, lh, sc = panel_logical(panel)
-    b.check("初始单栏：560 宽、7 行高（560×556）", abs(lw - 560) <= 2 and abs(lh - 556) <= 2, f"{lw:.0f}x{lh:.0f}")
+    b.check("初始单栏：600 宽、7 行高（600×556）", abs(lw - 600) <= 2 and abs(lh - 556) <= 2, f"{lw:.0f}x{lh:.0f}")
     b.shot(panel, "v08_cols_01_single")
 
     # 1) 点「双栏」→ 920 宽，双栏行优先 7 行 × 2 列 = 14 条可见
@@ -162,7 +162,7 @@ def main():
     b.check("双栏滚轮 1 格滚动 4 条，首行左列双击贴出第 5 条",
             b.target_text().strip() == exp.strip(), f"got={b.target_text()[:20]!r} exp={exp!r}")
 
-    # 8) 再点分栏按钮：双栏 → 自动（v0.11 #35），再点一次 → 单栏 560×556
+    # 8) 再点分栏按钮：双栏 → 自动（v0.11 #35），再点一次 → 单栏 600×556
     panel = show_alt_v()
     cols_btn_click(panel)
     lw, lh, sc = panel_logical(panel)
@@ -174,8 +174,8 @@ def main():
     cols_btn_click(panel)
     lw, lh, sc = panel_logical(panel)
     cfg = s.read_config()
-    b.check("点击「单栏」切回 560×556 且 config.panel_cols=1",
-            abs(lw - 560) <= 2 and abs(lh - 556) <= 2 and cfg.get("panel_cols") == 1,
+    b.check("点击「单栏」切回 600×556 且 config.panel_cols=1",
+            abs(lw - 600) <= 2 and abs(lh - 556) <= 2 and cfg.get("panel_cols") == 1,
             f"{lw:.0f}x{lh:.0f} cols={cfg.get('panel_cols')}")
 
     # 9) 双栏最小宽度约束 760：再切双栏后往左拖右边缘
@@ -204,11 +204,12 @@ def main():
     st = b.find_cls("QingTieSettings")
     if st:
         u.SetForegroundWindow(st); time.sleep(0.2)
-    sw, sh, ssc = 660.0, 540.0, dpi(st) if st else 2.0
+    # v0.12.0-beta.2 设置窗默认 1100×720；下面设置页内行/分段坐标仍需对照新 settings.rs 布局现场复核
+    sw, sh, ssc = 1100.0, 720.0, dpi(st) if st else 2.0
     b.check("从双栏扩展面板打开设置窗口", bool(st and u.IsWindowVisible(st)))
     if st:
         # 设置页通用组「列表分栏」第二段（双栏）当前选中；点第一段「单栏」
-        # v0.10 起通用组新增「窗口形态」行（第 5 行），列表分栏顺延到第 7 行（索引 6）
+        # TODO(beta.2)：以下行号/行高坐标基于旧 660×540 布局，需按新 settings.rs（ROW_H=55、侧栏 238）复核
         x_cols0 = (sw - 24.0 - 14.0) - 3 * 64.0 + 32.0  # v0.11 #35：单栏 / 双栏 / 自动 三段，第一段中心
         y_cols = 78.0 + 6 * 44.0 + 22.0
         s.click_l(st, x_cols0, y_cols, ssc); time.sleep(0.5)
@@ -229,7 +230,7 @@ def main():
         s.tap(0x1B); time.sleep(0.45)
         panel = show_alt_v()
         lw, lh, sc = panel_logical(panel)
-        b.check("恢复默认后重新呼出为单栏 560×556", abs(lw - 560) <= 2 and abs(lh - 556) <= 2,
+        b.check("恢复默认后重新呼出为单栏 600×556", abs(lw - 600) <= 2 and abs(lh - 556) <= 2,
                 f"{lw:.0f}x{lh:.0f}")
     s.tap(0x1B); time.sleep(0.3)
     s.kill_app()

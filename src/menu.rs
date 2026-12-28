@@ -1,8 +1,9 @@
 //! v0.7.0 #8：自绘上下文菜单与托盘菜单。
 //!
 //! 独立弹出窗口（类名 `QingTieMenu`），复用 `ui` 字体与命中几何；形状 / 颜色走
-//! `crate::visual` 的 Apple 令牌：圆角 16 浮层卡片、内嵌圆角胶囊选中项、细线图标、
-//! 危险项红色着色；出场动效读取 `anim::K_MENU`，动画值缺失时静态兜底 t=1。
+//! `crate::visual` 的 Apple 令牌：圆角 16 浮层卡片、内嵌圆角胶囊选中/悬停项、细线图标、
+//! 危险项红色着色；外壳挂真背景毛玻璃（`crate::glass`）与窗外柔和投影（`crate::shadow`）。
+//! 出场动效读取 `anim::K_MENU`，动画值缺失时静态兜底 t=1。
 
 use std::mem::size_of;
 use std::ptr;
@@ -13,26 +14,31 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetDC, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
-    ReleaseDC, UpdateWindow, DT_LEFT, DT_RIGHT, DT_VCENTER, HDC,
+    BeginPaint, CreateRoundRectRgn, EndPaint, GetDC, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
+    ReleaseDC, SetWindowRgn, UpdateWindow, DT_LEFT, DT_RIGHT, DT_VCENTER, HDC,
     MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, IsWindowVisible,
-    PostMessageW, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, CS_DROPSHADOW, GWLP_USERDATA, HICON, HWND_TOPMOST, IDC_ARROW, LoadCursorW,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CHAR,
-    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WNDCLASSW,
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
+    PostMessageW, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, CS_DROPSHADOW, GWLP_USERDATA, HICON, HWND_TOPMOST,
+    IDC_ARROW, LoadCursorW, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_ACTIVATE, WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOVE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE,
+    WNDCLASSW,
+};
+
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 use crate::anim::{ease_out_back, K_MENU};
 use crate::model::Entry;
 use crate::ui;
 use crate::visual::{colorref, fade, Argb, Gfx, Palette};
-use crate::App;
+use crate::{glass, shadow, App};
 
 pub const WM_MENU_DONE: u32 = crate::WM_MENU_DONE;
 
@@ -47,7 +53,12 @@ const SHORTCUT_GAP: f32 = 22.0;
 const SEP_H: f32 = 9.0;
 const CARD_RADIUS: f32 = 16.0;
 const CAPSULE_R: f32 = 8.0;
-const STROKE: f32 = 1.7;
+const STROKE: f32 = 1.75;
+
+// 鼠标悬停项（App 字段尚未落地，模块内线程本地保存，避免改动 main.rs）
+thread_local! {
+    static HOVER: std::cell::RefCell<Option<usize>> = std::cell::RefCell::new(None);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -164,6 +175,24 @@ fn hit_item(app: &App, hwnd: HWND, x: i32, y: i32) -> Option<usize> {
 
 fn first_item(app: &App) -> usize {
     app.menu_items.iter().position(|_| true).unwrap_or(0)
+}
+
+/// 圆角客户区裁剪区域（物理像素）。
+unsafe fn apply_region(hwnd: HWND, w: i32, h: i32, radius: f32, scale: f32) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let r = (radius * scale).round() as i32;
+    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
+    let _ = SetWindowRgn(hwnd, Some(rgn), true);
+}
+
+/// 刷新玻璃抓屏缓存并同步窗外投影（调用时窗口应尚未显示，避免抓到自己）。
+unsafe fn refresh_surface(app: &App, hwnd: HWND) {
+    let mut rc = RECT::default();
+    let _ = GetWindowRect(hwnd, &mut rc);
+    let _ = glass::refresh(hwnd, rc, app.theme.dark, app.scale);
+    shadow::sync(hwnd, CARD_RADIUS, app.theme.dark);
 }
 
 /// 细线菜单图标（Gfx 折线 / 圆头圆角）；颜色由调用方按主题 / 危险态决定。
@@ -333,14 +362,22 @@ unsafe fn paint(app: &App, hwnd: HWND, hdc: HDC) {
     let dy = (1.0 - ease) * 4.0 * s;
 
     let g = Gfx::new(hdc);
-    if let Some(g) = &g {
-        g.fill_round_grad_v(0.0, 0.0, w as f32, h as f32, CARD_RADIUS, pal.shell_top, pal.shell_bottom);
-        g.stroke_round(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0, CARD_RADIUS, 1.0, pal.shell_border);
-        g.line(10.0, 1.0, w as f32 - 10.0, 1.0, 1.0, pal.shell_highlight);
-    } else {
-        unsafe {
+
+    // 外壳：真毛玻璃铺底；无缓存时退回渐变不透明壳。
+    let glass_ok = glass::paint_full(hwnd, hdc, w, h);
+    if !glass_ok {
+        if let Some(g) = &g {
+            g.fill_round_grad_v(0.0, 0.0, w as f32, h as f32, CARD_RADIUS, pal.shell_top, pal.shell_bottom);
+        } else {
             ui::fill_rect(hdc, RECT { left: 0, top: 0, right: w, bottom: h }, colorref(pal.shell_top));
         }
+    }
+
+    // 描边 + 顶部内高光 + 底部内暗边，增强玻璃浮层感
+    if let Some(g) = &g {
+        g.stroke_round(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0, CARD_RADIUS, 1.0, pal.shell_border);
+        g.line(10.0, 1.0, w as f32 - 10.0, 1.0, 1.0, pal.shell_highlight);
+        g.line(10.0, h as f32 - 1.0, w as f32 - 10.0, h as f32 - 1.0, 1.0, pal.separator);
     }
 
     let mut max_short = 0;
@@ -352,6 +389,8 @@ unsafe fn paint(app: &App, hwnd: HWND, hdc: HDC) {
             }
         }
     }
+
+    let hover_i = HOVER.with(|c| *c.borrow());
 
     for (i, it) in app.menu_items.iter().enumerate() {
         if let Some(sy) = separator_y(app, i) {
@@ -367,7 +406,7 @@ unsafe fn paint(app: &App, hwnd: HWND, hdc: HDC) {
             }
         }
         let r = item_rect(app, i, w);
-        let selected = i == app.menu_selected;
+        let selected = i == app.menu_selected || Some(i) == hover_i;
         if selected {
             if let Some(g) = &g {
                 let rr = RECT {
@@ -431,9 +470,11 @@ unsafe fn activate(app: &mut App, idx: usize) {
     app.menu_pending = Some(cmd);
     let restore_panel = app.menu_entry.is_some() && IsWindowVisible(app.hwnd).as_bool();
     app.in_menu = false;
+    HOVER.with(|c| *c.borrow_mut() = None);
     let _ = ReleaseCapture();
     if !app.menu_hwnd.0.is_null() {
         let _ = ShowWindow(app.menu_hwnd, SW_HIDE);
+        shadow::hide(app.menu_hwnd);
     }
     if restore_panel {
         let _ = SetForegroundWindow(app.hwnd);
@@ -447,9 +488,11 @@ pub unsafe fn dismiss(app: &mut App) {
     let restore_panel = app.menu_entry.take().is_some() && IsWindowVisible(app.hwnd).as_bool();
     app.in_menu = false;
     app.menu_pending = None;
+    HOVER.with(|c| *c.borrow_mut() = None);
     if visible {
         let _ = ReleaseCapture();
         let _ = ShowWindow(app.menu_hwnd, SW_HIDE);
+        shadow::hide(app.menu_hwnd);
     }
     if restore_panel {
         let _ = SetForegroundWindow(app.hwnd);
@@ -476,11 +519,25 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             if let Some(idx) = hit_item(app, hwnd, x, y) {
-                if idx != app.menu_selected {
-                    app.menu_selected = idx;
+                let changed = idx != app.menu_selected || HOVER.with(|c| *c.borrow()) != Some(idx);
+                app.menu_selected = idx;
+                HOVER.with(|c| *c.borrow_mut() = Some(idx));
+                if changed {
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
             }
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut tme);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            HOVER.with(|c| *c.borrow_mut() = None);
+            let _ = InvalidateRect(Some(hwnd), None, false);
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -557,8 +614,22 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             }
             LRESULT(0)
         }
+        WM_MOVE => {
+            // 跟随移动：重抓玻璃并同步投影
+            refresh_surface(app, hwnd);
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            apply_region(hwnd, w, h, CARD_RADIUS, app.scale);
+            refresh_surface(app, hwnd);
+            LRESULT(0)
+        }
         WM_NCHITTEST => LRESULT(1), // HTCLIENT
         WM_DESTROY => {
+            shadow::remove(hwnd);
+            glass::invalidate(hwnd);
             app.menu_hwnd = HWND(ptr::null_mut());
             LRESULT(0)
         }
@@ -628,6 +699,7 @@ pub fn open(app: &mut App, items: Vec<MenuItem>, entry: Option<Entry>, x: i32, y
         app.menu_entry = entry;
         app.menu_selected = first_item(app);
         app.menu_pending = None;
+        HOVER.with(|c| *c.borrow_mut() = None);
 
         let s = app.scale;
         let hdc = GetDC(Some(app.hwnd));
@@ -677,6 +749,7 @@ pub fn open(app: &mut App, items: Vec<MenuItem>, entry: Option<Entry>, x: i32, y
             }
         }
         app.in_menu = true;
+        // 先定位但不显示：抓玻璃时不会抓到自己
         let _ = SetWindowPos(
             app.menu_hwnd,
             Some(HWND_TOPMOST),
@@ -684,9 +757,12 @@ pub fn open(app: &mut App, items: Vec<MenuItem>, entry: Option<Entry>, x: i32, y
             ny,
             w,
             h,
-            SWP_SHOWWINDOW,
+            SWP_NOACTIVATE | SWP_NOZORDER,
         );
+        apply_region(app.menu_hwnd, w, h, CARD_RADIUS, s);
+        refresh_surface(app, app.menu_hwnd);
         let _ = ShowWindow(app.menu_hwnd, SW_SHOW);
+        shadow::sync(app.menu_hwnd, CARD_RADIUS, app.theme.dark);
         let _ = SetForegroundWindow(app.menu_hwnd);
         let _ = SetFocus(Some(app.menu_hwnd));
         SetCapture(app.menu_hwnd);

@@ -26,9 +26,9 @@ HIST = os.path.join(DATA, "history.json")
 CFG = os.path.join(DATA, "config.json")
 check = b.check
 
-# ---------- 与 src/ui.rs / src/preview.rs 同步的常量（逻辑像素） ----------
-PANEL_W = 560.0
-LIST_TOP, ROW_H, FOOTER_H = 96.0, 60.0, 40.0
+# ---------- 与 src/ui.rs / src/preview.rs 同步的常量（v0.12.0-beta.2 逻辑像素） ----------
+PANEL_W = 600.0
+LIST_TOP, ROW_H, FOOTER_H = 98.0, 60.0, 38.0
 DEFAULT_ROWS = 7
 RAIL_W = 8.0
 MIN_THUMB = 24.0
@@ -61,9 +61,16 @@ def rnd(v):
     return int(v + 0.5)
 
 
+_PROC = None
 def kill():
-    subprocess.run(["taskkill", "/IM", "qingtie.exe", "/F"], capture_output=True)
-    time.sleep(0.8)
+    global _PROC
+    if _PROC is not None and _PROC.poll() is None:
+        subprocess.run(["taskkill", "/PID", str(_PROC.pid), "/F"], capture_output=True)
+        time.sleep(0.3)
+    _PROC = None
+    # 注意：不要随意放开下面这行（会误杀用户正在用的实例）；仅确认无其它实例保留时使用：
+    # subprocess.run(["taskkill", "/IM", "qingtie.exe", "/F"], capture_output=True)
+    # time.sleep(0.8)
 
 
 def clear():
@@ -76,6 +83,7 @@ def clear():
 
 
 def launch(theme="light"):
+    global _PROC
     env = dict(os.environ)
     # 先清掉父进程可能残留的主题开关；Rust 用 var_os().is_some() 判断，
     # 传空字符串仍会被认为“设置了”，所以不能靠空值覆盖。
@@ -85,7 +93,7 @@ def launch(theme="light"):
         env["QINGTIE_FORCE_DARK"] = "1"
     else:
         env["QINGTIE_FORCE_LIGHT"] = "1"
-    subprocess.Popen([EXE], cwd=os.path.dirname(EXE), env=env)
+    _PROC = subprocess.Popen([EXE], cwd=os.path.dirname(EXE), env=env)
     time.sleep(1.4)
 
 
