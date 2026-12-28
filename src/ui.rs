@@ -265,6 +265,64 @@ pub fn density_next(d: u32) -> u32 {
     (density_tier(d) + 1) % 3
 }
 
+/// 底栏/行内按钮的工具提示：统一包含「当前状态 + 点击后去向 + 快捷键」（v0.11 #33）
+pub fn density_tip(d: u32) -> String {
+    let cur = density_label(d);
+    let next = density_label(density_next(d));
+    format!("卡片密度：当前「{cur}」· 点击切到「{next}」· Ctrl+Shift+D")
+}
+
+pub fn cols_tip(cols: u32) -> String {
+    let (cur, next) = if cols == 2 { ("双栏", "单栏") } else { ("单栏", "双栏") };
+    format!("列表分栏：当前「{cur}」· 点击切到「{next}」· Ctrl+Shift+L")
+}
+
+pub fn ext_tip(ext: bool) -> String {
+    let (cur, next) = if ext { ("扩展", "标准") } else { ("标准", "扩展") };
+    format!("扩展视图：当前「{cur}」· 点击切到「{next}」· Ctrl+Shift+E")
+}
+
+pub fn pin_tip(pinned: bool) -> String {
+    if pinned {
+        "侧边栏固定：当前「已固定」· 点击取消固定".to_string()
+    } else {
+        // 控制在 300 逻辑像素宽侧边栏内可完整显示（含当前状态 + 点击后去向）
+        "侧边栏固定：当前「未固定」· 点击固定".to_string()
+    }
+}
+
+pub fn row_action_tip(a: usize, pinned: bool) -> String {
+    match a {
+        0 => if pinned {
+            "已置顶 · 点击取消置顶 · Ctrl+P".to_string()
+        } else {
+            "置顶 · 点击置顶该条 · Ctrl+P".to_string()
+        },
+        1 => "预览 / 编辑 · 点击打开 · Ctrl+E".to_string(),
+        2 => "仅复制 · 点击复制，不粘贴".to_string(),
+        3 => "删除 · 点击删除该条 · Delete".to_string(),
+        _ => String::new(),
+    }
+}
+
+pub fn hover_tooltip(app: &App) -> Option<String> {
+    let (row, a) = app.hover_action?;
+    if row == usize::MAX {
+        return match a {
+            0 => Some("设置 · 打开设置窗口".to_string()),
+            1 => Some(ext_tip(app.config.panel_ext)),
+            2 => Some(cols_tip(app.config.panel_cols)),
+            3 => Some(pin_tip(app.sidebar_pinned)),
+            4 => Some(density_tip(app.config.panel_density)),
+            _ => None,
+        };
+    }
+    let idx = *app.filtered.get(row)?;
+    let pinned = app.store.entries.get(idx)?.pinned;
+    let s = row_action_tip(a, pinned);
+    if s.is_empty() { None } else { Some(s) }
+}
+
 pub fn density_next_label(d: u32) -> &'static str {
     density_label(density_next(d))
 }
@@ -688,7 +746,7 @@ pub fn content_right(app: &App, j: usize, col: usize, cols: usize, client_w: i32
 
 /// footer 设置按钮（右侧边栏贴近屏幕右下角，可能被输入法浮条遮挡，改放到左下角）
 pub fn settings_btn_rect(client_w: i32, client_h: i32, scale: f32, right_sidebar: bool) -> RECT {
-    let w = px(64.0, scale);
+    let w = px(52.0, scale);
     let h = px(28.0, scale);
     let fr = footer_rect(client_h, scale);
     let top = fr.top + ((fr.bottom - fr.top) - h) / 2;
@@ -710,11 +768,11 @@ pub fn hit_settings(app: &App, x: i32, y: i32, client_h: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-/// footer 扩展视图切换按钮（位于设置按钮左侧，间隔 6）
+/// footer 扩展视图切换按钮（位于设置按钮左侧，间隔 4；v0.11 #33 底栏减负：按钮收窄为 52，给提示留出空间）
 pub fn ext_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
     let sb = settings_btn_rect(client_w, client_h, scale, false);
-    let w = px(64.0, scale);
-    let gap = px(6.0, scale);
+    let w = px(52.0, scale);
+    let gap = px(4.0, scale);
     RECT {
         left: sb.left - gap - w,
         top: sb.top,
@@ -731,11 +789,11 @@ pub fn hit_ext(app: &App, x: i32, y: i32, client_h: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-/// footer 分栏切换按钮（位于扩展按钮左侧，间隔 6）
+/// footer 分栏切换按钮（位于扩展按钮左侧，间隔 4）
 pub fn cols_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
     let eb = ext_btn_rect(client_w, client_h, scale);
-    let w = px(64.0, scale);
-    let gap = px(6.0, scale);
+    let w = px(52.0, scale);
+    let gap = px(4.0, scale);
     RECT {
         left: eb.left - gap - w,
         top: eb.top,
@@ -752,11 +810,11 @@ pub fn hit_cols(app: &App, x: i32, y: i32, client_h: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-/// footer 卡片密度按钮（浮窗形态：位于分栏按钮左侧，间隔 6）
+/// footer 卡片密度按钮（浮窗形态：位于分栏按钮左侧，间隔 4）
 pub fn density_btn_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
     let cb = cols_btn_rect(client_w, client_h, scale);
-    let w = px(64.0, scale);
-    let gap = px(6.0, scale);
+    let w = px(52.0, scale);
+    let gap = px(4.0, scale);
     RECT {
         left: cb.left - gap - w,
         top: cb.top,
@@ -773,8 +831,8 @@ pub fn sidebar_density_btn_rect(
     right_sidebar: bool,
 ) -> RECT {
     let pb = pin_btn_rect(client_w, client_h, scale, right_sidebar);
-    let w = px(52.0, scale);
-    let gap = px(6.0, scale);
+    let w = px(48.0, scale);
+    let gap = px(4.0, scale);
     let left = if right_sidebar {
         pb.right + gap
     } else {
@@ -833,8 +891,8 @@ pub unsafe fn draw_density_button(
 /// 侧边栏形态底部“固定/已固定”按钮：左侧边栏在设置按钮左侧，右侧边栏随设置按钮移到左下角后改到其右侧
 pub fn pin_btn_rect(client_w: i32, client_h: i32, scale: f32, right_sidebar: bool) -> RECT {
     let sb = settings_btn_rect(client_w, client_h, scale, right_sidebar);
-    let w = px(68.0, scale);
-    let gap = px(6.0, scale);
+    let w = px(64.0, scale);
+    let gap = px(4.0, scale);
     if right_sidebar {
         RECT {
             left: sb.right + gap,
@@ -1044,6 +1102,21 @@ pub unsafe fn draw_text(
     SetBkMode(hdc, TRANSPARENT);
     let _ = DrawTextW(hdc, &mut w, &mut r, flags | DT_NOPREFIX | DT_SINGLELINE);
     SelectObject(hdc, old);
+}
+
+/// 在候选提示里选第一条能完整放下的；都放不下时用最短的一条（仍由 DrawText 省略号收尾）
+pub unsafe fn fit_hint<'a>(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    font: &windows::Win32::Graphics::Gdi::HFONT,
+    max_w: i32,
+    candidates: &[&'a str],
+) -> &'a str {
+    for c in candidates {
+        if text_width(hdc, c, font) <= max_w {
+            return c;
+        }
+    }
+    *candidates.last().unwrap_or(&"")
 }
 
 /// 多行正文：按矩形宽度折行，超出高度自然裁切
@@ -1937,6 +2010,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             .as_ref()
             .filter(|(_, until)| *until > now)
             .map(|(s, _)| s.as_str());
+        let status_active = status.is_some();
         let (hint, hint_color): (String, COLORREF) = if let Some(s) = status {
             (s.to_string(), theme.text)
         } else if app.paused {
@@ -1947,26 +2021,18 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         } else if !app.queue.is_empty() {
             (
                 format!(
-                    "粘贴队列 {} 条 · Ctrl+Alt+V 贴下一条",
+                    "队列 {} 条 · Ctrl+Alt+V 贴下一条",
                     app.queue.len()
                 ),
                 theme.text,
             )
         } else if app.config.window_mode != 0 {
-            (
-                if app.sidebar_pinned {
-                    "侧边栏已固定 · 点「已固定」取消".to_string()
-                } else {
-                    "Esc 关闭 · 鼠标移开自动收起".to_string()
-                },
-                theme.secondary,
-            )
+            (String::new(), theme.secondary)
         } else {
-            (
-                "↑↓ 选择 · Enter 粘贴 · Ctrl+E 预览 · F1 语法".to_string(),
-                theme.secondary,
-            )
+            (String::new(), theme.secondary)
         };
+        // 仅空闲态使用可自适应长度的操作提示；状态提示/暂停/队列消息保持原样（超长时省略号）
+        let adaptive = !status_active && !app.paused && app.queue.is_empty();
 
         let right_sidebar = app.config.window_mode == 2;
         let sb = settings_btn_rect(w, h, sc, right_sidebar);
@@ -1979,9 +2045,23 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             } else {
                 (fr.left, sdb.left - px(8.0, sc), DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS)
             };
+            let hint_text = if adaptive {
+                if app.sidebar_pinned {
+                    fit_hint(hdc, &app.fonts.small, (hint_r - hint_l).max(0), &["已固定 · 再点取消"])
+                } else {
+                    fit_hint(
+                        hdc,
+                        &app.fonts.small,
+                        (hint_r - hint_l).max(0),
+                        &["Esc 关闭 · 移开自动收起", "Esc 关闭 · 移开收起", "移开自动收起"],
+                    )
+                }
+            } else {
+                &hint
+            };
             draw_text(
                 hdc,
-                &hint,
+                hint_text,
                 RECT {
                     left: hint_l,
                     top: fr.top,
@@ -1992,7 +2072,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 hint_color,
                 hint_fmt,
             );
-            // 固定按钮：固定后鼠标移开不自动收起
+            // 固定按钮：显示当前状态（未固定 / 已固定），固定后鼠标移开不自动收起
             let pin_hot = app.hover_action == Some((usize::MAX, 3));
             let (pbg, pfg, pborder) = if app.sidebar_pinned {
                 (theme.selected, theme.selected_text, None)
@@ -2007,7 +2087,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             }
             draw_text(
                 hdc,
-                if app.sidebar_pinned { "已固定" } else { "固定" },
+                if app.sidebar_pinned { "已固定" } else { "未固定" },
                 pb,
                 &app.fonts.badge,
                 pfg,
@@ -2018,40 +2098,39 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             let eb = ext_btn_rect(w, h, sc);
             let cb = cols_btn_rect(w, h, sc);
             let db = density_btn_rect(w, h, sc);
-            let esc_right = db.left - px(10.0, sc);
-            let esc_left = esc_right - px(56.0, sc);
-
+            let hint_r = db.left - px(8.0, sc);
+            let hint_text = if adaptive {
+                fit_hint(
+                    hdc,
+                    &app.fonts.small,
+                    (hint_r - fr.left).max(0),
+                    &[
+                        "↑↓ 选择 · Enter 粘贴 · Ctrl+E 预览 · F1 语法",
+                        "↑↓ 选择 · Enter 粘贴 · F1 语法",
+                        "↑↓ 选择 · Enter 粘贴",
+                    ],
+                )
+            } else {
+                &hint
+            };
             draw_text(
                 hdc,
-                &hint,
+                hint_text,
                 RECT {
                     left: fr.left,
                     top: fr.top,
-                    right: esc_left - px(8.0, sc),
+                    right: hint_r,
                     bottom: fr.bottom - px(2.0, sc),
                 },
                 &app.fonts.small,
                 hint_color,
                 DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
             );
-            draw_text(
-                hdc,
-                "Esc 关闭",
-                RECT {
-                    left: esc_left,
-                    top: fr.top,
-                    right: esc_right,
-                    bottom: fr.bottom - px(2.0, sc),
-                },
-                &app.fonts.small,
-                theme.secondary,
-                DT_LEFT | DT_VCENTER,
-            );
 
             // 卡片密度切换按钮（显示当前密度，点击循环切换）
             draw_density_button(hdc, app, db, sc);
 
-            // 分栏切换按钮（文字按钮，标明点击后的去向）
+            // 分栏切换按钮（显示当前档位，不再显示点击后的去向）
             let cols_hot = app.hover_action == Some((usize::MAX, 2));
             let (cbg, cfg, cborder) = if cols_hot {
                 (theme.badge_bg, theme.text, None)
@@ -2064,14 +2143,14 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             }
             draw_text(
                 hdc,
-                if app.config.panel_cols == 2 { "单栏" } else { "双栏" },
+                if app.config.panel_cols == 2 { "双栏" } else { "单栏" },
                 cb,
                 &app.fonts.badge,
                 cfg,
                 DT_CENTER | DT_VCENTER,
             );
 
-            // 扩展视图切换按钮（文字按钮，标明点击后的去向）
+            // 扩展视图切换按钮（显示当前档位：标准 / 扩展）
             let ext_hot = app.hover_action == Some((usize::MAX, 1));
             let (ebg, efg, eborder) = if ext_hot {
                 (theme.badge_bg, theme.text, None)
@@ -2084,7 +2163,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             }
             draw_text(
                 hdc,
-                if app.config.panel_ext { "标准" } else { "扩展" },
+                if app.config.panel_ext { "扩展" } else { "标准" },
                 eb,
                 &app.fonts.badge,
                 efg,
@@ -2131,6 +2210,96 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             DT_LEFT | DT_VCENTER,
         );
     }
+
+    // 悬停工具提示最后绘制，覆盖在内容之上；仅当指针在同一控件停留满延迟后显示
+    draw_hover_tooltip(hdc, app, w, h);
+}
+
+fn hover_anchor(app: &App, w: i32, h: i32) -> Option<(RECT, bool)> {
+    let (row, a) = app.hover_action?;
+    let sc = app.scale;
+    if row == usize::MAX {
+        let rect = match a {
+            0 => settings_btn_rect(w, h, sc, app.config.window_mode == 2),
+            1 => ext_btn_rect(w, h, sc),
+            2 => cols_btn_rect(w, h, sc),
+            3 => pin_btn_rect(w, h, sc, app.config.window_mode == 2),
+            4 => {
+                if app.config.window_mode == 0 {
+                    density_btn_rect(w, h, sc)
+                } else {
+                    sidebar_density_btn_rect(w, h, sc, app.config.window_mode == 2)
+                }
+            }
+            _ => return None,
+        };
+        return Some((rect, true));
+    }
+    let cols = grid_cols(app);
+    let rel = row.checked_sub(app.scroll)?;
+    let j = rel / cols;
+    let col = rel % cols;
+    if j >= app.rows_visible {
+        return None;
+    }
+    Some((action_rect_cell(app, j, col, cols, w, a), false))
+}
+
+unsafe fn draw_hover_tooltip(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    app: &App,
+    w: i32,
+    h: i32,
+) {
+    if !app.tip_ready {
+        return;
+    }
+    let Some(text) = hover_tooltip(app) else {
+        return;
+    };
+    let Some((anchor, above)) = hover_anchor(app, w, h) else {
+        return;
+    };
+    let theme = &app.theme;
+    let sc = app.scale;
+    let pad_x = px(10.0, sc);
+    let max_w = (w - px(16.0, sc)).max(px(40.0, sc));
+    let text_w = text_width(hdc, &text, &app.fonts.small);
+    let box_w = (text_w + pad_x * 2).min(max_w).max(px(32.0, sc));
+    let box_h = px(26.0, sc);
+    let mut left = anchor.left + (anchor.right - anchor.left) / 2 - box_w / 2;
+    let min_left = px(8.0, sc);
+    let max_left = (w - px(8.0, sc) - box_w).max(min_left);
+    left = left.clamp(min_left, max_left);
+    let top = if above {
+        anchor.top - px(6.0, sc) - box_h
+    } else if anchor.bottom + px(6.0, sc) + box_h <= h - px(4.0, sc) {
+        anchor.bottom + px(6.0, sc)
+    } else {
+        anchor.top - px(6.0, sc) - box_h
+    };
+    let top = top.clamp(px(4.0, sc), (h - px(4.0, sc) - box_h).max(px(4.0, sc)));
+    let tr = RECT {
+        left,
+        top,
+        right: left + box_w,
+        bottom: top + box_h,
+    };
+    fill_round(hdc, tr, px(6.0, sc), theme.badge_bg);
+    stroke_round(hdc, tr, px(6.0, sc), theme.separator, 1);
+    draw_text(
+        hdc,
+        &text,
+        RECT {
+            left: tr.left + pad_x,
+            top: tr.top,
+            right: tr.right - pad_x,
+            bottom: tr.bottom,
+        },
+        &app.fonts.small,
+        theme.text,
+        DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+    );
 }
 
 fn colorref_rgb(c: COLORREF) -> (u8, u8, u8) {
@@ -2489,8 +2658,40 @@ mod tests {
         assert_eq!(total, ACTION_AREA_W);
         let sb = settings_btn_rect(560, 470, 1.0, false);
         let eb = ext_btn_rect(560, 470, 1.0);
+        let cb = cols_btn_rect(560, 470, 1.0);
+        let db = density_btn_rect(560, 470, 1.0);
         assert_eq!(sb.bottom - sb.top, 28);
         assert_eq!(eb.bottom - eb.top, 28);
+        assert_eq!(sb.right - sb.left, 52);
+        assert_eq!(eb.right - eb.left, 52);
+        assert_eq!(cb.right - cb.left, 52);
+        assert_eq!(db.right - db.left, 52);
+        assert_eq!(sb.left - eb.right, 4);
+        assert_eq!(eb.left - cb.right, 4);
+        assert_eq!(cb.left - db.right, 4);
+        // 底栏减负：默认 560 宽下，提示区至少 300 逻辑像素；最小 460 宽下至少 200
+        let avail560 = db.left - px(8.0, 1.0) - footer_rect(470, 1.0).left;
+        let avail460 = density_btn_rect(460, 470, 1.0).left - px(8.0, 1.0) - footer_rect(470, 1.0).left;
+        assert!(avail560 >= 300, "560 hint area {avail560}");
+        assert!(avail460 >= 200, "460 hint area {avail460}");
+    }
+
+    #[test]
+    fn tooltips_state_destination_and_shortcut() {
+        assert_eq!(density_tip(0), "卡片密度：当前「舒适」· 点击切到「紧凑」· Ctrl+Shift+D");
+        assert_eq!(density_tip(1), "卡片密度：当前「紧凑」· 点击切到「单行」· Ctrl+Shift+D");
+        assert_eq!(density_tip(2), "卡片密度：当前「单行」· 点击切到「舒适」· Ctrl+Shift+D");
+        assert_eq!(cols_tip(1), "列表分栏：当前「单栏」· 点击切到「双栏」· Ctrl+Shift+L");
+        assert_eq!(cols_tip(2), "列表分栏：当前「双栏」· 点击切到「单栏」· Ctrl+Shift+L");
+        assert_eq!(ext_tip(false), "扩展视图：当前「标准」· 点击切到「扩展」· Ctrl+Shift+E");
+        assert_eq!(ext_tip(true), "扩展视图：当前「扩展」· 点击切到「标准」· Ctrl+Shift+E");
+        assert!(pin_tip(false).contains("当前「未固定」") && pin_tip(false).contains("点击固定"));
+        assert!(pin_tip(true).contains("当前「已固定」") && pin_tip(true).contains("点击取消固定"));
+        assert!(row_action_tip(0, false).contains("置顶该条") && row_action_tip(0, false).contains("Ctrl+P"));
+        assert!(row_action_tip(0, true).contains("取消置顶") && row_action_tip(0, true).contains("Ctrl+P"));
+        assert!(row_action_tip(1, false).contains("Ctrl+E"));
+        assert!(row_action_tip(2, false).contains("仅复制"));
+        assert!(row_action_tip(3, false).contains("Delete"));
     }
 }
 

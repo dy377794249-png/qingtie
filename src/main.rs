@@ -91,6 +91,7 @@ const EM_SETLIMITTEXT: u32 = 0x00C5;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_STATUS: usize = 1;
 const TIMER_EDGE: usize = 2;
+const TIMER_TIP: usize = 3;
 const UNDO_WINDOW_MS: u64 = 5000;
 /// 侧边栏边缘悬停热区、唤出停留与移开收起的时长（毫秒）
 const SIDEBAR_EDGE_ZONE: f32 = 6.0;
@@ -259,6 +260,8 @@ pub struct App {
     pub filter: usize,
     /// 悬停的行内操作按钮 (过滤后位置, 按钮序号)
     pub hover_action: Option<(usize, usize)>,
+    /// 悬停达到延迟后置 true，用于绘制工具提示（v0.11 #33）
+    pub tip_ready: bool,
     /// 面板当前客户区尺寸（物理像素）；随 WM_SIZE / relayout 更新，命中判定与绘制共用
     pub client_w: i32,
     pub client_h: i32,
@@ -1150,9 +1153,9 @@ impl App {
         self.sidebar_pinned = !self.sidebar_pinned;
         self.sidebar_outside_since = None;
         if self.sidebar_pinned {
-            self.set_status("侧边栏已固定 · 鼠标移开不自动收起");
+            self.set_status("已固定");
         } else {
-            self.set_status("侧边栏已取消固定 · 鼠标移开后自动收起");
+            self.set_status("已取消固定");
         }
         self.invalidate();
     }
@@ -2826,6 +2829,12 @@ unsafe extern "system" fn wnd_proc(
                 app.tick_status();
             } else if wparam.0 == TIMER_EDGE {
                 app.tick_sidebar_edge();
+            } else if wparam.0 == TIMER_TIP {
+                let _ = KillTimer(Some(app.hwnd), TIMER_TIP);
+                if app.hover_action.is_some() && !app.tip_ready {
+                    app.tip_ready = true;
+                    app.invalidate();
+                }
             }
             LRESULT(0)
         }
@@ -2903,6 +2912,11 @@ unsafe extern "system" fn wnd_proc(
             if app.hover != h || app.hover_action != ha {
                 app.hover = h;
                 app.hover_action = ha;
+                app.tip_ready = false;
+                let _ = KillTimer(Some(hwnd), TIMER_TIP);
+                if ha.is_some() {
+                    SetTimer(Some(hwnd), TIMER_TIP, 450, None);
+                }
                 app.invalidate();
             }
             let mut tme = windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT {
@@ -2921,6 +2935,8 @@ unsafe extern "system" fn wnd_proc(
                 || app.panel_scroll_hover;
             app.hover = None;
             app.hover_action = None;
+            app.tip_ready = false;
+            let _ = KillTimer(Some(hwnd), TIMER_TIP);
             app.panel_scroll_hover = false;
             if had {
                 app.invalidate();
@@ -2930,6 +2946,8 @@ unsafe extern "system" fn wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            app.tip_ready = false;
+            let _ = KillTimer(Some(hwnd), TIMER_TIP);
             let mut cr = windows::Win32::Foundation::RECT::default();
             let _ = GetClientRect(hwnd, &mut cr);
             let cw = (cr.right - cr.left).max(1);
@@ -3372,6 +3390,7 @@ fn main() {
             preview_scroll_hover: false,
             filter: 0,
             hover_action: None,
+            tip_ready: false,
             client_w: 0,
             client_h: 0,
             panel_resize_start: None,
