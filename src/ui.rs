@@ -1247,6 +1247,113 @@ pub unsafe fn draw_action_icon(
     let _ = DeleteObject(HGDIOBJ(pen.0));
 }
 
+/// 每类卡片左侧预览的布局（逻辑像素）：返回 (左侧起点, 预览边长, 正文起点)。
+/// 图片按密度使用大缩略图，文件使用类型块，文本保持 36×36 内容图标；单行档统一 22×22。
+pub fn entry_media_layout(entry: &Entry, density: u32) -> (f32, f32, f32) {
+    let d = density_tier(density);
+    if d == 2 {
+        return (8.0, 22.0, 38.0);
+    }
+    if entry.is_image() {
+        if d == 1 {
+            (12.0, 48.0, 70.0)
+        } else {
+            (12.0, 68.0, 90.0)
+        }
+    } else if entry.is_file() {
+        if d == 1 {
+            (12.0, 36.0, 58.0)
+        } else {
+            (12.0, 48.0, 70.0)
+        }
+    } else {
+        (12.0, 36.0, 58.0)
+    }
+}
+
+fn path_ext_raw(p: &str) -> String {
+    std::path::Path::new(p)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.trim().trim_start_matches('.').to_uppercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default()
+}
+
+fn file_ext_raw(entry: &Entry) -> String {
+    entry
+        .paths
+        .first()
+        .map(|p| path_ext_raw(p))
+        .unwrap_or_default()
+}
+
+/// 文件类型块里的短标签：扩展名最多 4 个字符，无扩展名回退为「文件」。
+pub fn file_ext_label(entry: &Entry) -> String {
+    let ext = file_ext_raw(entry);
+    if ext.is_empty() {
+        "文件".into()
+    } else {
+        ext.chars().take(4).collect()
+    }
+}
+
+fn file_kind_name(entry: &Entry) -> String {
+    let mut exts: Vec<String> = Vec::new();
+    for p in &entry.paths {
+        let ext = path_ext_raw(p);
+        if !ext.is_empty() && !exts.contains(&ext) {
+            exts.push(ext.chars().take(4).collect());
+        }
+        if exts.len() >= 3 {
+            break;
+        }
+    }
+    if exts.is_empty() {
+        "文件".into()
+    } else {
+        format!("{} 文件", exts.join(" / "))
+    }
+}
+
+/// 只保留末两级目录，避免很长的路径挤掉文件名以外的有效信息。
+fn short_parent_path(path: &str) -> String {
+    let parent = std::path::Path::new(path)
+        .parent()
+        .and_then(|p| p.to_str())
+        .unwrap_or("");
+    if parent.is_empty() {
+        return String::new();
+    }
+    let comps: Vec<String> = std::path::Path::new(parent)
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().to_string()),
+            _ => None,
+        })
+        .collect();
+    if comps.len() <= 2 {
+        parent.to_string()
+    } else {
+        format!("…\\{}", comps[comps.len() - 2..].join("\\"))
+    }
+}
+
+/// 文件卡片副行摘要：类型 + 所在目录（多选时提示文件数）。
+pub fn file_summary(entry: &Entry) -> String {
+    let parent = entry
+        .paths
+        .first()
+        .map(|p| short_parent_path(p))
+        .unwrap_or_default();
+    let kind = file_kind_name(entry);
+    if parent.is_empty() {
+        kind
+    } else {
+        format!("{} · {}", kind, parent)
+    }
+}
+
 fn file_title(entry: &Entry) -> String {
     fn leaf(p: &str) -> String {
         std::path::Path::new(p)
@@ -1521,11 +1628,13 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 Cow::Borrowed(entry.text.as_str())
             };
 
-            // 类型图标列：单行清单缩为 22×22，其余 36×36
-            let icon_box = if single { 22.0 } else { 36.0 };
-            let icon_left = if single { 8.0 } else { 12.0 };
+            // 左侧预览列按内容类型区分：图片大缩略图、文件类型块、文本 36×36 内容图标
+            let (icon_left, icon_box, content_left) =
+                entry_media_layout(entry, app.config.panel_density);
             let icon_top = if single {
-                ((rect.bottom - rect.top) as f32 / sc - icon_box) / 2.0
+                (((rect.bottom - rect.top) as f32 / sc) - icon_box) / 2.0
+            } else if entry.is_image() || entry.is_file() {
+                ((((rect.bottom - rect.top) as f32 / sc) - icon_box) / 2.0).max(0.0)
             } else if compact {
                 8.0
             } else {
@@ -1539,17 +1648,26 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             };
             if entry.is_image() {
                 draw_thumbnail(hdc, app, entry, icon);
+                stroke_round(hdc, icon, px(6.0, sc), theme.separator, 1);
             } else if entry.is_file() {
-                draw_file_glyph(hdc, icon, app);
+                if single {
+                    draw_file_glyph(hdc, icon, app);
+                } else {
+                    draw_file_type_block(hdc, icon, app, entry);
+                }
             } else {
                 draw_kind_glyph(hdc, icon, app, entry);
             }
 
-            let content_x = rect.left + px(if single { 38.0 } else { 58.0 }, sc);
+            let content_x = rect.left + px(content_left, sc);
             let content_r = content_right(app, j, col, cols, w);
 
             let title = if entry.is_image() {
-                format!("图片  {} × {}", entry.width, entry.height)
+                if single {
+                    format!("图片 {} × {}", entry.width, entry.height)
+                } else {
+                    "图片".into()
+                }
             } else if entry.is_file() {
                 file_title(entry)
             } else if single {
@@ -1558,21 +1676,24 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 preview_block(&shown)
             };
 
-            // meta 只保留属性：来源 · 时间 · 字数/尺寸/文件数
+            // meta：图片优先分辨率与体积，其余为来源 · 时间 · 字数/文件数
             let mut meta_parts: Vec<String> = Vec::new();
+            if entry.is_image() {
+                // 图片优先展示分辨率与体积，窄侧边栏下也不会被来源/时间挤掉
+                meta_parts.push(format!("{} × {}", entry.width, entry.height));
+                meta_parts.push(format_size(entry.bytes));
+            }
             if !entry.app.is_empty() {
                 meta_parts.push(entry.app.clone());
             }
             meta_parts.push(format_time(entry.created_at, now));
-            if entry.is_image() {
-                meta_parts.push(format_size(entry.bytes));
-            } else if entry.is_file() {
+            if entry.is_file() {
                 meta_parts.push(if entry.paths.len() > 1 {
                     format!("{} 个文件", entry.paths.len())
                 } else {
-                    "文件".to_string()
+                    "1 个文件".to_string()
                 });
-            } else {
+            } else if !entry.is_image() {
                 let mut s = format!("{} 字", entry.text.chars().count());
                 if entry.truncated {
                     s.push_str(" · 已截断");
@@ -1628,6 +1749,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             let title_right = (content_r - pills_w).max(content_x + px(40.0, sc));
 
             let card_h_px = rect.bottom - rect.top;
+            let file_comfort = entry.is_file() && !compact && !single;
             let (title_top_pad, meta_h, meta_bottom_pad) = if compact {
                 (5.0, 16.0, 4.0)
             } else {
@@ -1642,6 +1764,20 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                     right: title_right,
                     bottom: rect.bottom - px(2.0, sc),
                 }
+            } else if entry.is_image() {
+                RECT {
+                    left: content_x,
+                    top: rect.top + px(10.0, sc),
+                    right: title_right,
+                    bottom: rect.top + px(30.0, sc),
+                }
+            } else if file_comfort {
+                RECT {
+                    left: content_x,
+                    top: rect.top + px(6.0, sc),
+                    right: title_right,
+                    bottom: rect.top + px(26.0, sc),
+                }
             } else {
                 RECT {
                     left: content_x,
@@ -1650,7 +1786,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                     bottom: meta_top - px(2.0, sc),
                 }
             };
-            if single {
+            if single || entry.is_image() || entry.is_file() {
                 draw_text(
                     hdc,
                     &title,
@@ -1667,6 +1803,23 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                     &app.fonts.body,
                     text_primary,
                     DT_LEFT,
+                );
+            }
+            if file_comfort {
+                let summary = file_summary(entry);
+                let summary_rect = RECT {
+                    left: content_x,
+                    top: rect.top + px(26.0, sc),
+                    right: content_r,
+                    bottom: meta_top,
+                };
+                draw_text(
+                    hdc,
+                    &summary,
+                    summary_rect,
+                    &app.fonts.small,
+                    text_secondary,
+                    DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
                 );
             }
             if !single && card_h_px >= px(44.0, sc) {
@@ -2005,6 +2158,39 @@ fn get_thumb(app: &App, entry: &Entry, bw: i32, bh: i32) -> Option<Thumb> {
     Some(t)
 }
 
+/// 文件类型块（舒适 48×48 / 紧凑 36×36）：浅底 + 细描边 + 扩展名，选中与悬停时仍清晰可辨。
+unsafe fn draw_file_type_block(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    r: RECT,
+    app: &App,
+    entry: &Entry,
+) {
+    let th = &app.theme;
+    let s = app.scale;
+    let box_h = (r.bottom - r.top) as f32 / s;
+    fill_round(hdc, r, px(7.0, s), th.bg);
+    stroke_round(hdc, r, px(7.0, s), th.separator, 1);
+    let label = file_ext_label(entry);
+    let font = if box_h >= 44.0 {
+        &app.fonts.badge
+    } else {
+        &app.fonts.small
+    };
+    let mut inner = r;
+    if box_h >= 44.0 {
+        inner.left += px(2.0, s);
+        inner.right -= px(2.0, s);
+    }
+    draw_text(
+        hdc,
+        &label,
+        inner,
+        font,
+        th.secondary,
+        DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS,
+    );
+}
+
 unsafe fn draw_file_glyph(hdc: windows::Win32::Graphics::Gdi::HDC, r: RECT, app: &App) {
     let th = &app.theme;
     let s = app.scale;
@@ -2211,6 +2397,62 @@ mod tests {
         assert_eq!(card_height_for_entry(&short, 1, cw), 44.0);
         assert_eq!(card_height_for_entry(&long, 1, cw), 64.0);
         assert_eq!(card_height_for_entry(&long, 2, cw), 32.0);
+    }
+
+    fn image_entry() -> Entry {
+        serde_json::from_str(
+            r#"{"id":2,"kind":"image","width":1920,"height":1080,"bytes":204800,"created_at":0}"#,
+        )
+        .unwrap()
+    }
+
+    fn file_entry() -> Entry {
+        serde_json::from_str(
+            r#"{"id":3,"kind":"file","paths":["C:\\Users\\MechRevo\\Desktop\\季度报告.docx"],"created_at":0}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn media_layout_follows_type_and_density() {
+        let text = text_entry("短文本");
+        let image = image_entry();
+        let file = file_entry();
+        assert_eq!(entry_media_layout(&text, 0), (12.0, 36.0, 58.0));
+        assert_eq!(entry_media_layout(&text, 1), (12.0, 36.0, 58.0));
+        assert_eq!(entry_media_layout(&text, 2), (8.0, 22.0, 38.0));
+        assert_eq!(entry_media_layout(&image, 0), (12.0, 68.0, 90.0));
+        assert_eq!(entry_media_layout(&image, 1), (12.0, 48.0, 70.0));
+        assert_eq!(entry_media_layout(&image, 2), (8.0, 22.0, 38.0));
+        assert_eq!(entry_media_layout(&file, 0), (12.0, 48.0, 70.0));
+        assert_eq!(entry_media_layout(&file, 1), (12.0, 36.0, 58.0));
+        assert_eq!(entry_media_layout(&file, 2), (8.0, 22.0, 38.0));
+        for density in 0..=2 {
+            for (name, entry) in [("text", &text), ("image", &image), ("file", &file)] {
+                let (left, box_size, content_x) = entry_media_layout(entry, density);
+                let h = card_height_for_entry(entry, density, 372.0);
+                let gap = if density == 2 { 8.0 } else { 10.0 };
+                assert!(box_size <= h, "{name} density={density}: box {box_size} > card {h}");
+                assert_eq!(content_x, left + box_size + gap);
+            }
+        }
+    }
+
+    #[test]
+    fn file_type_block_and_summary_describe_content() {
+        let file = file_entry();
+        assert_eq!(file_ext_label(&file), "DOCX");
+        assert_eq!(file_summary(&file), "DOCX 文件 · …\\MechRevo\\Desktop");
+        let mut multi = file.clone();
+        multi.paths.push(r"D:\归档\预算.xlsx".into());
+        assert_eq!(file_summary(&multi), "DOCX / XLSX 文件 · …\\MechRevo\\Desktop");
+        let mut no_ext = file.clone();
+        no_ext.paths = vec![r"C:\Temp\readme".into()];
+        assert_eq!(file_ext_label(&no_ext), "文件");
+        assert_eq!(file_summary(&no_ext), "文件 · C:\\Temp");
+        let mut four = file.clone();
+        four.paths = vec![r"C:\Temp\report.pages".into()];
+        assert_eq!(file_ext_label(&four), "PAGE");
     }
 
     #[test]
