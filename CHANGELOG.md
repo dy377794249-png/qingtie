@@ -8,7 +8,30 @@
 
 ## [Unreleased]
 
-- 待办：推送 GitHub 并在发布时补 Release 链接（本地 `dist\qingtie.exe` 已更新为 beta.4）。
+- 待办：推送 GitHub 并在发布时补 Release 链接（本地 `dist\qingtie.exe` 已更新为 beta.5）。
+
+## [0.12.0-beta.5] — 2026-12-30（预发布，未推送 GitHub）
+
+> 主题：不再手工近似画图标，改为从定稿 HTML 的原始 `<symbol>` / 内联 `<svg>` 离线生成矢量路径，用 GDI+ 原生 `GpPath`（椭圆弧 + 三次贝塞尔 + 圆角矩形）1:1 渲染；同时按定稿 CSS 对齐主浮窗几何与色板。保留 beta.3（开关整行可点、无窗外/内阴影、无 `CS_DROPSHADOW`）与 beta.4（HRGN / 玻璃裁剪 / 描边同半径修复）。
+
+### 根因（为什么 beta.4 图标粗一圈、齿轮变尖刺星）
+
+- **线宽把 viewBox 单位误当屏幕像素并四舍五入**：SVG `stroke-width="1.8"` 是 `0..24` viewBox 坐标单位。定稿工具栏渲染尺寸为 19×19 逻辑像素，屏幕逻辑线宽应为 `19/24 × 1.8 = 1.425`（齿轮 sw=1.75 → 1.385），scale=1.5 时物理线宽 = `19/24×1.8×1.5 = 2.1375` 物理像素。beta.4 直接 `px(1.8, sc)` 取整成整数物理像素（scale=1.5 时 `round(2.7)=3px`），比定稿 `1.5` 档放大后的线宽更粗，且 `Gfx` 绘制在 HDC 物理像素坐标下，取整误差被进一步放大；同时手绘用 `polyline` 折线模拟圆弧齿轮，必然画成尖角星芒；`ic-expand` 两段箭头结构未完整还原。
+- **修复**：线宽改为纯 `f32` 计算 `pen_width_phys = (box_phys / 24.0) * sw`（不经过 `ui::px()` 取整），`GdipCreatePen1(color, width, UnitPixel)` + 圆头线帽 `LineCapRound` + 圆角连接 `LineJoinRound`；坐标按 `left + vx * box_phys / 24` 浮点映射到 `GpPath`。图标颜色统一用定稿 CSS：工具栏默认 `#6E6E73` 透明底（仅真正 active 才 `rgba(0,122,255,0.12)` + `#0071E3`），搜索放大镜 `#6E6E73`、占位 `#86868B`（14.5px），行图标砖 `rgba(118,118,128,0.105)` + `#5E5E64`（选中 `rgba(0,122,255,0.125)` + `#0066CC`）。
+
+### 变更
+
+- 新增 `tools/gen_icons.py`（离线 SVG→Rust 生成器，完整解析 `M/m L/l H/h V/v C/c S/s Q/q T/t A/a Z/z`，`s` 反射控制点、`q/t` 转三次贝塞尔、`a` 按 SVG 规范 endpoint→center 转 `GpPath` 椭圆弧；`<circle>`/`<ellipse>` 转两段 180° 弧；`stroke="none"` 实心小圆点单独走 `GdipFillEllipse`；多 `M` 用 `GdipStartPathFigure` 分段，不画子路径间连线）。生成 `src/svg_icons.rs`（31 个图标常量与 `draw()`，无第三方 crate、单文件 EXE；用后正确 `GdipDeletePath` / `GdipDeletePen`）。
+- 全量替换位置：顶部工具栏 4 图标（`ic-density`/`ic-columns`/`ic-expand`/`ic-gear`，侧边栏 `ic-pin`）、搜索放大镜 `ic-search`、搜索清除 `×`、8 类行图标砖（`ic-doc`/`ic-files`/`ic-code`/`ic-shield`/`ic-bubble`/`ic-link`/`ic-memo`/`Image`，图片条目保留缩略图）、行内 4 操作图标（Pin/Eye/Copy/Trash 同 viewBox 24 细线 SVG）、设置窗品牌白剪贴板（17×17）、5 个导航图标（18×18）、关闭 `×`（16×16），以及右键菜单全部工具图标（`menu.rs`）。
+- 主浮窗几何与色值对齐 `index.html` CSS（逻辑像素）：`PAD=16`、`SEARCH_TOP=20`/`SEARCH_H=42`、工具栏按钮 34×34 间距 6、搜索与工具栏间距 16、`FILTER_TOP=74`/`FILTER_H=34`（轨道圆角 10、滑块圆角 8、内缩 2、分段字 13px）、`LIST_TOP=120`、内容面圆角 18 + 内 padding `SURFACE_PAD=6`（选中行距内容面左右各 6px）、舒适档行高 `ROW_H=62`、默认 7 行面板高 640 逻辑像素、图标砖 34×34 圆角 9 + 20×20 SVG、文字起点 `12+34+10=56`、分隔线 `left:56` / `right:12`（最后一行不画）、标题 15px/500 单行省略 + 副行 12.5px `#6E6E73`、tag 11.5px、序号 12px `#8E8E93`、页脚 12px `#8E8E93` 距底 14（去掉页脚顶部横线）。
+- 配置迁移：`ui_revision` 升到 3，将 beta.4 及更早保存的旧面板/设置窗记忆尺寸作废一次（旧 `panel_h` 会挤压新的 62px 行与页脚），迁移后手动调整仍正常记忆。
+- 色板对齐 `:root`（`--track` 0.13、`--blue-sel` 0.10、图标灰 `#5E5E64`、`--ink3` `#8E8E93`、warn `#9A5B00` 等）；重跑对比度审计 `pairs=25 text=6 graphic=4 exempt=15 failures=0`。
+- 测试：46 个单测全部通过（含新增 `svg_icons` 6 个线宽/弧参数化/多子路径分离数值单测、更新主浮窗几何与 `ui_revision=3` 迁移断言）；`cargo check` 0 error 0 warning。
+
+### 验证与交付
+
+- 线宽像素积分实测（定稿 PNG vs release 实机快照，均为 2 物理 px/逻辑 px）：分栏竖线 1.425 vs 1.451 逻辑像素、齿轮中心圆环壁 1.408 vs 1.416 逻辑像素，最大线宽误差 0.077 逻辑像素（标准 <0.4）。300% 放大核对：齿轮为 8 个圆润齿瓣、扩展为左上外扩两组分离箭头（↗ / ↙ 不相连）、7 个行图标与定稿逐一对应。
+- 本地构建提交到 `v0.12-beta` 分支（不 push）；beta.4 EXE 备份为 `dist\qingtie_v0.12.0-beta.4.exe`，`dist\qingtie.exe` 已覆盖为 beta.5。快照与对比图存于 `C:\Users\MechRevo\qtest\v012_beta5_snap\`。
 
 ## [0.12.0-beta.4] — 2026-12-30（预发布，未推送 GitHub）
 

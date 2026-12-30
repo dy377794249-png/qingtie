@@ -105,7 +105,7 @@ pub struct Config {
     /// 侧边栏宽度（逻辑像素）；0 表示默认 360，范围 300–560
     #[serde(default)]
     pub sidebar_w: u32,
-    /// UI 配置版本：0/缺省 = 旧版（保存了旧版面板/设置窗尺寸），2 = 已迁移到 v0.12 新默认尺寸
+    /// UI 配置版本：0/缺省 = 旧版（保存了旧版面板/设置窗尺寸），3 = 已迁移到 v0.12.0-beta.5 新行高默认尺寸
     #[serde(default)]
     pub ui_revision: u32,
 }
@@ -137,7 +137,7 @@ impl Default for Config {
             panel_pos: 0,
             window_mode: 0,
             sidebar_w: 0,
-            ui_revision: 2,
+            ui_revision: 3,
         }
     }
 }
@@ -193,14 +193,15 @@ impl Config {
         if cfg.sidebar_w != 0 && !(300..=560).contains(&cfg.sidebar_w) {
             cfg.sidebar_w = 0;
         }
-        // v0.12.0-beta.2：旧版保存的面板 / 设置窗记忆尺寸随新默认布局作废，清零回到新默认尺寸；
-        // 迁移到 revision 2 后用户手动调整仍会正常写入并记住，不会再次重置。
-        if cfg.ui_revision < 2 {
+        // v0.12.0-beta.2 起对旧版记忆尺寸作废清零；beta.5 调整行高为 62px、外壳 padding 16 后，
+        // 旧记忆高度（如 beta.4 的 610）会挤压行布局，故升级到 revision 3 再清零一次回到新默认尺寸；
+        // 迁移后用户手动调整仍会正常写入并记住，不会再次重置。
+        if cfg.ui_revision < 3 {
             cfg.settings_w = 0;
             cfg.settings_h = 0;
             cfg.panel_w = 0;
             cfg.panel_h = 0;
-            cfg.ui_revision = 2;
+            cfg.ui_revision = 3;
             cfg.save(dir);
         }
         cfg
@@ -1313,16 +1314,16 @@ mod config_migration_tests {
         fs::write(dir.join("config.json"), json).unwrap();
 
         let cfg = Config::load(&dir);
-        assert_eq!(cfg.ui_revision, 2);
+        assert_eq!(cfg.ui_revision, 3);
         assert_eq!(cfg.settings_w, 0);
         assert_eq!(cfg.settings_h, 0);
         assert_eq!(cfg.panel_w, 0);
         assert_eq!(cfg.panel_h, 0);
 
-        // 迁移结果已落盘，再次读取版本号仍是 2、尺寸保持清零
+        // 迁移结果已落盘，再次读取版本号仍是 3、尺寸保持清零
         let saved: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
-        assert_eq!(saved["ui_revision"], serde_json::json!(2));
+        assert_eq!(saved["ui_revision"], serde_json::json!(3));
         let again = Config::load(&dir);
         assert_eq!(again.settings_w, 0);
         assert_eq!(again.panel_w, 0);
@@ -1331,9 +1332,9 @@ mod config_migration_tests {
     #[test]
     fn saved_size_kept_after_revision_two() {
         let dir = tmp_dir("keep");
-        // 已是 revision 2 的配置：手动尺寸应被保留，二次加载不被重置
+        // 已是 revision 3 的配置：手动尺寸应被保留，二次加载不被重置
         let json = r#"{
-            "ui_revision": 2,
+            "ui_revision": 3,
             "settings_w": 800,
             "settings_h": 600,
             "panel_w": 620,
@@ -1353,6 +1354,6 @@ mod config_migration_tests {
         assert_eq!(again.settings_h, 600);
         assert_eq!(again.panel_w, 620);
         assert_eq!(again.panel_h, 480);
-        assert_eq!(again.ui_revision, 2);
+        assert_eq!(again.ui_revision, 3);
     }
 }

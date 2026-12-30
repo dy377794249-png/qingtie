@@ -1376,144 +1376,44 @@ unsafe fn draw_keycap(
 }
 
 /// 生成椭圆（或圆）上的折线点列，用于细线图标描边
-fn ellipse_pts(
-    cx: f32,
-    cy: f32,
-    rx: f32,
-    ry: f32,
-    a0: f32,
-    a1: f32,
-    n: usize,
-) -> Vec<(f32, f32)> {
-    let mut pts = Vec::with_capacity(n);
-    for i in 0..n {
-        let t = if n <= 1 { 0.0 } else { i as f32 / (n - 1) as f32 };
-        let a = a0 + (a1 - a0) * t;
-        pts.push((cx + rx * a.cos(), cy + ry * a.sin()));
-    }
-    pts
-}
-
-/// 侧栏导航细线图标（1.8px 圆头圆角）
+/// 左侧导航图标（0 通用 / 1 内容 / 2 隐私 / 3 存储 / 4 关于）：
+/// 直接渲染 settings.html 第 2–6 个内联 SVG 原稿，18×18 逻辑像素 box，sw 按原稿（齿轮 1.75，其余 1.8）。
 unsafe fn draw_nav_icon(
     g: &Option<Gfx>,
-    kind: usize,
+    idx: usize,
     cx: f32,
     cy: f32,
-    sz: f32,
-    color: Argb,
+    color: crate::visual::Argb,
+    s: f32,
 ) {
     let Some(g) = g.as_ref() else { return };
-    let w = 1.8;
-    match kind {
-        0 => {
-            // 通用：8 齿齿轮（连续封闭轮廓 + 中心圆孔）
-            let r_out = sz * 0.39;
-            let r_root = sz * 0.27;
-            let mut pts: Vec<(f32, f32)> = Vec::with_capacity(32);
-            let tooth = 12.0_f32.to_radians();
-            let gap = 22.5_f32.to_radians();
-            for k in 0..8 {
-                let base = k as f32 * std::f32::consts::FRAC_PI_4;
-                pts.push((cx + r_out * (base - tooth).cos(), cy + r_out * (base - tooth).sin()));
-                pts.push((cx + r_out * (base + tooth).cos(), cy + r_out * (base + tooth).sin()));
-                pts.push((cx + r_root * (base + gap).cos(), cy + r_root * (base + gap).sin()));
-                pts.push((cx + r_root * (base - gap).cos(), cy + r_root * (base - gap).sin()));
-            }
-            g.polyline(&pts, w, color, true);
-            g.stroke_circle(cx, cy, sz * 0.14, w, color);
-        }
-        1 => {
-            // 内容处理：右上折角纸页 + 三行短线
-            let x = cx - sz * 0.30;
-            let y = cy - sz * 0.40;
-            let wd = sz * 0.60;
-            let ht = sz * 0.80;
-            let clip = sz * 0.13;
-            g.polyline(
-                &[
-                    (x + clip, y),
-                    (x, y + clip),
-                    (x, y + ht),
-                    (x + wd, y + ht),
-                    (x + wd, y),
-                    (x + clip, y),
-                ],
-                w,
-                color,
-                true,
-            );
-            for k in 0..3 {
-                let yy = y + ht * (0.34 + k as f32 * 0.23);
-                g.line(x + wd * 0.28, yy, x + wd * 0.72, yy, w, color);
-            }
-        }
-        2 => {
-            // 隐私：圆润盾形 + 内部小勾
-            g.polyline(
-                &[
-                    (cx - sz * 0.36, cy - sz * 0.26),
-                    (cx, cy - sz * 0.42),
-                    (cx + sz * 0.36, cy - sz * 0.26),
-                    (cx + sz * 0.36, cy + sz * 0.10),
-                    (cx, cy + sz * 0.42),
-                    (cx - sz * 0.36, cy + sz * 0.10),
-                    (cx - sz * 0.36, cy - sz * 0.26),
-                ],
-                w,
-                color,
-                true,
-            );
-            g.polyline(
-                &[
-                    (cx - sz * 0.20, cy + sz * 0.02),
-                    (cx - sz * 0.05, cy + sz * 0.16),
-                    (cx + sz * 0.20, cy - sz * 0.12),
-                ],
-                w,
-                color,
-                false,
-            );
-        }
-        3 => {
-            // 存储与清理：数据库圆柱（上下椭圆 + 两侧竖线 + 中间前弧）
-            let rx = sz * 0.36;
-            let ry = sz * 0.13;
-            let top = ellipse_pts(cx, cy - ry, rx, ry, 0.0, std::f32::consts::TAU, 16);
-            g.polyline(&top, w, color, true);
-            let bot = ellipse_pts(cx, cy + ry, rx, ry, 0.0, std::f32::consts::TAU, 16);
-            g.polyline(&bot, w, color, true);
-            g.line(cx - rx, cy - ry, cx - rx, cy + ry, w, color);
-            g.line(cx + rx, cy - ry, cx + rx, cy + ry, w, color);
-            let arc = ellipse_pts(cx, cy, rx, ry, 0.0, std::f32::consts::PI, 9);
-            g.polyline(&arc, w, color, false);
-        }
-        _ => {
-            // 关于：圆圈 i（圆环 + 顶部小圆点 + 竖线）
-            g.stroke_circle(cx, cy, sz * 0.40, w, color);
-            g.fill_circle(cx, cy - sz * 0.16, sz * 0.085, color);
-            g.line(cx, cy - sz * 0.02, cx, cy + sz * 0.17, w, color);
-        }
-    }
+    let icon = match idx {
+        0 => crate::svg_icons::SvgIcon::SetGear,
+        1 => crate::svg_icons::SvgIcon::SetDoc,
+        2 => crate::svg_icons::SvgIcon::SetShield,
+        3 => crate::svg_icons::SvgIcon::Db,
+        _ => crate::svg_icons::SvgIcon::SetInfo,
+    };
+    crate::svg_icons::draw(g, icon, cx, cy, 18.0 * s, color);
 }
 
-/// 品牌图标：蓝色圆角方块 + 白色剪贴板（板身 + 顶部夹子）
+/// 品牌图标：定稿 settings.html `.app-icon`（28×28、圆角 8、蓝底 #0071E3 + 17×17 内联 SVG 白色剪贴板原稿）
 unsafe fn draw_brand(g: &Option<Gfx>, r: RECT, p: &Palette) {
     let Some(g) = g.as_ref() else { return };
     let x = r.left as f32;
     let y = r.top as f32;
     let w = (r.right - r.left) as f32;
     let h = (r.bottom - r.top) as f32;
-    g.fill_round(x, y, w, h, 7.0, p.primary);
-    let bx = x + w * 0.28;
-    let by = y + h * 0.24;
-    let bw = w * 0.44;
-    let bh = h * 0.56;
-    // 板身
-    g.stroke_round(bx, by, bw, bh, 2.5, 1.8, WHITE);
-    // 顶部夹子
-    let cx = x + w / 2.0;
-    g.fill_round(cx - w * 0.09, y + h * 0.15, w * 0.18, h * 0.18, 1.5, WHITE);
+    let unit = w / 28.0; // 由 28 逻辑像素方块的物理边长推得 scale（f32，不取整）
+    g.fill_round(x, y, w, h, 8.0 * unit, p.primary);
+    crate::svg_icons::draw(
+        g,
+        crate::svg_icons::SvgIcon::BrandLogo,
+        x + w * 0.5,
+        y + h * 0.5,
+        17.0 * unit,
+        WHITE,
+    );
 }
 
 fn two_line(row: RECT, s: f32) -> (RECT, RECT) {
@@ -2085,21 +1985,27 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         }
         for (i, item) in l.nav.iter().enumerate() {
             let sel = i == group;
-            let icon_c = if sel { p.accent } else { p.text_secondary };
-            let icon_cx = (item.left + ui::px(19.0, s)) as f32;
+            let icon_c = if sel {
+                p.accent
+            } else if app.theme.dark {
+                p.text_secondary
+            } else {
+                crate::visual::rgb(58, 58, 60) // 定稿 .nav-item color: #3A3A3C
+            };
+            let icon_cx = (item.left + ui::px(19.0, s)) as f32; // CSS padding-left 10 + icon 18/2 = 19
             let icon_cy = ((item.top + item.bottom) / 2) as f32;
-            draw_nav_icon(&g, i, icon_cx, icon_cy, 19.0, icon_c);
+            draw_nav_icon(&g, i, icon_cx, icon_cy, icon_c, s);
             let txt_c = if sel { p.accent } else { p.text };
             ui::draw_text(
                 hdc,
                 GROUP_NAMES[i],
                 RECT {
-                    left: item.left + ui::px(42.0, s),
+                    left: item.left + ui::px(38.0, s), // CSS padding-left 10 + icon 18 + gap 10 = 38
                     top: item.top,
                     right: item.right - ui::px(10.0, s),
                     bottom: item.bottom,
                 },
-                if sel { &app.fonts.semibold } else { &app.fonts.body },
+                &app.fonts.body_med,
                 colorref(txt_c),
                 DT_LEFT | DT_VCENTER,
             );
@@ -2122,7 +2028,7 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         // 底部版本小字
         ui::draw_text(
             hdc,
-            "v0.12.0-beta.4",
+            "v0.12.0-beta.5",
             RECT {
                 left: ui::px(20.0, s),
                 top: h - ui::px(30.0, s),
@@ -2255,22 +2161,17 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
     );
 
-    // 右上角关闭 ×（唯一图标按钮，透明底）
-    let ccx = (l.close.left + l.close.right) / 2;
-    let ccy = (l.close.top + l.close.bottom) / 2;
-    let arm = ui::px(4.5, s) as f32;
+    // 右上角关闭 ×：定稿 settings.html 第 8 个内联 SVG（16×16 box，stroke 1.8，圆头线帽）
+    let ccx = (l.close.left + l.close.right) as f32 * 0.5;
+    let ccy = (l.close.top + l.close.bottom) as f32 * 0.5;
     if let Some(g) = g.as_ref() {
-        g.polyline(
-            &[(ccx as f32 - arm, ccy as f32 - arm), (ccx as f32 + arm, ccy as f32 + arm)],
-            1.7,
+        crate::svg_icons::draw(
+            g,
+            crate::svg_icons::SvgIcon::Close,
+            ccx,
+            ccy,
+            16.0 * s,
             p.text_secondary,
-            false,
-        );
-        g.polyline(
-            &[(ccx as f32 + arm, ccy as f32 - arm), (ccx as f32 - arm, ccy as f32 + arm)],
-            1.7,
-            p.text_secondary,
-            false,
         );
     }
 

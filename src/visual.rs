@@ -181,13 +181,13 @@ const L: Palette = Palette {
     separator: argb(60, 60, 67, 26),
     hairline: argb(60, 60, 67, 24),
     hover: argb(60, 60, 67, 16),
-    row_selected: argb(0, 122, 255, 28),
+    row_selected: argb(0, 122, 255, 26),
     row_pressed: argb(0, 122, 255, 46),
     accent: rgb(0, 102, 204),
     primary: rgb(0, 113, 227),
     primary_text: rgb(255, 255, 255),
     selected_soft: argb(0, 122, 255, 30),
-    track: argb(118, 118, 128, 34),
+    track: argb(118, 118, 128, 33),
     track_on: rgb(52, 199, 89),
     thumb: rgb(255, 255, 255),
     switch_knob: rgb(255, 255, 255),
@@ -199,13 +199,13 @@ const L: Palette = Palette {
     green: rgb(52, 199, 89),
     red: rgb(255, 59, 48),
     red_soft: argb(255, 59, 48, 30),
-    orange: rgb(166, 94, 0),
-    orange_soft: argb(255, 149, 0, 40),
-    blue_soft: argb(0, 122, 255, 26),
+    orange: rgb(154, 91, 0),
+    orange_soft: argb(255, 149, 0, 33),
+    blue_soft: argb(0, 102, 204, 27),
     blue_text: rgb(0, 102, 204),
-    icon_tile: argb(120, 120, 128, 24),
+    icon_tile: argb(118, 118, 128, 27),
     icon_tile_sel: argb(0, 122, 255, 32),
-    icon_fg: rgb(58, 58, 60),
+    icon_fg: rgb(94, 94, 100),
     scroll: argb(60, 60, 67, 76),
     danger_bg: argb(255, 59, 48, 22),
     danger_text: rgb(215, 0, 21),
@@ -229,15 +229,15 @@ const D: Palette = Palette {
     separator: argb(255, 255, 255, 24),
     hairline: argb(255, 255, 255, 22),
     hover: argb(255, 255, 255, 18),
-    row_selected: argb(10, 132, 255, 50),
+    row_selected: argb(10, 132, 255, 46),
     row_pressed: argb(10, 132, 255, 70),
     accent: rgb(10, 132, 255),
     primary: rgb(10, 132, 255),
     primary_text: rgb(255, 255, 255),
     selected_soft: argb(64, 156, 255, 56),
-    track: argb(118, 118, 128, 64),
+    track: argb(118, 118, 128, 61),
     track_on: rgb(48, 209, 88),
-    thumb: argb(140, 140, 150, 210),
+    thumb: argb(118, 118, 128, 133),
     switch_knob: rgb(255, 255, 255),
     field_bg: argb(255, 255, 255, 16),
     field_border: argb(255, 255, 255, 24),
@@ -251,9 +251,9 @@ const D: Palette = Palette {
     orange_soft: argb(255, 159, 10, 52),
     blue_soft: argb(10, 132, 255, 46),
     blue_text: rgb(77, 163, 255),
-    icon_tile: argb(255, 255, 255, 22),
-    icon_tile_sel: argb(10, 132, 255, 66),
-    icon_fg: rgb(209, 209, 214),
+    icon_tile: argb(255, 255, 255, 18),
+    icon_tile_sel: argb(10, 132, 255, 46),
+    icon_fg: rgb(184, 184, 190),
     scroll: argb(255, 255, 255, 90),
     danger_bg: argb(255, 69, 58, 40),
     danger_text: rgb(255, 105, 97),
@@ -342,6 +342,12 @@ impl Gfx {
     #[inline]
     fn valid(&self) -> bool {
         !self.g.is_null()
+    }
+
+    /// 暴露底层 GpGraphics 给 crate 内原生 GDI+ 扩展（如 `svg_icons`）使用；调用方不得释放该句柄。
+    #[inline]
+    pub(crate) unsafe fn gp_graphics(&self) -> *mut GpGraphics {
+        self.g
     }
 
     /// 圆角矩形（四角同半径），填充

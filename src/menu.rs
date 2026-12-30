@@ -53,7 +53,6 @@ const SHORTCUT_GAP: f32 = 22.0;
 const SEP_H: f32 = 9.0;
 const CARD_RADIUS: f32 = 16.0;
 const CAPSULE_R: f32 = 8.0;
-const STROKE: f32 = 1.75;
 
 // 鼠标悬停项（App 字段尚未落地，模块内线程本地保存，避免改动 main.rs）
 thread_local! {
@@ -194,155 +193,28 @@ unsafe fn refresh_surface(app: &App, hwnd: HWND) {
     let _ = glass::refresh(hwnd, rc, app.theme.dark, app.scale);
 }
 
-/// 细线菜单图标（Gfx 折线 / 圆头圆角）；颜色由调用方按主题 / 危险态决定。
+/// 菜单图标：统一走原生 GDI+ SVG 渲染器（viewBox 24、stroke 1.8、16×16 逻辑像素 box、f32 精确线宽），
+/// 与主浮窗工具栏 / 行内操作 / 设置窗图标同一风格。
 unsafe fn draw_menu_icon(g: &Option<Gfx>, ir: RECT, icon: Icon, color: Argb, s: f32) {
     let Some(g) = g else { return };
-    let cx = (ir.left + ir.right) as f32 / 2.0;
-    let cy = (ir.top + ir.bottom) as f32 / 2.0;
-    let px = |v: f32| ui::px(v, s) as f32;
-    let w = px(STROKE).max(1.0);
-    match icon {
-        Icon::Pin => {
-            let hx = cx - px(3.6);
-            let hy = cy - px(7.2);
-            let hw = px(7.2);
-            let hh = px(2.3);
-            g.stroke_round(hx, hy, hw, hh, px(1.0), w, color);
-            let body = [
-                (cx - px(2.4), cy - px(4.9)),
-                (cx - px(4.6), cy + px(1.7)),
-                (cx - px(4.6), cy + px(3.4)),
-                (cx + px(4.6), cy + px(3.4)),
-                (cx + px(4.6), cy + px(1.7)),
-                (cx + px(2.4), cy - px(4.9)),
-            ];
-            g.polyline(&body, w, color, true);
-            g.line(cx, cy + px(3.4), cx, cy + px(7.3), w, color);
-        }
-        Icon::Preview => {
-            g.stroke_circle(cx, cy, px(7.0), w, color);
-            g.fill_circle(cx, cy, px(2.0), color);
-        }
-        Icon::Copy => {
-            let d = px(5.0);
-            let bx0 = cx - d - px(2.0);
-            let by0 = cy - d - px(2.0);
-            let bw = d * 2.0;
-            let bh = d * 2.0;
-            g.stroke_round(bx0, by0, bw, bh, px(2.0), w, color);
-            let fx0 = cx - d + px(2.0);
-            let fy0 = cy - d + px(2.0);
-            g.stroke_round(fx0, fy0, bw, bh, px(2.0), w, color);
-        }
-        Icon::Trash => {
-            let top = cy - px(4.0);
-            let bot = cy + px(6.0);
-            let w0 = px(5.0);
-            g.line(cx - w0 - px(1.0), top, cx + w0 + px(1.0), top, w, color);
-            g.line(cx - px(2.0), top - px(2.0), cx + px(2.0), top - px(2.0), w, color);
-            let body = [
-                (cx - w0, top),
-                (cx - w0 + px(1.0), bot),
-                (cx + w0 - px(1.0), bot),
-                (cx + w0, top),
-            ];
-            g.polyline(&body, w, color, true);
-            g.line(cx, top + px(2.0), cx, bot - px(1.0), w, color);
-        }
-        Icon::Lock => {
-            let bx = cx - px(5.0);
-            let by = cy - px(1.0);
-            let bw = px(10.0);
-            let bh = px(7.0);
-            g.stroke_round(bx, by, bw, bh, px(2.0), w, color);
-            let shackle = [
-                (cx - px(3.0), cy - px(1.0)),
-                (cx - px(3.0), cy - px(5.0)),
-                (cx + px(3.0), cy - px(5.0)),
-                (cx + px(3.0), cy - px(1.0)),
-            ];
-            g.polyline(&shackle, w, color, false);
-            g.fill_circle(cx, cy + px(2.0), px(1.2), color);
-        }
-        Icon::Queue(in_queue) => {
-            for i in 0..3 {
-                let y = cy - px(4.0) + i as f32 * px(4.0);
-                g.line(cx - px(6.0), y, cx + px(1.0), y, w, color);
-            }
-            let bx0 = cx + px(3.0);
-            let bx1 = cx + px(8.0);
-            let by = cy;
-            g.stroke_round(bx0, by - px(3.0), bx1 - bx0, px(6.0), px(1.5), w, color);
-            if !in_queue {
-                g.line(bx0, by, bx1, by, w, color);
-            }
-        }
-        Icon::Window => {
-            let rx = cx - px(6.0);
-            let ry = cy - px(5.0);
-            let rw = px(12.0);
-            let rh = px(10.0);
-            g.stroke_round(rx, ry, rw, rh, px(2.0), w, color);
-            g.line(rx + px(2.0), ry + px(3.0), rx + rw - px(2.0), ry + px(3.0), w, color);
-        }
-        Icon::Density => {
-            let x0 = cx - px(6.0);
-            let x1 = cx + px(6.0);
-            let mut y = cy - px(5.5);
-            for h in [3.5f32, 2.5, 1.5] {
-                let hh = px(h).max(1.0);
-                g.fill_round(x0, y, x1 - x0, hh, px(1.0), color);
-                y += hh + px(1.5).max(1.0);
-            }
-        }
-        Icon::Pause => {
-            for dx in [-3.0f32, 1.5] {
-                let l = cx + px(dx);
-                g.fill_rect(l, cy - px(5.0), px(2.0).max(2.0), px(10.0), color);
-            }
-        }
-        Icon::Play => {
-            let pts = [
-                (cx - px(3.0), cy - px(5.0)),
-                (cx + px(5.0), cy),
-                (cx - px(3.0), cy + px(5.0)),
-            ];
-            g.fill_polygon(&pts, color);
-        }
-        Icon::Gear => {
-            g.stroke_circle(cx, cy, px(4.0), w, color);
-            for k in 0..8 {
-                let a = (k as f32) * std::f32::consts::PI / 4.0;
-                let r0 = px(4.5);
-                let r1 = px(6.5);
-                g.line(
-                    cx + (a.cos() * r0), cy + (a.sin() * r0),
-                    cx + (a.cos() * r1), cy + (a.sin() * r1),
-                    w, color,
-                );
-            }
-            g.fill_circle(cx, cy, px(1.2), color);
-        }
-        Icon::Info => {
-            g.stroke_circle(cx, cy, px(6.0), w, color);
-            g.fill_circle(cx, cy - px(3.0), px(1.2), color);
-            g.fill_rect(cx - px(0.8), cy - px(1.0), px(1.6).max(1.0), px(5.0), color);
-        }
-        Icon::Quit => {
-            let dx = cx - px(5.0);
-            let dy = cy - px(5.0);
-            let dw = px(6.0);
-            let dh = px(10.0);
-            g.stroke_round(dx, dy, dw, dh, px(1.5), w, color);
-            g.line(cx + px(1.0), cy, cx + px(7.0), cy, w, color);
-            let head = [
-                (cx + px(4.0), cy - px(3.0)),
-                (cx + px(7.0), cy),
-                (cx + px(4.0), cy + px(3.0)),
-            ];
-            g.polyline(&head, w, color, false);
-        }
-    }
+    let svg = match icon {
+        Icon::Pin => crate::svg_icons::SvgIcon::Pin,
+        Icon::Preview => crate::svg_icons::SvgIcon::Eye,
+        Icon::Copy => crate::svg_icons::SvgIcon::Copy,
+        Icon::Trash => crate::svg_icons::SvgIcon::Trash,
+        Icon::Lock => crate::svg_icons::SvgIcon::Lock,
+        Icon::Queue(_) => crate::svg_icons::SvgIcon::Queue,
+        Icon::Window => crate::svg_icons::SvgIcon::Window,
+        Icon::Density => crate::svg_icons::SvgIcon::Density,
+        Icon::Pause => crate::svg_icons::SvgIcon::Pause,
+        Icon::Play => crate::svg_icons::SvgIcon::Play,
+        Icon::Gear => crate::svg_icons::SvgIcon::SetGear,
+        Icon::Info => crate::svg_icons::SvgIcon::Info,
+        Icon::Quit => crate::svg_icons::SvgIcon::Quit,
+    };
+    let cx = (ir.left + ir.right) as f32 * 0.5;
+    let cy = (ir.top + ir.bottom) as f32 * 0.5;
+    crate::svg_icons::draw(g, svg, cx, cy, 16.0 * s, color);
 }
 
 unsafe fn paint(app: &App, hwnd: HWND, hdc: HDC) {

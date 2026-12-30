@@ -13,6 +13,7 @@ mod rulesdlg;
 mod secure;
 mod sensitive;
 mod settings;
+mod svg_icons;
 mod ui;
 mod visual;
 
@@ -3120,17 +3121,22 @@ unsafe extern "system" fn edit_proc(
             if app.query.is_empty() && GetWindowTextLengthW(hwnd) == 0 {
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
-                rc.left += ui::px(2.0, app.scale);
+                rc.left += ui::px(1.0, app.scale);
                 rc.right -= ui::px(4.0, app.scale);
                 let hdc = windows::Win32::Graphics::Gdi::GetDC(Some(hwnd));
                 if !hdc.0.is_null() {
                     let pal = crate::visual::Palette::of(app.theme.dark);
+                    let ph_col = if app.theme.dark {
+                        pal.text_tertiary
+                    } else {
+                        crate::visual::rgb(134, 134, 139) // 定稿 CSS `.ph` #86868B
+                    };
                     ui::draw_text(
                         hdc,
                         "搜索内容、拼音首字母、来源或标签",
                         rc,
-                        &app.fonts.body,
-                        crate::visual::colorref(pal.text_tertiary),
+                        &app.fonts.ph,
+                        crate::visual::colorref(ph_col),
                         windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT(
                             windows::Win32::Graphics::Gdi::DT_LEFT.0
                                 | windows::Win32::Graphics::Gdi::DT_VCENTER.0
@@ -4188,6 +4194,9 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
     // ---------- 1~3 主浮窗：浅色 / 浅色 hover+状态 / 深色 ----------
     app.config.window_mode = 0;
     app.sidebar_pinned = false;
+    // 快照尺寸固定为定稿标准 600×640 逻辑像素（不受本机 config.json 记忆尺寸影响）
+    app.config.panel_w = 600;
+    app.config.panel_h = 640;
     let (pw, ph) = app.panel_dimensions(app.filtered.len());
     let px0 = dis_l + ((dis_w - pw) / 2).max(0);
     let py0 = dis_t + (((dis_b - dis_t - ph) as f32 * 0.20).max(0.0) as i32);
@@ -4199,9 +4208,9 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
     app.rows_visible = ui::rows_for_view(app, pw, ph);
 
     for (dark, name, hover, status) in [
-        (false, "v012b4_panel_light.png", false, false),
-        (false, "v012b4_panel_light_hover_status.png", true, true),
-        (true, "v012b4_panel_dark.png", false, false),
+        (false, "v012b5_panel_light.png", false, false),
+        (false, "v012b5_panel_light_hover_status.png", true, true),
+        (true, "v012b5_panel_dark.png", false, false),
     ] {
         let _ = ShowWindow(app.hwnd, SW_HIDE);
         app.theme = if dark { Theme::dark() } else { Theme::light() };
@@ -4213,6 +4222,17 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
             None
         };
         app.selected = 0;
+        let (tx, ty) = if hover {
+            (px0, py0)
+        } else {
+            // 放到工作区右上方并避开屏幕顶边（留出完整 margin），避免鼠标静止悬停产生干扰底色
+            ((dis_r - pw - 48).max(dis_l), dis_t + 200)
+        };
+        let _ = ShowWindow(app.hwnd, SW_HIDE);
+        let _ = SetWindowPos(app.hwnd, None, tx, ty, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+        app.client_w = pw;
+        app.client_h = ph;
+        app.rows_visible = ui::rows_for_view(app, pw, ph);
         // v0.12.0-beta.4：走真实流程用的同一个 apply_panel_region（而不是在快照里特判 SetWindowRgn），
         // 保证快照里看到的就是用户真实运行时的圆角裁剪。
         apply_panel_region(app, pw, ph);
@@ -4220,6 +4240,11 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
         app.refresh_panel_glass();
         let _ = ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
         snap_settle(app, app.hwnd);
+        // 在抓屏前同步锁定 hover 状态并立即重绘（UpdateWindow 同步发 WM_PAINT、不泵消息，避免被真实鼠标位置覆盖）
+        app.hover = if hover { Some(2) } else { None };
+        app.hover_action = None;
+        let _ = InvalidateRect(Some(app.hwnd), None, false);
+        let _ = UpdateWindow(app.hwnd);
         snap_window(app.hwnd, &format!("{}\\{}", dir, name), margin);
     }
     let _ = ShowWindow(app.hwnd, SW_HIDE);
@@ -4230,8 +4255,8 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
 
     // ---------- 4~5 侧边栏：左固定 / 右未固定 ----------
     for (mode, pinned, name) in [
-        (1u32, true, "v012b4_sidebar_left_pinned.png"),
-        (2u32, false, "v012b4_sidebar_right_unpinned.png"),
+        (1u32, true, "v012b5_sidebar_left_pinned.png"),
+        (2u32, false, "v012b5_sidebar_right_unpinned.png"),
     ] {
         app.config.window_mode = mode;
         app.sidebar_pinned = pinned;
@@ -4305,9 +4330,9 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
                 snap_pump(140);
             }
             let name = if dark {
-                "v012b4_settings_dark.png"
+                "v012b5_settings_dark.png"
             } else {
-                "v012b4_settings_light.png"
+                "v012b5_settings_light.png"
             };
             snap_window(app.settings_hwnd, &format!("{}\\{}", dir, name), margin);
             // 悬停态只留在浅色截图里，后续场景清掉
@@ -4399,9 +4424,9 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
             let phwnd = app.preview_hwnd;
             if !phwnd.0.is_null() && IsWindowVisible(phwnd).as_bool() {
                 let name = if dark {
-                    "v012b4_preview_dark.png"
+                    "v012b5_preview_dark.png"
                 } else {
-                    "v012b4_preview_light.png"
+                    "v012b5_preview_light.png"
                 };
                 snap_window(phwnd, &format!("{}\\{}", dir, name), margin);
             }
@@ -4436,7 +4461,7 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
     if !app.rules_hwnd.0.is_null() && IsWindowVisible(app.rules_hwnd).as_bool() {
         snap_window(
             app.rules_hwnd,
-            &format!("{}\\v012b4_rules_light.png", dir),
+            &format!("{}\\v012b5_rules_light.png", dir),
             margin,
         );
     }
@@ -4452,7 +4477,7 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
     if !app.menu_hwnd.0.is_null() && IsWindowVisible(app.menu_hwnd).as_bool() {
         snap_window(
             app.menu_hwnd,
-            &format!("{}\\v012b4_menu_light.png", dir),
+            &format!("{}\\v012b5_menu_light.png", dir),
             margin,
         );
     }
