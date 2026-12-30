@@ -360,23 +360,38 @@ unsafe fn paint(app: &App, hwnd: HWND, hdc: HDC) {
     let ease = ease_out_back(t, 1.35);
     let dy = (1.0 - ease) * 4.0 * s;
 
-    let g = Gfx::new(hdc);
+    // v0.12.0-beta.4：外壳圆角半径 = ui::px(CARD_RADIUS, scale)，与 apply_region 的
+    // CreateRoundRectRgn(0,0,w+1,h+1,2r,2r) 完全一致；玻璃按同一圆角用 GDI+ 抗锯齿裁剪。
+    let shell_r = ui::px(CARD_RADIUS, s).max(1) as f32;
 
-    // 外壳：真毛玻璃铺底；无缓存时退回渐变不透明壳。
-    let glass_ok = glass::paint_full(hwnd, hdc, w, h);
+    // 外壳：真毛玻璃铺底（圆角裁剪）；无缓存时退回渐变不透明壳。
+    // 玻璃先画，再创建常驻 Gfx，避免同一 HDC 上同时存在两个 GDI+ Graphics。
+    let glass_ok = unsafe { glass::paint_full_round(hwnd, hdc, w, h, shell_r) };
+    let g = Gfx::new(hdc);
     if !glass_ok {
         if let Some(g) = &g {
-            g.fill_round_grad_v(0.0, 0.0, w as f32, h as f32, CARD_RADIUS, pal.shell_top, pal.shell_bottom);
+            g.fill_round_grad_v(0.0, 0.0, w as f32, h as f32, shell_r, pal.shell_top, pal.shell_bottom);
         } else {
             ui::fill_rect(hdc, RECT { left: 0, top: 0, right: w, bottom: h }, colorref(pal.shell_top));
         }
     }
 
-    // 描边 + 顶部内高光 + 底部内暗边，增强玻璃浮层感
+    // 描边 + 顶部内高光 + 底部内暗边，增强玻璃浮层感；统一裁剪在圆弧内，描边内缩完整可见
     if let Some(g) = &g {
-        g.stroke_round(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0, CARD_RADIUS, 1.0, pal.shell_border);
+        g.clip_round(0.0, 0.0, w as f32, h as f32, shell_r);
+        let inset = ui::SHELL_STROKE_INSET;
+        g.stroke_round(
+            inset,
+            inset,
+            w as f32 - inset * 2.0,
+            h as f32 - inset * 2.0,
+            (shell_r - inset).max(0.0),
+            1.0,
+            pal.shell_border,
+        );
         g.line(10.0, 1.0, w as f32 - 10.0, 1.0, 1.0, pal.shell_highlight);
         g.line(10.0, h as f32 - 1.0, w as f32 - 10.0, h as f32 - 1.0, 1.0, pal.separator);
+        g.reset_clip();
     }
 
     let mut max_short = 0;

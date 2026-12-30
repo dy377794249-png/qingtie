@@ -19,15 +19,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Graphics::Gdi::HDC;
 use windows::Win32::Graphics::GdiPlus::{
-    GdipAddPathArc, GdipAddPathLine, GdipClosePathFigure, GdipCreateFromHDC, GdipCreateLineBrush,
-    GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics,
-    GdipDeletePath, GdipDeletePen, GdipDrawEllipse, GdipDrawLine, GdipDrawPath, GdipFillEllipse,
-    GdipFillPath,
-    GdipSetPathFillMode, GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap,
-    GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdiplusShutdown, GdiplusStartup,
-    GdiplusStartupInput, FillModeWinding, GpBrush, GpGraphics, GpLineGradient, GpPath, GpPen,
-    GpSolidFill, LineCapRound, LineJoinRound, PixelOffsetModeHighQuality, PointF, SmoothingModeAntiAlias,
-    UnitPixel, WrapModeTile,
+    CombineModeReplace, GdipAddPathArc, GdipAddPathLine, GdipClosePathFigure, GdipCreateFromHDC,
+    GdipCreateLineBrush, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush,
+    GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDrawEllipse, GdipDrawLine, GdipDrawPath,
+    GdipFillEllipse, GdipFillPath, GdipResetClip, GdipSetClipPath, GdipSetPathFillMode,
+    GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap, GdipSetPixelOffsetMode,
+    GdipSetSmoothingMode, GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, FillModeWinding,
+    GpBrush, GpGraphics, GpLineGradient, GpPath, GpPen, GpSolidFill, LineCapRound, LineJoinRound,
+    PixelOffsetModeHighQuality, PointF, SmoothingModeAntiAlias, UnitPixel, WrapModeTile,
 };
 
 /// 0xAARRGGBB
@@ -285,7 +284,7 @@ impl Palette {
 
 static TOKEN: AtomicUsize = AtomicUsize::new(0);
 
-unsafe fn ensure_started() {
+pub(crate) unsafe fn ensure_started() {
     if TOKEN.load(Ordering::Relaxed) != 0 {
         return;
     }
@@ -581,6 +580,31 @@ impl Gfx {
         }
     }
 
+    // --- 裁剪 ---
+
+    /// 把之后的 GDI+ 绘制裁剪到 (x,y,w,h) 圆角半径 r 的矩形内（抗锯齿）。
+    /// 用于让外壳装饰（高光、光晕、折射线、描边）与窗口区域圆角保持同一条边。
+    pub unsafe fn clip_round(&self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        if !self.valid() || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let r = r.max(0.0).min(w * 0.5).min(h * 0.5);
+        let path = build_round_path(x, y, w, h, [r, r, r, r]);
+        if path.is_null() {
+            return;
+        }
+        let _ = GdipSetClipPath(self.g, path, CombineModeReplace);
+        GdipDeletePath(path);
+    }
+
+    /// 取消裁剪（恢复为整个 surface）
+    pub unsafe fn reset_clip(&self) {
+        if !self.valid() {
+            return;
+        }
+        let _ = GdipResetClip(self.g);
+    }
+
     // --- 内部 ---
 
     unsafe fn fill_path(&self, path: *mut GpPath, color: Argb) {
@@ -628,7 +652,7 @@ impl Drop for Gfx {
 }
 
 /// 构造圆角矩形路径：radii = [左上, 右上, 右下, 左下]
-unsafe fn build_round_path(x: f32, y: f32, w: f32, h: f32, radii: [f32; 4]) -> *mut GpPath {
+pub(crate) unsafe fn build_round_path(x: f32, y: f32, w: f32, h: f32, radii: [f32; 4]) -> *mut GpPath {
     let mut p: *mut GpPath = ptr::null_mut();
     if GdipCreatePath(FillModeWinding, &mut p).0 != 0 || p.is_null() {
         return ptr::null_mut();

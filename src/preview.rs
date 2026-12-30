@@ -458,20 +458,35 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
     let pal = Palette::of(app.theme.dark);
     let s = app.scale;
     let l = layout(w, h, s);
+
+    // v0.12.0-beta.4：外壳圆角 = ui::px(CARD_RADIUS, scale)，与 apply_region 的 HRGN 同值；
+    // 先用 GDI 铺底，玻璃按同一圆角 GDI+ 抗锯齿裁剪，再建常驻 Gfx。
+    ui::fill_rect(
+        hdc,
+        RECT { left: 0, top: 0, right: w, bottom: h },
+        colorref(pal.window_bg),
+    );
+    let shell_r = ui::px(CARD_RADIUS, s).max(1) as f32;
+    let glass_ok = glass::paint_full_round(app.preview_hwnd, hdc, w, h, shell_r);
     let g = Gfx::new(hdc);
 
-    // 外壳：真毛玻璃铺底；无缓存时退回不透明窗口底。
-    let glass_ok = glass::paint_full(app.preview_hwnd, hdc, w, h);
     if !glass_ok {
         if let Some(g) = &g {
             g.fill_rect(0.0, 0.0, w as f32, h as f32, pal.window_bg);
-        } else {
-            ui::fill_rect(hdc, RECT { left: 0, top: 0, right: w, bottom: h }, colorref(pal.window_bg));
         }
     }
-    // 外壳 1px 极淡描边（回退不透明底时保证白桌面上边界可见）
+    // 外壳 1px 极淡描边（内缩 0.75px 完整可见，不被 HRGN 硬裁剪切掉一半）
     if let Some(g) = &g {
-        g.stroke_round(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0, CARD_RADIUS, 1.0, pal.shell_border);
+        let inset = ui::SHELL_STROKE_INSET;
+        g.stroke_round(
+            inset,
+            inset,
+            w as f32 - inset * 2.0,
+            h as f32 - inset * 2.0,
+            (shell_r - inset).max(0.0),
+            1.0,
+            pal.shell_border,
+        );
     }
 
     let title = match app.preview_kind.as_str() {

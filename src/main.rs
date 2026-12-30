@@ -353,6 +353,23 @@ fn forced_work_area() -> Option<(f32, f32)> {
     if w > 0.0 && h > 0.0 { Some((w, h)) } else { None }
 }
 
+/// 主浮窗外壳圆角半径（逻辑像素）——玻璃裁剪（ui::paint 的 `px(26.0, scale)`）、
+/// 外壳描边、窗口区域 HRGN 三处必须用同一个值。
+pub(crate) const PANEL_SHELL_R: f32 = 26.0;
+
+/// v0.12.0-beta.4：把主浮窗的窗口区域设成圆角矩形，半径与外壳绘制完全一致。
+/// 由 relayout / reposition / WM_SIZE（无条件）调用；HRGN 交给系统后不 Delete。
+pub(crate) fn apply_panel_region(app: &App, w: i32, h: i32) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let r = ui::px(PANEL_SHELL_R, app.scale).max(1);
+    unsafe {
+        let hrgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
+        let _ = SetWindowRgn(app.hwnd, Some(hrgn), true);
+    }
+}
+
 impl App {
     /// 当前列表实际分栏数（1 / 2 / 3）：随窗口形态、分栏模式与当前面板宽度解析
     pub fn grid_cols(&self) -> usize {
@@ -697,6 +714,8 @@ impl App {
                 h,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
+            // v0.12.0-beta.4：尺寸变了就立刻把窗口区域对齐到同一圆角（不依赖 WM_SIZE 的条件）
+            apply_panel_region(self, w, h);
             let er = ui::edit_rect(w, self.config.window_mode, self.scale);
             let _ = SetWindowPos(
                 self.edit,
@@ -1163,6 +1182,7 @@ impl App {
                     h,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
+                apply_panel_region(self, w, h);
                 return;
             }
             let (x, y) = match self.config.panel_pos {
@@ -1196,6 +1216,7 @@ impl App {
                 h,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
+            apply_panel_region(self, w, h);
         }
     }
 
@@ -3106,7 +3127,7 @@ unsafe extern "system" fn edit_proc(
                     let pal = crate::visual::Palette::of(app.theme.dark);
                     ui::draw_text(
                         hdc,
-                        "搜索内容 · 拼音首字母 · @来源 · #标签",
+                        "搜索内容、拼音首字母、来源或标签",
                         rc,
                         &app.fonts.body,
                         crate::visual::colorref(pal.text_tertiary),
@@ -3517,15 +3538,21 @@ unsafe extern "system" fn wnd_proc(
         WM_SIZE => {
             let w = (lparam.0 & 0xFFFF) as i32;
             let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
-            if w > 0 && h > 0 && (w != app.client_w || h != app.client_h) {
-                app.client_w = w;
-                app.client_h = h;
-                app.on_client_resized();
+            if w > 0 && h > 0 {
+                // v0.12.0-beta.4：圆角窗口区域**无条件**跟随客户区尺寸刷新。
+                // 以前放在 `w != client_w || h != client_h` 条件里，而 relayout() 会先把 client_w/h
+                // 同步成新值再 SetWindowPos，WM_SIZE 里条件恒假 → 区域从未被设置 → 窗口实际是矩形，
+                // 只被 DWM 按系统 8dip 圆角硬裁，四角露出矩形玻璃（双层圆角 / 蓝灰月牙）。
                 unsafe {
                     // 圆角裁剪（HRGN 交给系统后不再 Delete）
-                    let r = ui::px(26.0, app.scale);
+                    let r = ui::px(26.0, app.scale).max(1);
                     let hrgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
                     let _ = SetWindowRgn(app.hwnd, Some(hrgn), true);
+                }
+                if w != app.client_w || h != app.client_h {
+                    app.client_w = w;
+                    app.client_h = h;
+                    app.on_client_resized();
                     app.refresh_panel_glass();
                 }
             }
@@ -4172,9 +4199,9 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
     app.rows_visible = ui::rows_for_view(app, pw, ph);
 
     for (dark, name, hover, status) in [
-        (false, "v012b3_panel_light.png", false, false),
-        (false, "v012b3_panel_light_hover_status.png", true, true),
-        (true, "v012b3_panel_dark.png", false, false),
+        (false, "v012b4_panel_light.png", false, false),
+        (false, "v012b4_panel_light_hover_status.png", true, true),
+        (true, "v012b4_panel_dark.png", false, false),
     ] {
         let _ = ShowWindow(app.hwnd, SW_HIDE);
         app.theme = if dark { Theme::dark() } else { Theme::light() };
@@ -4186,12 +4213,9 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
             None
         };
         app.selected = 0;
-        let r = ui::px(26.0, sc);
-        let _ = SetWindowRgn(
-            app.hwnd,
-            Some(CreateRoundRectRgn(0, 0, pw + 1, ph + 1, r * 2, r * 2)),
-            true,
-        );
+        // v0.12.0-beta.4：走真实流程用的同一个 apply_panel_region（而不是在快照里特判 SetWindowRgn），
+        // 保证快照里看到的就是用户真实运行时的圆角裁剪。
+        apply_panel_region(app, pw, ph);
         // 隐藏态：抓屏做玻璃 + 更新搜索框底色画刷
         app.refresh_panel_glass();
         let _ = ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
@@ -4206,8 +4230,8 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
 
     // ---------- 4~5 侧边栏：左固定 / 右未固定 ----------
     for (mode, pinned, name) in [
-        (1u32, true, "v012b3_sidebar_left_pinned.png"),
-        (2u32, false, "v012b3_sidebar_right_unpinned.png"),
+        (1u32, true, "v012b4_sidebar_left_pinned.png"),
+        (2u32, false, "v012b4_sidebar_right_unpinned.png"),
     ] {
         app.config.window_mode = mode;
         app.sidebar_pinned = pinned;
@@ -4222,12 +4246,7 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
         app.client_w = sw;
         app.client_h = sh;
         app.rows_visible = ui::rows_for_view(app, sw, sh);
-        let r = ui::px(26.0, sc);
-        let _ = SetWindowRgn(
-            app.hwnd,
-            Some(CreateRoundRectRgn(0, 0, sw + 1, sh + 1, r * 2, r * 2)),
-            true,
-        );
+        apply_panel_region(app, sw, sh);
         app.refresh_panel_glass();
         let _ = ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
         snap_settle(app, app.hwnd);
@@ -4286,9 +4305,9 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
                 snap_pump(140);
             }
             let name = if dark {
-                "v012b3_settings_dark.png"
+                "v012b4_settings_dark.png"
             } else {
-                "v012b3_settings_light.png"
+                "v012b4_settings_light.png"
             };
             snap_window(app.settings_hwnd, &format!("{}\\{}", dir, name), margin);
             // 悬停态只留在浅色截图里，后续场景清掉
@@ -4380,9 +4399,9 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
             let phwnd = app.preview_hwnd;
             if !phwnd.0.is_null() && IsWindowVisible(phwnd).as_bool() {
                 let name = if dark {
-                    "v012b3_preview_dark.png"
+                    "v012b4_preview_dark.png"
                 } else {
-                    "v012b3_preview_light.png"
+                    "v012b4_preview_light.png"
                 };
                 snap_window(phwnd, &format!("{}\\{}", dir, name), margin);
             }
@@ -4417,7 +4436,7 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
     if !app.rules_hwnd.0.is_null() && IsWindowVisible(app.rules_hwnd).as_bool() {
         snap_window(
             app.rules_hwnd,
-            &format!("{}\\v012b3_rules_light.png", dir),
+            &format!("{}\\v012b4_rules_light.png", dir),
             margin,
         );
     }
@@ -4433,7 +4452,7 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
     if !app.menu_hwnd.0.is_null() && IsWindowVisible(app.menu_hwnd).as_bool() {
         snap_window(
             app.menu_hwnd,
-            &format!("{}\\v012b3_menu_light.png", dir),
+            &format!("{}\\v012b4_menu_light.png", dir),
             margin,
         );
     }

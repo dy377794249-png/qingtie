@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""轻贴主题 WCAG 2.1 对比度审计（v0.12.0-beta.2）。
+"""轻贴主题 WCAG 2.1 对比度审计（v0.12.0-beta.4）。
 
 从 src/visual.rs 的 `const L: Palette` / `const D: Palette` 解析实际令牌
 （支持 `rgb(r,g,b)` 与 `argb(a,r,g,b)`；半透明令牌按对应主题不透明底做合成），

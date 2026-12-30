@@ -1,6 +1,6 @@
-# 深浅色对比度审计（v0.12.0-beta.3）
+# 深浅色对比度审计（v0.12.0-beta.4）
 
-审计日期：2026-12-30 · 适用版本：v0.12.0-beta.3（beta.3 去掉全部阴影后重跑，令牌与 beta.2 一致，仅把已删除的 `card_shadow` 换成去阴影后承担边界的 `shell_border`）
+审计日期：2026-12-30 · 适用版本：v0.12.0-beta.4（beta.4 视觉对齐未改任何色板令牌，重跑结果与 beta.3 完全一致：pairs=25 failures=0；beta.3 去阴影后把已删除的 `card_shadow` 换成承担边界的 `shell_border`）
 
 轻贴的浅色/深色主题令牌集中在 `src/visual.rs` 的 `const L: Palette` / `const D: Palette`
 （`src/ui.rs` 旧 `Theme` 作为兜底补充）。本审计从源码解析实际 `rgb(r,g,b)` 与 `argb(r,g,b,a)`

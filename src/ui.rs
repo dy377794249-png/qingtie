@@ -204,6 +204,10 @@ pub fn px(v: f32, scale: f32) -> i32 {
     (v * scale).round() as i32
 }
 
+/// 外壳 1px 描边的内缩量（逻辑像素？不——物理像素）：描边中心线距离窗口边缘 0.75px，
+/// 线宽 1px 时占据 [0.25, 1.25]，整条线（含抗锯齿边）都落在窗口 HRGN 内，不会被硬裁剪掉一半。
+pub(crate) const SHELL_STROKE_INSET: f32 = 0.75;
+
 fn off1(s: f32) -> f32 {
     px(1.0, s) as f32
 }
@@ -981,6 +985,61 @@ pub fn hit_pin(app: &App, x: i32, y: i32, _client_h: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
+/// 以 `(cx, cy)` 为中心、旋转 `angle`（弧度）绘制一枚闭合描边椭圆（链环等）。
+unsafe fn stroke_ellipse_rot(
+    g: &crate::visual::Gfx,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    angle: f32,
+    width: f32,
+    color: crate::visual::Argb,
+) {
+    const N: usize = 24;
+    let ca = angle.cos();
+    let sa = angle.sin();
+    let mut pts: Vec<(f32, f32)> = Vec::with_capacity(N);
+    for k in 0..N {
+        let t = 2.0 * std::f32::consts::PI * k as f32 / N as f32;
+        let ex = t.cos() * rx;
+        let ey = t.sin() * ry;
+        pts.push((cx + ex * ca - ey * sa, cy + ex * sa + ey * ca));
+    }
+    g.polyline(&pts, width, color, true);
+}
+
+/// 斜 45° 经典图钉：钉头圆盘 + 钉帽钉身 + 钉尖，整体沿 -45° 对角线倾斜。
+unsafe fn draw_pin_glyph(
+    g: &crate::visual::Gfx,
+    cx: f32,
+    cy: f32,
+    s: f32,
+    stroke: f32,
+    color: crate::visual::Argb,
+) {
+    let angle = -std::f32::consts::FRAC_PI_4;
+    let ca = angle.cos();
+    let sa = angle.sin();
+    let rot = |x: f32, y: f32| (cx + x * ca - y * sa, cy + x * sa + y * ca);
+    // 钉头圆盘
+    let (hx, hy) = rot(0.0, -px(3.4, s) as f32);
+    g.stroke_circle(hx, hy, px(2.5, s) as f32, stroke, color);
+    // 钉帽 + 钉身（梯形）
+    let body = [
+        (-2.1, -1.4),
+        (2.1, -1.4),
+        (1.4, 1.6),
+        (-1.4, 1.6),
+    ];
+    let body: Vec<(f32, f32)> = body.iter().map(|(x, y)| rot(*x, *y)).collect();
+    g.polyline(&body, stroke, color, true);
+    // 钉尖
+    let (tx, ty) = rot(0.0, 1.6);
+    let (bx, by) = rot(0.0, px(4.6, s) as f32);
+    g.line(tx, ty, bx, by, stroke, color);
+}
+
 /// 顶部工具栏图标按钮（v0.12）：kind 沿用 hover_action 编号
 /// 0 设置 / 1 扩展 / 2 分栏 / 3 固定 / 4 密度；默认无底色，悬停中性灰圆底，
 /// 激活态（固定 / 非默认分栏密度）用淡蓝圆底 + 强调蓝图标。
@@ -1034,26 +1093,29 @@ pub unsafe fn draw_toolbar_button(
 
     match kind {
         0 => {
-            // 齿轮：齿圈 + 6 枚径向齿 + 中心孔（不是放射太阳）
-            let gr = px(3.6, sc) as f32;
-            let tooth = px(1.8, sc) as f32;
+            // 标准封闭 8 齿齿轮：齿顶 / 齿根交替半径的圆角轮廓 + 中心圆孔
+            let r_out = px(7.5, sc) as f32;
+            let r_root = px(5.2, sc) as f32;
+            let r_hole = px(2.6, sc) as f32;
+            let half = std::f32::consts::FRAC_PI_8;
+            let mut pts: Vec<(f32, f32)> = Vec::with_capacity(24);
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let a_l = a - half;
+                let a_r = a + half;
+                pts.push((cx + a_l.cos() * r_root, cy + a_l.sin() * r_root));
+                pts.push((cx + a.cos() * r_out, cy + a.sin() * r_out));
+                pts.push((cx + a_r.cos() * r_root, cy + a_r.sin() * r_root));
+            }
             if let Some(g) = g {
-                g.stroke_circle(cx, cy, gr, stroke, fg);
-                for k in 0..6 {
-                    let ang = (k as f32) * std::f32::consts::FRAC_PI_3;
-                    let x1 = cx + ang.cos() * gr;
-                    let y1 = cy + ang.sin() * gr;
-                    let x2 = cx + ang.cos() * (gr + tooth);
-                    let y2 = cy + ang.sin() * (gr + tooth);
-                    g.line(x1, y1, x2, y2, stroke, fg);
-                }
-                g.stroke_circle(cx, cy, px(1.6, sc) as f32, stroke, fg);
+                g.polyline(&pts, stroke, fg, true);
+                g.stroke_circle(cx, cy, r_hole, stroke, fg);
             }
         }
         1 => {
-            // 扩展：对角双向箭头
-            let d = px(5.0, sc) as f32;
-            let a = px(3.5, sc) as f32;
+            // 扩展：对角双向展开箭头（↙ ↗），翼长 ≥ 4.5 逻辑像素
+            let d = px(7.0, sc) as f32;
+            let a = px(4.5, sc) as f32;
             if let Some(g) = g {
                 g.line(cx - d, cy + d, cx + d, cy - d, stroke, fg);
                 g.line(cx + d, cy - d, cx + d - a, cy - d, stroke, fg);
@@ -1063,57 +1125,59 @@ pub unsafe fn draw_toolbar_button(
             }
         }
         2 => {
-            // 分栏：按当前列数画 1~3 个竖栏
-            let n = grid_cols(app).clamp(1, 3) as i32;
-            let total = px(14.0, sc) as f32;
-            let gap = px(2.0, sc) as f32;
-            let bw = ((total - gap * (n - 1) as f32) / n as f32).max(px(2.0, sc) as f32);
-            let x0 = cx - total / 2.0;
-            let top = cy - px(6.0, sc) as f32;
-            let bot = cy + px(6.0, sc) as f32;
-            for i in 0..n {
-                let l = x0 + i as f32 * (bw + gap);
-                if let Some(g) = g {
-                    g.polyline(
-                        &[
-                            (l, top),
-                            (l + bw, top),
-                            (l + bw, bot),
-                            (l, bot),
-                            (l, top),
-                        ],
-                        stroke,
-                        fg,
-                        false,
-                    );
-                }
+            // 分栏：圆角外框 + 中间一条竖线（左右双栏），不随当前列数变化
+            let w = px(14.0, sc) as f32;
+            let h = px(12.0, sc) as f32;
+            let rad = px(2.5, sc) as f32;
+            let l = cx - w / 2.0;
+            let t = cy - h / 2.0;
+            if let Some(g) = g {
+                g.stroke_round(l, t, w, h, rad, stroke, fg);
+                g.line(cx, t, cx, t + h, stroke, fg);
             }
         }
         3 => {
-            // 置顶/固定：复用行内推图钉图标
-            draw_action_icon(hdc, r, 0, crate::visual::colorref(fg), sc);
+            // 固定：斜 45° 经典图钉
+            if let Some(g) = g {
+                draw_pin_glyph(g, cx, cy, sc, stroke, fg);
+            }
         }
         _ => {
-            // 卡片密度：三张堆叠的卡片（圆角矩形）
-            let left = cx - px(6.0, sc) as f32;
-            let right = cx + px(6.0, sc) as f32;
-            let bar_h = px(3.4, sc) as f32;
-            for i in 0..3 {
-                let top = cy + px((i as f32 - 1.0) * 5.4, sc) as f32 - bar_h / 2.0;
-                if let Some(g) = g {
-                    g.polyline(
-                        &[
-                            (left, top),
-                            (right, top),
-                            (right, top + bar_h),
-                            (left, top + bar_h),
-                            (left, top),
-                        ],
-                        stroke,
-                        fg,
-                        false,
-                    );
-                }
+            // 密度：顶层菱形 + 下面两层错位叠卡（折线层叠）
+            let w = px(13.0, sc) as f32;
+            let half_w = w / 2.0;
+            if let Some(g) = g {
+                g.polyline(
+                    &[
+                        (cx, cy - px(4.2, sc) as f32),
+                        (cx + half_w, cy - px(1.6, sc) as f32),
+                        (cx, cy + px(1.0, sc) as f32),
+                        (cx - half_w, cy - px(1.6, sc) as f32),
+                    ],
+                    stroke,
+                    fg,
+                    true,
+                );
+                g.polyline(
+                    &[
+                        (cx - half_w, cy + px(2.6, sc) as f32),
+                        (cx, cy + px(5.2, sc) as f32),
+                        (cx + half_w, cy + px(2.6, sc) as f32),
+                    ],
+                    stroke,
+                    fg,
+                    false,
+                );
+                g.polyline(
+                    &[
+                        (cx - half_w, cy + px(5.4, sc) as f32),
+                        (cx, cy + px(8.0, sc) as f32),
+                        (cx + half_w, cy + px(5.4, sc) as f32),
+                    ],
+                    stroke,
+                    fg,
+                    false,
+                );
             }
         }
     }
@@ -1426,6 +1490,97 @@ fn line(
     }
 }
 
+/// 列表行内容图标的分类（优先级见 [`glyph_kind_for_entry`]）。
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum GlyphKind {
+    Doc,
+    Files,
+    Code,
+    Shield,
+    Chat,
+    Link,
+    Memo,
+    Image,
+}
+
+/// 判断一段文本是否像代码 / 命令行（命令前缀、尖括号标签、JSON 花括号等）。
+fn code_like(text: &str) -> bool {
+    let t = text.trim();
+    if t.chars().count() < 4 {
+        return false;
+    }
+    let lower = t.to_ascii_lowercase();
+    const SIGS: &[&str] = &[
+        "select ", "insert into", "update ", "delete from", "create table", "drop table",
+        "function ", "def ", "class ", "import ", "#include", "public static",
+        "console.log", "printf(", "println!", "git commit", "npm install",
+        "sudo ", "curl ", "grep ", "awk ", "sed ", "irm ", "<div",
+    ];
+    if SIGS.iter().any(|s| lower.contains(*s)) {
+        return true;
+    }
+    if t.starts_with('<') && t.ends_with('>') {
+        return true;
+    }
+    t.contains('{') && t.contains('}')
+}
+
+/// 按条目内容分类图标，优先级从上到下（与定稿 7 行一一对应）：
+/// 1. 图片 → `Image`；2. 敏感 / 已遮罩 → `Shield`；3. 验证码 / 短信 → `Chat`；
+/// 4. 链接 → `Link`；5. 代码 / 命令 → `Code`；6. 备忘录 / 便签 / 待办 → `Memo`；
+/// 7. 文件 / 多文件 → `Files`；其余普通文本 → `Doc`。
+pub(crate) fn glyph_kind_for_entry(entry: &Entry) -> GlyphKind {
+    if entry.is_image() {
+        return GlyphKind::Image;
+    }
+    let tags: Vec<&str> = entry.tags.iter().map(|t| t.as_str()).collect();
+    let has = |t: &str| tags.iter().any(|x| *x == t);
+    let app_lower = entry.app.to_ascii_lowercase();
+    let in_app = |k: &str| app_lower.contains(&k.to_ascii_lowercase());
+    let text = entry.text.trim();
+
+    // 2. 敏感 / 已遮罩：sensitive 记录、掩码星号、或敏感标签
+    if !entry.sensitive.is_empty()
+        || has("敏感")
+        || has("已遮罩")
+        || has("遮罩")
+        || text.contains('*')
+    {
+        return GlyphKind::Shield;
+    }
+    // 3. 验证码 / 短信验证
+    if has("验证码") || text.contains("验证码") {
+        return GlyphKind::Chat;
+    }
+    // 4. 链接
+    if has("链接") || has("已净化") || text.starts_with("https://") || text.starts_with("http://")
+    {
+        return GlyphKind::Link;
+    }
+    // 5. 代码 / 命令
+    if has("代码") || code_like(text) {
+        return GlyphKind::Code;
+    }
+    // 6. 备忘录 / 便签 / 待办
+    if in_app("备忘录")
+        || in_app("便签")
+        || in_app("待办")
+        || in_app("notes")
+        || in_app("todo")
+        || has("备忘录")
+        || has("便签")
+        || has("待办")
+    {
+        return GlyphKind::Memo;
+    }
+    // 7. 文件 / 多文件
+    if entry.is_file() || has("文件") {
+        return GlyphKind::Files;
+    }
+    // 8. 普通文本
+    GlyphKind::Doc
+}
+
 /// 文本类条目的类型图标：文档 / 链接 / 代码 / 验证码 / 消息气泡 / 备忘录
 #[allow(dead_code)]
 pub unsafe fn draw_kind_glyph(
@@ -1463,139 +1618,183 @@ pub unsafe fn draw_kind_glyph_sel(
         );
     }
 
-    let tags: Vec<&str> = entry.tags.iter().map(|t| t.as_str()).collect();
-    let has = |t: &str| tags.iter().any(|x| *x == t);
-    let app_lower = entry.app.to_ascii_lowercase();
-    let in_app = |k: &str| app_lower.contains(&k.to_ascii_lowercase());
-
     let cx = (r.left + r.right) as f32 / 2.0;
     let cy = (r.top + r.bottom) as f32 / 2.0;
     let stroke = px(1.8, s).max(1) as f32;
+    let kind = glyph_kind_for_entry(entry);
 
-    if has("验证码") {
-        // 盾牌 + 勾
-        let w = px(13.0, s) as f32;
-        let h = px(15.0, s) as f32;
-        let l = cx - w / 2.0;
-        let t = cy - h / 2.0;
-        if let Some(g) = g {
-            g.polyline(
-                &[
-                    (cx, t),
-                    (l + w, t + h * 0.2),
-                    (l + w, cy + 2.0),
-                    (cx, t + h),
-                    (l, cy + 2.0),
-                    (l, t + h * 0.2),
-                    (cx, t),
-                ],
-                stroke,
-                fg,
-                false,
-            );
-            g.line(cx - 3.0, cy, cx - 1.0, cy + 3.0, stroke, fg);
-            g.line(cx - 1.0, cy + 3.0, cx + 4.0, cy - 3.0, stroke, fg);
-        }
-    } else if has("链接") || has("已净化") {
-        // 链条：两段斜环 + 横杠
-        let d = px(5.0, s) as f32;
-        if let Some(g) = g {
-            g.stroke_circle(cx - px(3.0, s) as f32 - d / 2.0, cy, d / 2.0, stroke, fg);
-            g.stroke_circle(cx + px(3.0, s) as f32 + d / 2.0, cy, d / 2.0, stroke, fg);
-            g.line(cx - px(4.0, s) as f32, cy, cx + px(4.0, s) as f32, cy, stroke, fg);
-        }
-    } else if has("代码") {
-        // < / >
-        let a = px(5.0, s) as f32;
-        let b = px(6.0, s) as f32;
-        if let Some(g) = g {
-            g.line(cx - 2.0, cy - a, cx - 2.0 - b, cy, stroke, fg);
-            g.line(cx - 2.0 - b, cy, cx - 2.0, cy + a, stroke, fg);
-            g.line(cx + 2.0, cy - a, cx + 2.0 + b, cy, stroke, fg);
-            g.line(cx + 2.0 + b, cy, cx + 2.0, cy + a, stroke, fg);
-        }
-    } else if in_app("微信") || in_app("qq") || in_app("短信") || in_app("钉钉") || in_app("消息") {
-        // 消息气泡
-        let w = px(15.0, s) as f32;
-        let h = px(12.0, s) as f32;
-        let l = cx - w / 2.0;
-        let t = cy - h / 2.0 - px(1.0, s) as f32;
-        if let Some(g) = g {
-            g.polyline(
-                &[
-                    (l, t + 3.0),
-                    (l, t + h - 2.0),
-                    (l + 3.0, t + h - 2.0),
-                    (l + 4.5, t + h + 2.0),
-                    (l + 6.0, t + h - 2.0),
-                    (l + w, t + h - 2.0),
-                    (l + w, t + 3.0),
-                    (l + w, t + 1.0),
-                    (l + w - 2.0, t),
-                    (l + 2.0, t),
-                    (l, t + 1.0),
-                    (l, t + 3.0),
-                ],
-                stroke,
-                fg,
-                false,
-            );
-        }
-    } else if in_app("备忘录") || in_app("便签") {
-        // 备忘录：折角页 + 横线
-        let w = px(14.0, s) as f32;
-        let h = px(17.0, s) as f32;
-        let l = cx - w / 2.0;
-        let t = cy - h / 2.0;
-        if let Some(g) = g {
-            g.polyline(
-                &[
-                    (l, t + 2.0),
-                    (l, t + h),
-                    (l + w, t + h),
-                    (l + w, t + 4.0),
-                    (l + w - 3.0, t),
-                    (l + 3.0, t),
-                    (l, t + 2.0),
-                ],
-                stroke,
-                fg,
-                false,
-            );
-            g.line(l + 3.0, t + 7.0, l + w - 3.0, t + 7.0, stroke, fg);
-            g.line(l + 3.0, t + 11.0, l + w - 3.0, t + 11.0, stroke, fg);
-        }
-    } else {
-        // 文档：圆角页 + 三行
-        let w = px(15.0, s) as f32;
-        let h = px(18.0, s) as f32;
-        let page = RECT {
-            left: (cx - w / 2.0) as i32,
-            top: (cy - h / 2.0) as i32,
-            right: (cx + w / 2.0) as i32,
-            bottom: (cy + h / 2.0) as i32,
-        };
-        if let Some(g) = g {
-            g.polyline(
-                &[
-                    (page.left as f32, page.top as f32 + 1.0),
-                    (page.left as f32, page.bottom as f32),
-                    (page.right as f32, page.bottom as f32),
-                    (page.right as f32, page.top as f32 + 1.0),
-                    (page.right as f32 - 3.0, page.top as f32),
-                    (page.left as f32 + 3.0, page.top as f32),
-                    (page.left as f32, page.top as f32 + 1.0),
-                ],
-                stroke,
-                fg,
-                false,
-            );
-            let lx1 = page.left + px(3.0, s);
-            let lx2 = page.right - px(3.0, s);
-            for i in 0..3 {
-                let y = page.top + px(5.0 + i as f32 * 4.0, s);
-                let right = if i == 2 { lx2 - px(4.0, s) } else { lx2 };
-                g.line(lx1 as f32, y as f32, right as f32, y as f32, stroke, fg);
+    if let Some(g) = g {
+        match kind {
+            GlyphKind::Shield => {
+                // 圆润盾形 + 内部小勾
+                let w = px(13.0, s) as f32;
+                let h = px(15.0, s) as f32;
+                let l = cx - w / 2.0;
+                let t = cy - h / 2.0;
+                g.polyline(
+                    &[
+                        (cx, t),
+                        (l + w, t + h * 0.2),
+                        (l + w, cy + 2.0),
+                        (cx, t + h),
+                        (l, cy + 2.0),
+                        (l, t + h * 0.2),
+                        (cx, t),
+                    ],
+                    stroke,
+                    fg,
+                    true,
+                );
+                g.line(cx - 3.0, cy + 0.5, cx - 1.0, cy + 3.0, stroke, fg);
+                g.line(cx - 1.0, cy + 3.0, cx + 4.0, cy - 3.0, stroke, fg);
+            }
+            GlyphKind::Chat => {
+                // 圆角对话气泡 + 左下小尾巴 + 内部一横
+                let w = px(15.0, s) as f32;
+                let h = px(12.0, s) as f32;
+                let l = cx - w / 2.0;
+                let t = cy - h / 2.0 - px(1.0, s) as f32;
+                g.polyline(
+                    &[
+                        (l, t + 3.0),
+                        (l, t + h - 2.0),
+                        (l + 3.0, t + h - 2.0),
+                        (l + 4.5, t + h + 2.0),
+                        (l + 6.0, t + h - 2.0),
+                        (l + w, t + h - 2.0),
+                        (l + w, t + 3.0),
+                        (l + w, t + 1.0),
+                        (l + w - 2.0, t),
+                        (l + 2.0, t),
+                        (l, t + 1.0),
+                        (l, t + 3.0),
+                    ],
+                    stroke,
+                    fg,
+                    false,
+                );
+                g.line(l + 3.5, cy - 2.0, l + w - 3.5, cy - 2.0, stroke, fg);
+                g.line(l + 3.5, cy + 2.0, l + w - 6.5, cy + 2.0, stroke, fg);
+            }
+            GlyphKind::Link => {
+                // 链条：两枚同向 45° 倾斜、沿对角线相扣的椭圆链环（不是左右张开的"蝴蝶结"）
+                let rx = px(4.3, s) as f32;
+                let ry = px(2.6, s) as f32;
+                let d = px(2.9, s) as f32 * std::f32::consts::FRAC_1_SQRT_2;
+                let ang = -std::f32::consts::FRAC_PI_4;
+                stroke_ellipse_rot(g, cx - d, cy + d, rx, ry, ang, stroke, fg);
+                stroke_ellipse_rot(g, cx + d, cy - d, rx, ry, ang, stroke, fg);
+            }
+            GlyphKind::Code => {
+                // < > 尖括号：细窄圆角折线 + 中间留足 6 逻辑像素空隙（避免糊成菱形）
+                let a = px(4.6, s) as f32;
+                let b = px(3.2, s) as f32;
+                let gx = px(3.0, s) as f32;
+                g.polyline(
+                    &[(cx - gx, cy - a), (cx - gx - b, cy), (cx - gx, cy + a)],
+                    stroke,
+                    fg,
+                    false,
+                );
+                g.polyline(
+                    &[(cx + gx, cy - a), (cx + gx + b, cy), (cx + gx, cy + a)],
+                    stroke,
+                    fg,
+                    false,
+                );
+            }
+            GlyphKind::Memo => {
+                // 小记事本：圆角本子 + 顶部两枚装订短线 + 三行横线（比文档方正饱满）
+                let w = px(12.6, s) as f32;
+                let h = px(15.2, s) as f32;
+                let l = cx - w / 2.0;
+                let t = cy - h / 2.0 + px(0.9, s) as f32;
+                g.stroke_round(l, t, w, h, px(2.4, s) as f32, stroke, fg);
+                // 顶部两枚装订短线（冒出本子上沿）
+                g.line(l + px(3.6, s) as f32, t - px(1.9, s) as f32, l + px(3.6, s) as f32, t + px(1.3, s) as f32, stroke, fg);
+                g.line(l + w - px(3.6, s) as f32, t - px(1.9, s) as f32, l + w - px(3.6, s) as f32, t + px(1.3, s) as f32, stroke, fg);
+                g.line(l + px(3.2, s) as f32, t + h * 0.47, l + w - px(3.2, s) as f32, t + h * 0.47, stroke, fg);
+                g.line(l + px(3.2, s) as f32, t + h * 0.69, l + w - px(3.2, s) as f32, t + h * 0.69, stroke, fg);
+                g.line(l + px(3.2, s) as f32, t + h * 0.87, l + w - px(5.8, s) as f32, t + h * 0.87, stroke, fg);
+            }
+            GlyphKind::Files => {
+                // 前后两张错位叠放的圆角纸张：后层左上，前层右下并压住后层（用砖底色遮出干净层次）
+                let w = px(12.4, s) as f32;
+                let h = px(15.2, s) as f32;
+                let off = px(2.0, s) as f32;
+                let rad = px(2.4, s) as f32;
+                let bl = cx - w / 2.0 - off + px(0.6, s) as f32;
+                let bt = cy - h / 2.0 - off + px(0.6, s) as f32;
+                g.stroke_round(bl, bt, w, h, rad, stroke, fg);
+                let fl = cx - w / 2.0 + off - px(0.6, s) as f32;
+                let ft = cy - h / 2.0 + off - px(0.6, s) as f32;
+                g.fill_round(fl, ft, w, h, rad, tile);
+                g.stroke_round(fl, ft, w, h, rad, stroke, fg);
+                g.line(fl + px(2.8, s) as f32, ft + h * 0.40, fl + w - px(2.8, s) as f32, ft + h * 0.40, stroke, fg);
+                g.line(fl + px(2.8, s) as f32, ft + h * 0.64, fl + w - px(4.8, s) as f32, ft + h * 0.64, stroke, fg);
+            }
+            GlyphKind::Image => {
+                // 图片占位：圆角相框 + 山形
+                let w = px(16.0, s) as f32;
+                let h = px(12.0, s) as f32;
+                let l = cx - w / 2.0;
+                let t = cy - h / 2.0;
+                g.polyline(
+                    &[
+                        (l, t),
+                        (l + w, t),
+                        (l + w, t + h),
+                        (l, t + h),
+                        (l, t),
+                    ],
+                    stroke,
+                    fg,
+                    false,
+                );
+                g.polyline(
+                    &[
+                        (l + 2.0, t + h - 2.0),
+                        (l + 6.0, t + 4.0),
+                        (l + 9.0, t + h - 2.0),
+                    ],
+                    stroke,
+                    fg,
+                    false,
+                );
+            }
+            GlyphKind::Doc => {
+                // 文档：右上角折角的一页（圆角外轮廓 + 折角小三角闭合）+ 两行短线
+                let w = px(12.6, s) as f32;
+                let h = px(15.8, s) as f32;
+                let l = cx - w / 2.0;
+                let t = cy - h / 2.0;
+                let cut = px(4.4, s) as f32;
+                let rr = px(1.8, s) as f32;
+                g.polyline(
+                    &[
+                        (l + rr, t),
+                        (l + w - cut, t),
+                        (l + w, t + cut),
+                        (l + w, t + h - rr),
+                        (l + w - rr, t + h),
+                        (l + rr, t + h),
+                        (l, t + h - rr),
+                        (l, t + rr),
+                    ],
+                    stroke,
+                    fg,
+                    true,
+                );
+                // 折角：从折点向下的竖边 + 向右的横边（闭合出小三角）
+                g.polyline(
+                    &[(l + w - cut, t), (l + w - cut, t + cut), (l + w, t + cut)],
+                    stroke,
+                    fg,
+                    false,
+                );
+                // 两行正文短线
+                g.line(l + px(2.8, s) as f32, t + h * 0.58, l + w - px(2.8, s) as f32, t + h * 0.58, stroke, fg);
+                g.line(l + px(2.8, s) as f32, t + h * 0.79, l + w - px(4.6, s) as f32, t + h * 0.79, stroke, fg);
             }
         }
     }
@@ -1623,21 +1822,8 @@ pub unsafe fn draw_action_icon(
     if let Some(g) = g.as_ref() {
         match a {
             0 => {
-                // 推图钉：圆帽 + 锥身 + 底座 + 针尖（不是准星/十字靶）
-                let head_r = px(3.2, s) as f32;
-                g.stroke_circle(cx, cy - px(4.6, s) as f32, head_r, stroke, ar);
-                g.polyline(
-                    &[
-                        (cx - px(2.4, s) as f32, cy - px(2.0, s) as f32),
-                        (cx - px(3.4, s) as f32, cy + px(1.8, s) as f32),
-                        (cx + px(3.4, s) as f32, cy + px(1.8, s) as f32),
-                        (cx + px(2.4, s) as f32, cy - px(2.0, s) as f32),
-                    ],
-                    stroke,
-                    ar,
-                    true,
-                );
-                g.line(cx, cy + px(1.8, s) as f32, cx, cy + px(5.0, s) as f32, stroke, ar);
+                // 推图钉：斜 45° 经典图钉（与顶部固定按钮同款）
+                draw_pin_glyph(g, cx, cy, s, stroke, ar);
             }
             1 => {
                 // 眼睛：杏仁轮廓 + 瞳孔
@@ -1771,6 +1957,7 @@ fn path_ext_raw(p: &str) -> String {
         .unwrap_or_default()
 }
 
+#[allow(dead_code)]
 fn file_ext_raw(entry: &Entry) -> String {
     entry
         .paths
@@ -1780,6 +1967,7 @@ fn file_ext_raw(entry: &Entry) -> String {
 }
 
 /// 文件类型块里的短标签：扩展名最多 4 个字符，无扩展名回退为「文件」。
+#[allow(dead_code)]
 pub fn file_ext_label(entry: &Entry) -> String {
     let ext = file_ext_raw(entry);
     if ext.is_empty() {
@@ -1922,7 +2110,7 @@ pub unsafe fn paint_edit_placeholder(
     )));
     FillRect(hdc, &r, brush);
     let _ = DeleteObject(HGDIOBJ(brush.0));
-    let mut w: Vec<u16> = "搜索内容 · 拼音首字母 · @来源 · #标签".encode_utf16().collect();
+    let mut w: Vec<u16> = "搜索内容、拼音首字母、来源或标签".encode_utf16().collect();
     let old = SelectObject(hdc, HGDIOBJ(app.fonts.body.0));
     SetTextColor(hdc, crate::visual::colorref(pal.text_tertiary));
     SetBkMode(hdc, TRANSPARENT);
@@ -1956,9 +2144,6 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
     let sc = app.scale;
     app.rich_pill_rects.borrow_mut().clear();
 
-    let g = crate::visual::Gfx::new(hdc);
-    let g = g.as_ref();
-
     let now = now_ms();
     let panel_a = if app.anim.has(crate::anim::K_PANEL) {
         app.anim.get(crate::anim::K_PANEL)
@@ -1967,8 +2152,10 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
     };
     let dy = app.anim.get(crate::anim::K_PANEL_DY);
 
-    // 外壳：先打底色兜底；P0 优先用 glass 模块烘焙好的整幅真毛玻璃，
+    // 外壳：先打底色兜底；P0 优先用 glass 模块烘焙好的整幅真毛玻璃（按窗口外壳圆角做 GDI+ 抗锯齿裁剪），
     // 返回 false（无缓存 / 远程桌面 / 系统关闭透明 / 抓屏失败）时退回竖向渐变兜底。
+    // v0.12.0-beta.4：外壳圆角半径统一用 `px(26, scale)`，与 SetWindowRgn 的 CreateRoundRectRgn 完全一致，
+    // 玻璃、外壳装饰、描边全部落在同一条圆角边上，四角不再露出"方角玻璃 / 双层圆角月牙"。
     let bg = RECT {
         left: 0,
         top: 0,
@@ -1976,9 +2163,12 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         bottom: h,
     };
     fill_rect(hdc, bg, theme.bg);
-    let glass_ok = unsafe { crate::glass::paint_full(app.hwnd, hdc, w, h) };
+    let shell_r = px(26.0, sc).max(1) as f32;
+    // 玻璃先画（GDI+ 裁剪），再创建常驻的 Gfx，避免同一 HDC 上同时存在两个 GDI+ Graphics
+    let glass_ok = unsafe { crate::glass::paint_full_round(app.hwnd, hdc, w, h, shell_r) };
+    let g = crate::visual::Gfx::new(hdc);
+    let g = g.as_ref();
     if let Some(g) = g {
-        let shell_r = px(26.0, sc) as f32;
         if !glass_ok {
             g.fill_round_grad_v(
                 0.0,
@@ -1990,6 +2180,8 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 pal.shell_bottom,
             );
         }
+        // 外壳装饰（高光 / 白晕 / 折射横线 / 描边）统一裁剪在同一条圆角路径内
+        g.clip_round(0.0, 0.0, w as f32, h as f32, shell_r);
         // 顶部 1px 内高光
         g.fill_rect(0.0, 0.0, w as f32, 1.0, pal.shell_highlight);
         // 顶部极淡白晕（真玻璃 0.10~0.14；深色主题玻璃更深更透，alpha 再降一档）
@@ -2002,22 +2194,23 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             pal.shell_highlight,
             glow_a,
         );
-        // 1px 外壳描边
-        g.stroke_round(
-            0.0,
-            0.0,
-            w as f32,
-            h as f32,
-            shell_r,
-            1.0,
-            pal.shell_border,
-        );
         // 内侧折射边：顶部亮、底部暗（极淡 hairline，增强玻璃厚度感）
         let inner = px(2.0, sc) as f32;
         let bright = crate::visual::fade(crate::visual::rgb(255, 255, 255), if theme.dark { 0.10 } else { 0.20 });
         let dark_edge = crate::visual::fade(crate::visual::rgb(0, 0, 0), if theme.dark { 0.16 } else { 0.08 });
         g.line(inner, inner, w as f32 - inner, inner, 1.0, bright);
         g.line(inner, h as f32 - inner, w as f32 - inner, h as f32 - inner, 1.0, dark_edge);
+        // 1px 外壳描边：内缩 0.75px 画，整条线（含抗锯齿边）完整落在窗口区域内，不被 HRGN 切掉一半
+        g.stroke_round(
+            SHELL_STROKE_INSET,
+            SHELL_STROKE_INSET,
+            w as f32 - SHELL_STROKE_INSET * 2.0,
+            h as f32 - SHELL_STROKE_INSET * 2.0,
+            (shell_r - SHELL_STROKE_INSET).max(0.0),
+            1.0,
+            pal.shell_border,
+        );
+        g.reset_clip();
     }
 
     // 内层内容面：圆角 18，装列表（空态时同样承载）
@@ -2081,7 +2274,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         }
     }
 
-    // 搜索胶囊：field_bg + 极淡描边；焦点时 2px focus_ring 外环
+    // 搜索胶囊：完整胶囊（圆角 = 高度/2），浅灰细描边；仅聚焦时画极淡蓝色外环
     let sr = search_rect(w, app.config.window_mode, sc);
     let sr_in = RECT {
         left: sr.left,
@@ -2089,22 +2282,24 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         right: sr.right,
         bottom: sr.bottom,
     };
+    let sr_h = (sr_in.bottom - sr_in.top) as f32;
+    let sr_r = sr_h / 2.0;
     let focused = unsafe { GetFocus() } == app.edit;
     if let Some(g) = g {
         g.fill_round(
             sr_in.left as f32,
             sr_in.top as f32,
             (sr_in.right - sr_in.left) as f32,
-            (sr_in.bottom - sr_in.top) as f32,
-            px(21.0, sc) as f32,
+            sr_h,
+            sr_r,
             pal.field_bg,
         );
         g.stroke_round(
             sr_in.left as f32,
             sr_in.top as f32,
             (sr_in.right - sr_in.left) as f32,
-            (sr_in.bottom - sr_in.top) as f32,
-            px(21.0, sc) as f32,
+            sr_h,
+            sr_r,
             1.0,
             pal.field_border,
         );
@@ -2113,15 +2308,15 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 sr_in.left as f32 - 1.0,
                 sr_in.top as f32 - 1.0,
                 (sr_in.right - sr_in.left) as f32 + 2.0,
-                (sr_in.bottom - sr_in.top) as f32 + 2.0,
-                px(22.0, sc) as f32,
-                px(2.0, sc) as f32,
+                sr_h + 2.0,
+                sr_r + 1.0,
+                px(1.25, sc) as f32,
                 pal.focus_ring,
             );
         }
     } else {
-        fill_round(hdc, sr_in, px(21.0, sc), theme.field);
-        stroke_round(hdc, sr_in, px(21.0, sc), theme.field_border, 1);
+        fill_round(hdc, sr_in, px(sr_r, sc), theme.field);
+        stroke_round(hdc, sr_in, px(sr_r, sc), theme.field_border, 1);
     }
 
     // 放大镜
@@ -2206,6 +2401,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         let thumb_x = fr.left as f32 + inset + slider_idx * seg_w;
         let thumb_h = (fr.bottom - fr.top) as f32 - inset * 2.0;
         let thumb_y = fr.top as f32 + inset;
+        let thumb_r = thumb_h / 2.0;
         if let Some(g) = g {
             let thumb_color = if seg_pressed {
                 crate::visual::mix(pal.thumb, pal.hover, press)
@@ -2217,7 +2413,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 thumb_y,
                 thumb_w,
                 thumb_h,
-                px(15.0, sc) as f32,
+                thumb_r,
                 thumb_color,
             );
             // 滑块浮在灰轨道上：1px 极淡 hairline 描边替代原投影，不发光
@@ -2226,7 +2422,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 thumb_y,
                 thumb_w,
                 thumb_h,
-                px(15.0, sc) as f32,
+                thumb_r,
                 1.0,
                 pal.hairline,
             );
@@ -2240,11 +2436,12 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             } else {
                 crate::visual::colorref(pal.text_secondary)
             };
+            let font = if active { &app.fonts.semibold } else { &app.fonts.meta };
             draw_text(
                 hdc,
                 label,
                 seg,
-                &app.fonts.meta,
+                font,
                 color,
                 DT_CENTER | DT_VCENTER,
             );
@@ -2606,9 +2803,9 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 stroke_round(hdc, icon, px(10.0, sc), theme.separator, 1);
             } else if entry.is_file() {
                 if single {
-                    draw_file_glyph(hdc, icon, app);
+                    draw_file_glyph(hdc, icon, app, selected);
                 } else {
-                    draw_file_type_block(hdc, icon, app, entry);
+                    draw_file_type_block(hdc, icon, app, entry, selected);
                 }
             } else {
                 draw_kind_glyph_sel(hdc, icon, app, entry, selected);
@@ -2948,14 +3145,14 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                     hdc,
                     &app.fonts.small,
                     (hint_r - fr.left).max(0),
-                    &["已固定 · 点右上角取消", "已固定 · 点顶部取消"],
+                    &["已固定 · 点顶部取消", "已固定 · 点右上角取消"],
                 )
             } else {
                 fit_hint(
                     hdc,
                     &app.fonts.small,
                     (hint_r - fr.left).max(0),
-                    &["Esc 关闭 · 移开自动收起", "Esc 关闭 · 移开收起", "移开自动收起"],
+                    &["Esc 关闭 · 鼠标移开自动收起", "Esc 关闭 · 移开收起", "移开自动收起"],
                 )
             };
             (t.to_string(), tertiary)
@@ -3200,53 +3397,17 @@ fn get_thumb(app: &App, entry: &Entry, bw: i32, bh: i32) -> Option<Thumb> {
 }
 
 /// 文件类型块（舒适 48×48 / 紧凑 36×36）：浅底 + 细描边 + 扩展名，选中与悬停时仍清晰可辨。
-unsafe fn draw_file_type_block(
+/// 文件 / 多文件图标：前后两张叠放的圆角纸张（后层左上偏移露出边缘，前层两行短线）。
+unsafe fn draw_files_glyph(
     hdc: windows::Win32::Graphics::Gdi::HDC,
     r: RECT,
     app: &App,
-    entry: &Entry,
+    selected: bool,
 ) {
     let pal = crate::visual::Palette::of(app.theme.dark);
     let s = app.scale;
-    let box_h = (r.bottom - r.top) as f32 / s;
-    if let Some(g) = crate::visual::Gfx::new(hdc) {
-        let (x, y, w, h) = (
-            r.left as f32,
-            r.top as f32,
-            (r.right - r.left) as f32,
-            (r.bottom - r.top) as f32,
-        );
-        let rad = px(9.0, s) as f32;
-        g.fill_round(x, y, w, h, rad, pal.icon_tile);
-        g.stroke_round(x, y, w, h, rad, 1.0, pal.hairline);
-    } else {
-        fill_round(hdc, r, px(9.0, s), crate::visual::colorref(pal.field_bg));
-        stroke_round(hdc, r, px(9.0, s), crate::visual::colorref(pal.hairline), 1);
-    }
-    let label = file_ext_label(entry);
-    let font = if box_h >= 44.0 {
-        &app.fonts.badge
-    } else {
-        &app.fonts.small
-    };
-    let mut inner = r;
-    if box_h >= 44.0 {
-        inner.left += px(2.0, s);
-        inner.right -= px(2.0, s);
-    }
-    draw_text(
-        hdc,
-        &label,
-        inner,
-        font,
-        crate::visual::colorref(pal.text_secondary),
-        DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS,
-    );
-}
-
-unsafe fn draw_file_glyph(hdc: windows::Win32::Graphics::Gdi::HDC, r: RECT, app: &App) {
-    let pal = crate::visual::Palette::of(app.theme.dark);
-    let s = app.scale;
+    let tile = if selected { pal.icon_tile_sel } else { pal.icon_tile };
+    let fg = if selected { pal.accent } else { pal.icon_fg };
     if let Some(g) = crate::visual::Gfx::new(hdc) {
         g.fill_round(
             r.left as f32,
@@ -3254,67 +3415,57 @@ unsafe fn draw_file_glyph(hdc: windows::Win32::Graphics::Gdi::HDC, r: RECT, app:
             (r.right - r.left) as f32,
             (r.bottom - r.top) as f32,
             px(9.0, s) as f32,
-            pal.icon_tile,
+            tile,
         );
     } else {
         fill_round(hdc, r, px(9.0, s), crate::visual::colorref(pal.field_bg));
     }
-    let sw = px(18.0, s);
-    let sh = px(22.0, s);
-    let sheet = RECT {
-        left: r.left + ((r.right - r.left) - sw) / 2,
-        top: r.top + ((r.bottom - r.top) - sh) / 2,
-        right: r.left + ((r.right - r.left) - sw) / 2 + sw,
-        bottom: r.top + ((r.bottom - r.top) - sh) / 2 + sh,
-    };
-    match crate::visual::Gfx::new(hdc) {
-        Some(g) => {
-            g.fill_round(
-                sheet.left as f32,
-                sheet.top as f32,
-                (sheet.right - sheet.left) as f32,
-                (sheet.bottom - sheet.top) as f32,
-                px(2.0, s) as f32,
-                pal.content_bg,
-            );
-            g.stroke_round(
-                sheet.left as f32,
-                sheet.top as f32,
-                (sheet.right - sheet.left) as f32,
-                (sheet.bottom - sheet.top) as f32,
-                px(2.0, s) as f32,
-                1.0,
-                pal.text_secondary,
-            );
-        }
-        None => {
-            fill_round(
-                hdc,
-                sheet,
-                px(2.0, s),
-                crate::visual::colorref(crate::visual::over(pal.window_bg, pal.content_bg)),
-            );
-            stroke_round(hdc, sheet, px(2.0, s), crate::visual::colorref(pal.text_secondary), 1);
-        }
-    }
-    let lx1 = sheet.left + px(4.0, s);
-    let lx2 = sheet.right - px(4.0, s);
-    let lh = px(1.5, s).max(1);
-    let line_color = crate::visual::colorref(pal.text_secondary);
-    for i in 0..3 {
-        let y = sheet.top + px(6.0 + i as f32 * 5.0, s);
-        let right = if i == 2 { lx2 - px(4.0, s) } else { lx2 };
-        fill_rect(
-            hdc,
-            RECT {
-                left: lx1,
-                top: y,
-                right,
-                bottom: y + lh,
-            },
-            line_color,
+    let g = crate::visual::Gfx::new(hdc);
+    if let Some(g) = g.as_ref() {
+        let cx = (r.left + r.right) as f32 / 2.0;
+        let cy = (r.top + r.bottom) as f32 / 2.0;
+        let stroke = px(1.8, s).max(1) as f32;
+        let bw = px(13.0, s) as f32;
+        let bh = px(16.0, s) as f32;
+        let off = px(1.6, s) as f32;
+        let bl = cx - bw / 2.0 - off;
+        let bt = cy - bh / 2.0 - off;
+        let fl = cx - bw / 2.0 + off;
+        let ft = cy - bh / 2.0 + off;
+        g.polyline(
+            &[(bl, bt), (bl + bw, bt), (bl + bw, bt + bh), (bl, bt + bh), (bl, bt)],
+            stroke,
+            fg,
+            false,
         );
+        g.polyline(
+            &[(fl, ft), (fl + bw, ft), (fl + bw, ft + bh), (fl, ft + bh), (fl, ft)],
+            stroke,
+            fg,
+            false,
+        );
+        g.line(fl + 3.0, ft + 5.0, fl + bw - 3.0, ft + 5.0, stroke, fg);
+        g.line(fl + 3.0, ft + 9.0, fl + bw - 5.0, ft + 9.0, stroke, fg);
     }
+}
+
+unsafe fn draw_file_type_block(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    r: RECT,
+    app: &App,
+    _entry: &Entry,
+    selected: bool,
+) {
+    draw_files_glyph(hdc, r, app, selected);
+}
+
+unsafe fn draw_file_glyph(
+    hdc: windows::Win32::Graphics::Gdi::HDC,
+    r: RECT,
+    app: &App,
+    selected: bool,
+) {
+    draw_files_glyph(hdc, r, app, selected);
 }
 
 unsafe fn draw_legacy_dib(
@@ -3646,6 +3797,66 @@ mod tests {
         // 列宽随实际列数均分：3 列时每列比 2 列窄且三列总宽回到内容区
         assert!((content_width_logical(1100.0, 3) - 162.0).abs() < 0.01);
         assert!((content_width_logical(920.0, 2) - 254.0).abs() < 0.01);
+    }
+
+    fn entry_with(kind: &str, text: &str, app: &str, tags: &[&str], sensitive: &[&str]) -> Entry {
+        let tags_json = serde_json::to_string(tags).unwrap();
+        let sens_json = serde_json::to_string(sensitive).unwrap();
+        serde_json::from_str(&format!(
+            r#"{{"id":1,"kind":"{kind}","text":"{text}","app":"{app}","tags":{tags_json},"sensitive":{sens_json},"created_at":0}}"#,
+            kind = kind,
+            text = text.replace('"', "\\\""),
+            app = app,
+            tags_json = tags_json,
+            sens_json = sens_json,
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn glyph_classifier_matches_design_rows() {
+        let doc = entry_with("text", "ORIGINAL", "终端", &[], &[]);
+        assert_eq!(glyph_kind_for_entry(&doc), GlyphKind::Doc);
+
+        let files = entry_with("file", "a.txt 等 2 项", "资源管理器", &["文件"], &[]);
+        assert_eq!(glyph_kind_for_entry(&files), GlyphKind::Files);
+
+        let code = entry_with("text", "SELECT id, name FROM orders;", "终端", &["代码"], &[]);
+        assert_eq!(glyph_kind_for_entry(&code), GlyphKind::Code);
+
+        let shield = entry_with("text", "138****8000", "终端", &[], &["手机号"]);
+        assert_eq!(glyph_kind_for_entry(&shield), GlyphKind::Shield);
+
+        let chat = entry_with("text", "验证码 483920，5 分钟内有效", "终端", &["验证码"], &[]);
+        assert_eq!(glyph_kind_for_entry(&chat), GlyphKind::Chat);
+
+        let link = entry_with("text", "https://example.com/a", "浏览器", &["链接"], &[]);
+        assert_eq!(glyph_kind_for_entry(&link), GlyphKind::Link);
+
+        let memo = entry_with("text", "明天上午十点开会改到下午两点", "备忘录", &[], &[]);
+        assert_eq!(glyph_kind_for_entry(&memo), GlyphKind::Memo);
+
+        let image = entry_with("image", "图片 1637 × 388", "", &[], &[]);
+        assert_eq!(glyph_kind_for_entry(&image), GlyphKind::Image);
+    }
+
+    #[test]
+    fn glyph_classifier_priority_counterexamples() {
+        // 掩码手机号必须是盾牌，不是文档
+        let masked = entry_with("text", "138****8000", "终端", &[], &[]);
+        assert_eq!(glyph_kind_for_entry(&masked), GlyphKind::Shield);
+        // 命令行（curl 开头、含空格）不是链接：归代码（未带代码标签，纯靠文本特征）
+        let curl = entry_with("text", "curl -N 'https://api.tokenplus.cn/v1/responses'", "终端", &[], &[]);
+        assert_eq!(glyph_kind_for_entry(&curl), GlyphKind::Code);
+        // 纯 http 链接不是代码
+        let url = entry_with("text", "https://example.com/a", "浏览器", &[], &[]);
+        assert_eq!(glyph_kind_for_entry(&url), GlyphKind::Link);
+        // 敏感标签优先于链接 / 代码
+        let sensitive = entry_with("text", "https://internal.example/secret", "终端", &["敏感"], &[]);
+        assert_eq!(glyph_kind_for_entry(&sensitive), GlyphKind::Shield);
+        // 待办标签归备忘录
+        let todo = entry_with("text", "合同扫描件需要盖公章", "微信", &["待办"], &[]);
+        assert_eq!(glyph_kind_for_entry(&todo), GlyphKind::Memo);
     }
 }
 

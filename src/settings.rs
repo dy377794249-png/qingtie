@@ -55,11 +55,15 @@ const FOOTER_H: f32 = 62.0;
 const WHEEL_STEP: f32 = 56.0;
 /// 边缘可拖拽缩放的宽度
 const RESIZE_BORDER: f32 = 6.0;
+/// 设置窗外壳圆角半径（逻辑像素）——窗口区域 HRGN、玻璃圆角裁剪、外壳描边三处必须用同一个 `ui::px(SETTINGS_SHELL_R, scale)`
+pub(crate) const SETTINGS_SHELL_R: f32 = 22.0;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const ROW_H: f32 = 55.0;
 const ROW_H2: f32 = 56.0;
 const GAP: f32 = 14.0;
+/// 通用页两张白卡之间的纵向间距（逻辑像素）
+const CARD_GAP0: f32 = 19.0;
 
 // --- 设置控件动画 id（按控件在布局中的顺序固定，稳定可复用） ---
 const TOGGLE_AUTO: u32 = 1;
@@ -112,7 +116,7 @@ thread_local! {
 pub const GROUP_COUNT: usize = 5;
 pub const GROUP_NAMES: [&str; GROUP_COUNT] = ["通用", "内容处理", "隐私", "存储与清理", "关于"];
 pub const GROUP_DESCS: [&str; GROUP_COUNT] = [
-    "呼出方式、快捷键预设、窗口形态、浮窗位置与分栏",
+    "呼出方式、快捷键、窗口形态与列表布局",
     "复制内容时自动做的整理与标记",
     "敏感信息在面板里的显示与留存",
     "历史保留多久、占用多少空间",
@@ -147,10 +151,10 @@ pub struct Layout {
     /// 快捷键方案三预设：Alt+V / Alt+Q / Win+V
     pub row_preset: RECT,
     pub seg_preset: [RECT; 3],
-    /// 窗口形态：标准浮窗 / 左侧边栏 / 右侧边栏
+    /// 窗口形态：标准浮窗 / 左侧栏 / 右侧栏
     pub row_mode: RECT,
     pub seg_mode: [RECT; 3],
-    /// 浮窗位置：居中 / 鼠标（仅浮窗形态生效）
+    /// 浮窗位置：屏幕中心 / 鼠标指针（仅浮窗形态生效）
     pub row_pos: RECT,
     pub seg_pos: [RECT; 2],
     /// 列表分栏：单栏 / 双栏
@@ -225,7 +229,7 @@ fn header_bottom(w: i32, s: f32) -> i32 {
 /// 分组内容总高（逻辑像素，含底部留白与脚注），超出视口时滚动
 pub fn group_content_h(group: usize) -> f32 {
     match group {
-        0 => 7.0 * ROW_H + 16.0,
+        0 => 3.0 * ROW_H + CARD_GAP0 + 4.0 * ROW_H + 16.0,
         1 => 3.0 * ROW_H + 12.0 + 20.0 + 16.0,
         2 => 2.0 * ROW_H + 12.0 + 20.0 + 16.0,
         3 => 3.0 * ROW_H + GAP + ROW_H2 + 16.0 + 18.0 + 4.0 + 2.0 * ROW_H2 + 16.0,
@@ -506,9 +510,9 @@ unsafe fn activate(app: &mut App, act: Act) {
         Act::SegMode(i) => {
             app.set_window_mode(i as u32);
             let msg = match i {
-                1 => "窗口形态已改为左侧边栏：贴左全高，鼠标贴近左边缘可悬停唤出，移开自动收起"
+                1 => "窗口形态已改为左侧栏：贴左全高，鼠标贴近左边缘可悬停唤出，移开自动收起"
                     .into(),
-                2 => "窗口形态已改为右侧边栏：贴右全高，鼠标贴近右边缘可悬停唤出，移开自动收起"
+                2 => "窗口形态已改为右侧栏：贴右全高，鼠标贴近右边缘可悬停唤出，移开自动收起"
                     .into(),
                 _ => "窗口形态已切回标准浮窗".into(),
             };
@@ -518,7 +522,7 @@ unsafe fn activate(app: &mut App, act: Act) {
         }
         Act::SegPos(i) => {
             app.set_panel_pos(i as u32);
-            let label = ["屏幕居中", "鼠标指针位置"][i];
+            let label = ["屏幕中心", "鼠标指针"][i];
             app.settings_note = Some((format!("浮窗位置已改为{label}"), false));
             anim_seg(app, SEG_POS, i);
             invalidate(app);
@@ -694,6 +698,7 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
     let row_h = ui::px(ROW_H, s);
     let rh52 = ui::px(ROW_H2, s);
     let gap = ui::px(GAP, s);
+    let gap0 = ui::px(CARD_GAP0, s);
 
     let footer_top = h - ui::px(FOOTER_H, s);
     let footer = RECT {
@@ -942,16 +947,26 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
 
     match group {
         0 => {
-            let c1 = RECT { bottom: ct + 7 * row_h, ..card_top };
+            // 通用页拆成上下两张白卡：卡 1 三行（呼出快捷键 / 开机自启动 / 暂停监听），
+            // 卡 2 四行（快捷键方案 / 窗口形态 / 浮窗位置 / 列表分栏）
+            let c1 = RECT { bottom: ct + 3 * row_h, ..card_top };
+            let c2t = ct + 3 * row_h + gap0;
+            let c2 = RECT {
+                left: card_l,
+                top: c2t,
+                right: card_r,
+                bottom: c2t + 4 * row_h,
+            };
             cards[0] = c1;
-            card_count = 1;
+            cards[1] = c2;
+            card_count = 2;
             row_hotkey = row(ct, 0);
             row_auto = row(ct, 1);
             row_pause = row(ct, 2);
-            row_preset = row(ct, 3);
-            row_mode = row(ct, 4);
-            row_pos = row(ct, 5);
-            row_cols = row(ct, 6);
+            row_preset = row(c2t, 0);
+            row_mode = row(c2t, 1);
+            row_pos = row(c2t, 2);
+            row_cols = row(c2t, 3);
             hotkey = hotkey_for(row_hotkey);
             toggle_auto = toggle_for(row_auto);
             toggle_pause = toggle_for(row_pause);
@@ -1360,7 +1375,26 @@ unsafe fn draw_keycap(
     ui::draw_text(hdc, text, r, &app.fonts.meta, colorref(p.text), DT_CENTER | DT_VCENTER);
 }
 
-/// 侧栏导航细线图标（1.7px 圆头）
+/// 生成椭圆（或圆）上的折线点列，用于细线图标描边
+fn ellipse_pts(
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    a0: f32,
+    a1: f32,
+    n: usize,
+) -> Vec<(f32, f32)> {
+    let mut pts = Vec::with_capacity(n);
+    for i in 0..n {
+        let t = if n <= 1 { 0.0 } else { i as f32 / (n - 1) as f32 };
+        let a = a0 + (a1 - a0) * t;
+        pts.push((cx + rx * a.cos(), cy + ry * a.sin()));
+    }
+    pts
+}
+
+/// 侧栏导航细线图标（1.8px 圆头圆角）
 unsafe fn draw_nav_icon(
     g: &Option<Gfx>,
     kind: usize,
@@ -1373,17 +1407,29 @@ unsafe fn draw_nav_icon(
     let w = 1.8;
     match kind {
         0 => {
-            // 通用：齿轮
-            g.stroke_circle(cx, cy, sz * 0.40, w, color);
-            g.fill_circle(cx, cy, sz * 0.11, color);
+            // 通用：8 齿齿轮（连续封闭轮廓 + 中心圆孔）
+            let r_out = sz * 0.39;
+            let r_root = sz * 0.27;
+            let mut pts: Vec<(f32, f32)> = Vec::with_capacity(32);
+            let tooth = 12.0_f32.to_radians();
+            let gap = 22.5_f32.to_radians();
+            for k in 0..8 {
+                let base = k as f32 * std::f32::consts::FRAC_PI_4;
+                pts.push((cx + r_out * (base - tooth).cos(), cy + r_out * (base - tooth).sin()));
+                pts.push((cx + r_out * (base + tooth).cos(), cy + r_out * (base + tooth).sin()));
+                pts.push((cx + r_root * (base + gap).cos(), cy + r_root * (base + gap).sin()));
+                pts.push((cx + r_root * (base - gap).cos(), cy + r_root * (base - gap).sin()));
+            }
+            g.polyline(&pts, w, color, true);
+            g.stroke_circle(cx, cy, sz * 0.14, w, color);
         }
         1 => {
-            // 内容处理：文档
+            // 内容处理：右上折角纸页 + 三行短线
             let x = cx - sz * 0.30;
             let y = cy - sz * 0.40;
             let wd = sz * 0.60;
             let ht = sz * 0.80;
-            let clip = sz * 0.12;
+            let clip = sz * 0.13;
             g.polyline(
                 &[
                     (x + clip, y),
@@ -1397,11 +1443,13 @@ unsafe fn draw_nav_icon(
                 color,
                 true,
             );
-            g.line(x + wd * 0.28, y + ht * 0.35, x + wd * 0.72, y + ht * 0.35, w, color);
-            g.line(x + wd * 0.28, y + ht * 0.62, x + wd * 0.72, y + ht * 0.62, w, color);
+            for k in 0..3 {
+                let yy = y + ht * (0.34 + k as f32 * 0.23);
+                g.line(x + wd * 0.28, yy, x + wd * 0.72, yy, w, color);
+            }
         }
         2 => {
-            // 隐私：盾牌
+            // 隐私：圆润盾形 + 内部小勾
             g.polyline(
                 &[
                     (cx - sz * 0.36, cy - sz * 0.26),
@@ -1416,50 +1464,56 @@ unsafe fn draw_nav_icon(
                 color,
                 true,
             );
+            g.polyline(
+                &[
+                    (cx - sz * 0.20, cy + sz * 0.02),
+                    (cx - sz * 0.05, cy + sz * 0.16),
+                    (cx + sz * 0.20, cy - sz * 0.12),
+                ],
+                w,
+                color,
+                false,
+            );
         }
         3 => {
-            // 存储与清理：堆叠条
-            for k in 0..3 {
-                let y = cy - sz * 0.30 + k as f32 * sz * 0.30;
-                g.line(cx - sz * 0.36, y, cx + sz * 0.36, y, w, color);
-            }
+            // 存储与清理：数据库圆柱（上下椭圆 + 两侧竖线 + 中间前弧）
+            let rx = sz * 0.36;
+            let ry = sz * 0.13;
+            let top = ellipse_pts(cx, cy - ry, rx, ry, 0.0, std::f32::consts::TAU, 16);
+            g.polyline(&top, w, color, true);
+            let bot = ellipse_pts(cx, cy + ry, rx, ry, 0.0, std::f32::consts::TAU, 16);
+            g.polyline(&bot, w, color, true);
+            g.line(cx - rx, cy - ry, cx - rx, cy + ry, w, color);
+            g.line(cx + rx, cy - ry, cx + rx, cy + ry, w, color);
+            let arc = ellipse_pts(cx, cy, rx, ry, 0.0, std::f32::consts::PI, 9);
+            g.polyline(&arc, w, color, false);
         }
         _ => {
-            // 关于：信息
+            // 关于：圆圈 i（圆环 + 顶部小圆点 + 竖线）
             g.stroke_circle(cx, cy, sz * 0.40, w, color);
-            g.fill_circle(cx, cy - sz * 0.15, sz * 0.08, color);
-            g.line(cx, cy - sz * 0.02, cx, cy + sz * 0.18, w, color);
+            g.fill_circle(cx, cy - sz * 0.16, sz * 0.085, color);
+            g.line(cx, cy - sz * 0.02, cx, cy + sz * 0.17, w, color);
         }
     }
 }
 
-/// 品牌图标：蓝色圆角方块 + 白色剪贴板线条
+/// 品牌图标：蓝色圆角方块 + 白色剪贴板（板身 + 顶部夹子）
 unsafe fn draw_brand(g: &Option<Gfx>, r: RECT, p: &Palette) {
     let Some(g) = g.as_ref() else { return };
     let x = r.left as f32;
     let y = r.top as f32;
     let w = (r.right - r.left) as f32;
     let h = (r.bottom - r.top) as f32;
-    g.fill_round(x, y, w, h, 8.0, p.primary);
-    let ix = x + w * 0.25;
-    let iy = y + h * 0.22;
-    let iw = w * 0.50;
-    let ih = h * 0.58;
-    let clip = ih * 0.16;
-    g.polyline(
-        &[
-            (ix + clip, iy),
-            (ix, iy + clip),
-            (ix, iy + ih),
-            (ix + iw, iy + ih),
-            (ix + iw, iy),
-            (ix + clip, iy),
-        ],
-        1.8,
-        WHITE,
-        true,
-    );
-    g.line(ix + iw * 0.30, iy, ix + iw * 0.70, iy, 1.8, WHITE);
+    g.fill_round(x, y, w, h, 7.0, p.primary);
+    let bx = x + w * 0.28;
+    let by = y + h * 0.24;
+    let bw = w * 0.44;
+    let bh = h * 0.56;
+    // 板身
+    g.stroke_round(bx, by, bw, bh, 2.5, 1.8, WHITE);
+    // 顶部夹子
+    let cx = x + w / 2.0;
+    g.fill_round(cx - w * 0.09, y + h * 0.15, w * 0.18, h * 0.18, 1.5, WHITE);
 }
 
 fn two_line(row: RECT, s: f32) -> (RECT, RECT) {
@@ -1592,11 +1646,13 @@ unsafe fn paint_body(app: &App, g: &Option<Gfx>, hdc: HDC, l: &Layout, s: f32, g
         0 => {
             sep_at(l.row_auto.top, l.cards[0]);
             sep_at(l.row_pause.top, l.cards[0]);
-            sep_at(l.row_preset.top, l.cards[0]);
-            sep_at(l.row_mode.top, l.cards[0]);
-            sep_at(l.row_pos.top, l.cards[0]);
-            sep_at(l.row_cols.top, l.cards[0]);
-            draw_label("呼出快捷键", l.row_hotkey, l.hotkey.left - ui::px(12.0, s), &app.fonts.body);
+            sep_at(l.row_mode.top, l.cards[1]);
+            sep_at(l.row_pos.top, l.cards[1]);
+            sep_at(l.row_cols.top, l.cards[1]);
+            // 呼出快捷键
+            let (t, d) = two_line(l.row_hotkey, s);
+            ui::draw_text(hdc, "呼出快捷键", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
+            ui::draw_text(hdc, "按一下快速打开剪贴板", d, &app.fonts.small, colorref(p.text_secondary), DT_LEFT | DT_VCENTER);
             let hk = if app.settings_recording { "请按下按键…" } else { &app.hotkey_text() };
             draw_keycap(app, g, hdc, l.hotkey, hk, p, app.settings_recording);
             row_tint(g, l.row_auto, ctl_toggle(TOGGLE_AUTO));
@@ -1607,10 +1663,12 @@ unsafe fn paint_body(app: &App, g: &Option<Gfx>, hdc: HDC, l: &Layout, s: f32, g
             row_tint(g, l.row_pause, ctl_toggle(TOGGLE_PAUSE));
             let (t, d) = two_line(l.row_pause, s);
             ui::draw_text(hdc, "暂停监听", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
-            ui::draw_text(hdc, "开启后不再记录新的复制内容", d, &app.fonts.small, colorref(p.text_secondary), DT_LEFT | DT_VCENTER);
+            ui::draw_text(hdc, "暂停记录新的复制内容", d, &app.fonts.small, colorref(p.text_secondary), DT_LEFT | DT_VCENTER);
             draw_toggle(app, g, l.toggle_pause, app.paused, p, TOGGLE_PAUSE);
             // 快捷键方案：三个预设（当前为自定义时均不选中）
-            draw_label("快捷键方案", l.row_preset, l.seg_preset[0].left - ui::px(10.0, s), &app.fonts.body);
+            let (t, d) = two_line(l.row_preset, s);
+            ui::draw_text(hdc, "快捷键方案", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
+            ui::draw_text(hdc, "切换呼出与唤起的按键组合", d, &app.fonts.small, colorref(p.text_secondary), DT_LEFT | DT_VCENTER);
             let preset_sel = if app.settings_recording {
                 999
             } else {
@@ -1626,32 +1684,38 @@ unsafe fn paint_body(app: &App, g: &Option<Gfx>, hdc: HDC, l: &Layout, s: f32, g
                 p,
                 SEG_PRESET,
             );
-            // 窗口形态：浮窗 / 左侧边栏 / 右侧边栏
-            draw_label("窗口形态", l.row_mode, l.seg_mode[0].left - ui::px(10.0, s), &app.fonts.body);
+            // 窗口形态：浮窗 / 左侧栏 / 右侧栏
+            let (t, d) = two_line(l.row_mode, s);
+            ui::draw_text(hdc, "窗口形态", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
+            ui::draw_text(hdc, "剪贴板面板出现的位置与形态", d, &app.fonts.small, colorref(p.text_secondary), DT_LEFT | DT_VCENTER);
             draw_segment(
                 app,
                 g,
                 hdc,
                 &l.seg_mode,
-                &["浮窗", "左侧边栏", "右侧边栏"],
+                &["浮窗", "左侧栏", "右侧栏"],
                 app.config.window_mode as usize,
                 p,
                 SEG_MODE,
             );
             // 浮窗位置（仅浮窗形态生效）
-            draw_label("浮窗位置", l.row_pos, l.seg_pos[0].left - ui::px(10.0, s), &app.fonts.body);
+            let (t, d) = two_line(l.row_pos, s);
+            ui::draw_text(hdc, "浮窗位置", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
+            ui::draw_text(hdc, "浮窗出现时参照的屏幕位置", d, &app.fonts.small, colorref(p.text_secondary), DT_LEFT | DT_VCENTER);
             draw_segment(
                 app,
                 g,
                 hdc,
                 &l.seg_pos,
-                &["居中", "鼠标"],
+                &["屏幕中心", "鼠标指针"],
                 app.config.panel_pos as usize,
                 p,
                 SEG_POS,
             );
             // 列表分栏
-            draw_label("列表分栏", l.row_cols, l.seg_cols[0].left - ui::px(10.0, s), &app.fonts.body);
+            let (t, d) = two_line(l.row_cols, s);
+            ui::draw_text(hdc, "列表分栏", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
+            ui::draw_text(hdc, "剪贴板记录在面板中的排布方式", d, &app.fonts.small, colorref(p.text_secondary), DT_LEFT | DT_VCENTER);
             draw_segment(
                 app,
                 g,
@@ -1913,14 +1977,24 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
     let group = app.settings_group.min(GROUP_COUNT - 1);
     let scroll = app.settings_scroll.clamp(0, max_scroll(w, h, s, group));
     let l = layout(w, h, s, scroll, group);
-    let g = Gfx::new(hdc);
 
-    // 兜底底色（玻璃抓取失败 / 无缓存时整体退回不透明）
+    // v0.12.0-beta.4：外壳圆角 = ui::px(SETTINGS_SHELL_R, scale)，与窗口区域 HRGN 完全同值；
+    // 先 GDI 铺底，玻璃按同一圆角做 GDI+ 抗锯齿裁剪，再建常驻 Gfx；内容同样裁剪在圆角内。
+    ui::fill_rect(
+        hdc,
+        RECT { left: 0, top: 0, right: w, bottom: h },
+        colorref(p.window_bg),
+    );
+    let shell_r = ui::px(SETTINGS_SHELL_R, s).max(1) as f32;
+    let glass_on = unsafe { glass::paint_full_round(app.settings_hwnd, hdc, w, h, shell_r) };
+    let g = Gfx::new(hdc);
     if let Some(g) = g.as_ref() {
-        g.fill_rect(0.0, 0.0, w as f32, h as f32, p.window_bg);
+        g.clip_round(0.0, 0.0, w as f32, h as f32, shell_r);
+        if !glass_on {
+            // 兜底底色（玻璃抓取失败 / 无缓存时整体退回不透明）
+            g.fill_rect(0.0, 0.0, w as f32, h as f32, p.window_bg);
+        }
     }
-    // 真背景毛玻璃：成功则外壳/侧栏透出桌面，失败走原不透明兜底
-    let glass_on = unsafe { glass::paint_full(app.settings_hwnd, hdc, w, h) };
     let st = ui_state();
 
     if l.wide {
@@ -1950,16 +2024,16 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         // 品牌图标 + 标题
         let brand = RECT {
             left: ui::px(20.0, s),
-            top: ui::px(24.0, s),
-            right: ui::px(50.0, s),
-            bottom: ui::px(54.0, s),
+            top: ui::px(25.0, s),
+            right: ui::px(48.0, s),
+            bottom: ui::px(53.0, s),
         };
         draw_brand(&g, brand, p);
         ui::draw_text(
             hdc,
             "轻贴设置",
             RECT {
-                left: ui::px(62.0, s),
+                left: ui::px(58.0, s),
                 top: brand.top,
                 right: l.sidebar.right - ui::px(16.0, s),
                 bottom: brand.bottom,
@@ -2048,7 +2122,7 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         // 底部版本小字
         ui::draw_text(
             hdc,
-            "v0.12.0-beta.3",
+            "v0.12.0-beta.4",
             RECT {
                 left: ui::px(20.0, s),
                 top: h - ui::px(30.0, s),
@@ -2299,9 +2373,19 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         }
     }
 
-    // 外框描边最后画，避免被侧栏底色盖住
+    // 外框描边最后画，避免被侧栏底色盖住；先取消内容裁剪，再内缩 0.75px 画，整条线（含抗锯齿边）完整落在窗口区域内
     if let Some(g) = g.as_ref() {
-        g.stroke_round(0.0, 0.0, w as f32, h as f32, 18.0, 1.0, p.hairline);
+        g.reset_clip();
+        let inset = ui::SHELL_STROKE_INSET;
+        g.stroke_round(
+            inset,
+            inset,
+            w as f32 - inset * 2.0,
+            h as f32 - inset * 2.0,
+            (shell_r - inset).max(0.0),
+            1.0,
+            p.hairline,
+        );
     }
 
     let _ = DeleteObject(HGDIOBJ(title_font.0));
@@ -2731,8 +2815,8 @@ pub unsafe extern "system" fn settings_proc(
                 );
             }
             clamp_scroll(app, w, h);
-            // Win10/11 统一圆角 region
-            let rad = (22.0 * app.scale).round() as i32;
+            // Win10/11 统一圆角 region（v0.12.0-beta.4：半径统一走 SETTINGS_SHELL_R，与外壳描边/玻璃裁剪同值）
+            let rad = ui::px(SETTINGS_SHELL_R, app.scale).max(1);
             let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, rad * 2, rad * 2);
             let _ = SetWindowRgn(hwnd, Some(rgn), true);
             refresh_glass_hwnd(hwnd, app.theme.dark, app.scale);
@@ -2890,7 +2974,7 @@ pub unsafe fn create_window(app_ptr: *mut App) -> HWND {
         size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
     );
     // 初始圆角 region + 玻璃 / 阴影同步
-    let rad = (22.0 * app.scale).round() as i32;
+    let rad = ui::px(SETTINGS_SHELL_R, app.scale).max(1);
     let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, rad * 2, rad * 2);
     let _ = SetWindowRgn(hwnd, Some(rgn), true);
     refresh_glass_hwnd(hwnd, app.theme.dark, app.scale);
@@ -3061,6 +3145,53 @@ mod settings_hit_tests {
                 1,
                 "{:?}",
                 Act::ToggleMask
+            );
+        }
+    }
+
+    /// 通用页拆成上下两张白卡：卡 1 三行（呼出快捷键 / 开机自启动 / 暂停监听），
+    /// 卡 2 四行（快捷键方案 / 窗口形态 / 浮窗位置 / 列表分栏），两卡间距 18~20 逻辑像素
+    #[test]
+    fn general_group_two_cards_split() {
+        for &s in &[1.0f32, 1.5] {
+            let w = ui::px(WIN_W, s);
+            let h = ui::px(WIN_H, s);
+            let l = layout(w, h, s, 0, 0);
+            assert_eq!(l.card_count, 2);
+            // 卡 1：快捷键 / 自启 / 暂停监听
+            for r in [l.row_hotkey, l.row_auto, l.row_pause] {
+                assert!(
+                    r.top >= l.cards[0].top && r.bottom <= l.cards[0].bottom,
+                    "行超出卡 1：{:?}",
+                    r
+                );
+            }
+            // 卡 2：方案 / 形态 / 位置 / 分栏
+            for r in [l.row_preset, l.row_mode, l.row_pos, l.row_cols] {
+                assert!(
+                    r.top >= l.cards[1].top && r.bottom <= l.cards[1].bottom,
+                    "行超出卡 2：{:?}",
+                    r
+                );
+            }
+            // 两卡不重叠，间距落在 18~20 逻辑像素
+            let gap = l.cards[1].top - l.cards[0].bottom;
+            assert!(gap >= ui::px(18.0, s) && gap <= ui::px(20.0, s), "卡间距 {gap}");
+        }
+    }
+
+    /// 通用页内容总高必须容纳第二张卡底部，第二卡不被视口裁掉
+    #[test]
+    fn general_group_content_height_fits_second_card() {
+        for &s in &[1.0f32, 1.5] {
+            let w = ui::px(WIN_W, s);
+            let h = ui::px(WIN_H, s);
+            let l = layout(w, h, s, 0, 0);
+            let used = (l.cards[1].bottom - l.viewport.top) as f32 / s;
+            assert!(
+                used <= group_content_h(0),
+                "第二卡底部 {used} 超出内容高 {}",
+                group_content_h(0)
             );
         }
     }

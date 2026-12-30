@@ -11,6 +11,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::GdiPlus::{
+    CombineModeReplace, GdipCreateBitmapFromScan0, GdipCreateFromHDC, GdipDeleteGraphics,
+    GdipDeletePath, GdipDisposeImage, GdipDrawImageRectRectI, GdipResetClip, GdipSetClipPath,
+    GdipSetInterpolationMode, GdipSetPixelOffsetMode, GdipSetSmoothingMode, GpBitmap, GpGraphics,
+    InterpolationModeHighQualityBilinear, PixelOffsetModeHighQuality, SmoothingModeAntiAlias,
+    UnitPixel,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SystemParametersInfoW, SM_REMOTESESSION, SPI_GETHIGHCONTRAST, SPI_GETUIEFFECTS,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -379,18 +386,85 @@ pub unsafe fn paint(hwnd: HWND, hdc: HDC, dst: RECT) -> bool {
     })
 }
 
-/// 便利包装：铺满 (0,0,w,h)。返回 false 表示没有玻璃缓存。
-pub unsafe fn paint_full(hwnd: HWND, hdc: HDC, w: i32, h: i32) -> bool {
-    paint(
-        hwnd,
-        hdc,
-        RECT {
-            left: 0,
-            top: 0,
-            right: w,
-            bottom: h,
-        },
-    )
+/// GDI+ PixelFormat32bppARGB（0xAARRGGBB，与 windows crate 里没有导出的常量值一致）
+const PIXEL_FORMAT_32BPP_ARGB: i32 = 0x0002_6200 | 0x0000_000A; // 0x0002620A
+
+/// v0.12.0-beta.4 — 带圆角的整窗玻璃铺设。
+///
+/// 与 [`paint`]（矩形铺设）的区别：整张玻璃位图**只画在 (0,0,w,h)、半径 `radius` 的圆角矩形内**，
+/// 圆角用 GDI+ `GraphicsPath` + `GdipSetClipPath` 抗锯齿裁剪（不是 GDI 的硬裁剪），
+/// 所以四个角不再露出矩形玻璃的"方角"，而是与窗口外壳圆角严格同一条边。
+/// `radius` 必须与 `SetWindowRgn` 的 `CreateRoundRectRgn(0,0,w+1,h+1,2r,2r)` 及外壳描边
+/// 使用同一个 `ui::px(逻辑半径, scale)` 值，否则仍会出现错位月牙。
+///
+/// 返回 false 表示没有玻璃缓存（或 GDI+ 不可用导致绘制失败），调用方退回渐变玻璃。
+pub unsafe fn paint_full_round(hwnd: HWND, hdc: HDC, w: i32, h: i32, radius: f32) -> bool {
+    if w <= 0 || h <= 0 {
+        return false;
+    }
+    let key = hwnd.0 as isize;
+    // 取缓存（像素数组在绘制期间保持只读借用，RefCell 允许多个不可变借用）
+    CACHE.with(|c| {
+        let map = c.borrow();
+        let Some(bg) = map.get(&key) else { return false };
+
+        // 优先 GDI+ 圆角抗锯齿裁剪
+        crate::visual::ensure_started();
+        if crate::visual::started() {
+            let mut g: *mut GpGraphics = std::ptr::null_mut();
+            if GdipCreateFromHDC(hdc, &mut g).0 == 0 && !g.is_null() {
+                let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+                let _ = GdipSetPixelOffsetMode(g, PixelOffsetModeHighQuality);
+                let _ = GdipSetInterpolationMode(g, InterpolationModeHighQualityBilinear);
+                let r = radius.max(0.0).min(w as f32 * 0.5).min(h as f32 * 0.5);
+                let path = crate::visual::build_round_path(0.0, 0.0, w as f32, h as f32, [r, r, r, r]);
+                if !path.is_null() {
+                    let _ = GdipSetClipPath(g, path, CombineModeReplace);
+                    let mut bmp: *mut GpBitmap = std::ptr::null_mut();
+                    let st = GdipCreateBitmapFromScan0(
+                        bg.dw,
+                        bg.dh,
+                        0,
+                        PIXEL_FORMAT_32BPP_ARGB,
+                        Some(bg.pixels.as_ptr()),
+                        &mut bmp,
+                    );
+                    let mut ok = false;
+                    if st.0 == 0 && !bmp.is_null() {
+                        let st2 = GdipDrawImageRectRectI(
+                            g,
+                            bmp as *mut _,
+                            0,
+                            0,
+                            w,
+                            h,
+                            0,
+                            0,
+                            bg.dw,
+                            bg.dh,
+                            UnitPixel,
+                            std::ptr::null(),
+                            0,
+                            std::ptr::null_mut(),
+                        );
+                        ok = st2.0 == 0;
+                        let _ = GdipDisposeImage(bmp as *mut _);
+                    }
+                    let _ = GdipResetClip(g);
+                    GdipDeletePath(path);
+                    GdipDeleteGraphics(g);
+                    if ok {
+                        return true;
+                    }
+                } else {
+                    GdipDeleteGraphics(g);
+                }
+            }
+        }
+
+        // 兜底（GDI+ 不可用）：矩形硬铺设，再由窗口 HRGN 裁圆角
+        paint(hwnd, hdc, RECT { left: 0, top: 0, right: w, bottom: h })
+    })
 }
 
 /// 该窗口缓存玻璃的主题（dark?）。无缓存返回 None。
