@@ -21,19 +21,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, GetWindowRect, LoadCursorW,
-    RegisterClassW, SetCursor, SetWindowLongPtrW, SetWindowPos, CS_DROPSHADOW, GWLP_USERDATA, HICON,
+    RegisterClassW, SetCursor, SetWindowLongPtrW, SetWindowPos, GWLP_USERDATA, HICON,
     IDC_ARROW, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MINMAXINFO, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOZORDER, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CAPTURECHANGED,
     WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
     WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE,
     WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN,
-    WNDCLASSW,
+    WNDCLASSW, WNDCLASS_STYLES,
 };
 
 use crate::anim;
 use crate::glass;
 use crate::model::{BURN_OPTIONS, HISTORY_LIMITS, MAX_MB_OPTIONS, RETENTION_DAYS};
-use crate::shadow;
 use crate::ui::{self, Scrollbar};
 use crate::visual::{Argb, Gfx, Palette, colorref, fade, mix, rgb};
 use crate::App;
@@ -331,7 +330,7 @@ fn anim_seg(app: &mut App, id: u32, idx: usize) {
 // 可交互目标：鼠标点击 / 悬停 / 按压 / 键盘焦点共用同一份命中表
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Act {
     Nav(usize),
     Hotkey,
@@ -383,16 +382,21 @@ fn ctl_id(act: Act) -> Option<u8> {
 
 /// 当前分组下全部可交互目标（导航在前，控件在后），供命中/悬停/焦点遍历
 fn targets(app: &App, l: &Layout) -> Vec<(Act, RECT)> {
-    let s = app.scale;
+    targets_for(app.settings_group.min(GROUP_COUNT - 1), app.scale, l)
+}
+
+/// 纯函数版目标表：与 App 解耦，便于单测覆盖命中几何。
+/// `group` 为分组下标，`s` 为 DPI 缩放，`l` 为当前布局。
+fn targets_for(group: usize, s: f32, l: &Layout) -> Vec<(Act, RECT)> {
     let mut t: Vec<(Act, RECT)> = Vec::new();
     for (i, r) in l.nav.iter().enumerate() {
         t.push((Act::Nav(i), *r));
     }
     t.push((Act::Close, l.close));
     t.push((Act::BtnDone, l.done));
-    let g = app.settings_group.min(GROUP_COUNT - 1);
+    let g = group.min(GROUP_COUNT - 1);
     let add = |t: &mut Vec<(Act, RECT)>, act: Act, r: RECT| {
-        if hits(r, 0, 0) {
+        if r.right > r.left && r.bottom > r.top {
             t.push((act, r));
         }
     };
@@ -411,16 +415,17 @@ fn targets(app: &App, l: &Layout) -> Vec<(Act, RECT)> {
             for (i, r) in l.seg_cols.iter().enumerate() {
                 t.push((Act::SegCols(i), *r));
             }
-            add(&mut t, Act::ToggleAuto, inflate(l.toggle_auto, ui::px(6.0, s)));
-            add(&mut t, Act::TogglePause, inflate(l.toggle_pause, ui::px(6.0, s)));
+            // 开关整行可点：行矩形覆盖标题、副标题与开关本体
+            add(&mut t, Act::ToggleAuto, l.row_auto);
+            add(&mut t, Act::TogglePause, l.row_pause);
         }
         1 => {
-            add(&mut t, Act::ToggleRules, inflate(l.toggle_rules, ui::px(6.0, s)));
-            add(&mut t, Act::ToggleClean, inflate(l.toggle_clean, ui::px(6.0, s)));
+            add(&mut t, Act::ToggleRules, l.row_rules);
+            add(&mut t, Act::ToggleClean, l.row_clean);
             add(&mut t, Act::BtnCustom, inflate(l.btn_custom, ui::px(4.0, s)));
         }
         2 => {
-            add(&mut t, Act::ToggleMask, inflate(l.toggle_mask, ui::px(6.0, s)));
+            add(&mut t, Act::ToggleMask, l.row_mask);
             for (i, r) in l.seg_burn.iter().enumerate() {
                 t.push((Act::SegBurn(i), *r));
             }
@@ -1223,8 +1228,15 @@ unsafe fn draw_toggle(app: &App, g: &Option<Gfx>, r: RECT, on: bool, p: &Palette
     let kx = x0 + (x1 - x0) * t;
     let ky = y + (h - kw) / 2.0;
     if let Some(g) = g.as_ref() {
-        g.shadow_round(kx, ky, kw, kw, kw / 2.0, 2.0, p.thumb_shadow, 0.5);
         g.fill_circle(kx + kw / 2.0, ky + kw / 2.0, kw / 2.0, p.switch_knob);
+        // 无阴影：1px 极淡描边让白色滑块在轨道上保持层次
+        g.stroke_circle(
+            kx + kw / 2.0,
+            ky + kw / 2.0,
+            kw / 2.0 - 0.5,
+            1.0,
+            p.separator,
+        );
     }
 }
 
@@ -1276,16 +1288,6 @@ unsafe fn draw_segment(
         bottom: track.bottom - 2,
     };
     if let Some(g) = g.as_ref() {
-        g.shadow_round(
-            thumb.left as f32,
-            thumb.top as f32,
-            (thumb.right - thumb.left) as f32,
-            (thumb.bottom - thumb.top) as f32,
-            8.0,
-            3.0,
-            p.thumb_shadow,
-            0.4,
-        );
         g.fill_round(
             thumb.left as f32,
             thumb.top as f32,
@@ -1293,6 +1295,16 @@ unsafe fn draw_segment(
             (thumb.bottom - thumb.top) as f32,
             8.0,
             p.thumb,
+        );
+        // 无阴影：1px 极淡描边勾勒选中滑块
+        g.stroke_round(
+            thumb.left as f32,
+            thumb.top as f32,
+            (thumb.right - thumb.left) as f32,
+            (thumb.bottom - thumb.top) as f32,
+            8.0,
+            1.0,
+            p.separator,
         );
     }
     for (i, seg) in segs.iter().enumerate() {
@@ -1475,6 +1487,50 @@ unsafe fn paint_body(app: &App, g: &Option<Gfx>, hdc: HDC, l: &Layout, s: f32, g
     let label_left = l.cards[0].left + ui::px(18.0, s);
     let sep_h = ui::px(1.0, s).max(1);
 
+    // 开关整行反馈：hover 浅底 / press 略深一档 / focus 画 2px 焦点环；先画底再画文字与开关
+    let row_tint = |g: &Option<Gfx>, row: RECT, ctl: u8| {
+        let (hov, prv, foc) = ctl_state(app, l, ctl);
+        if !hov && !prv && !foc {
+            return;
+        }
+        let inset_x = ui::px(7.0, s);
+        let inset_y = ui::px(3.0, s);
+        let rr = RECT {
+            left: row.left + inset_x,
+            top: row.top + inset_y,
+            right: row.right - inset_x,
+            bottom: row.bottom - inset_y,
+        };
+        if let Some(g) = g.as_ref() {
+            let bg = if prv {
+                p.row_pressed
+            } else if hov {
+                p.hover
+            } else {
+                p.selected_soft
+            };
+            g.fill_round(
+                rr.left as f32,
+                rr.top as f32,
+                (rr.right - rr.left) as f32,
+                (rr.bottom - rr.top) as f32,
+                11.0,
+                bg,
+            );
+            if foc {
+                g.stroke_round(
+                    rr.left as f32,
+                    rr.top as f32,
+                    (rr.right - rr.left) as f32,
+                    (rr.bottom - rr.top) as f32,
+                    11.0,
+                    2.0,
+                    p.focus_ring,
+                );
+            }
+        }
+    };
+
     for (ci, c) in l.cards.iter().take(l.card_count).enumerate() {
         let bg = if group == 3 && ci == 2 {
             p.danger_bg
@@ -1484,16 +1540,6 @@ unsafe fn paint_body(app: &App, g: &Option<Gfx>, hdc: HDC, l: &Layout, s: f32, g
             rgb(255, 255, 255)
         };
         if let Some(g) = g.as_ref() {
-            g.shadow_round(
-                c.left as f32,
-                c.top as f32,
-                (c.right - c.left) as f32,
-                (c.bottom - c.top) as f32,
-                14.0,
-                10.0,
-                p.card_shadow,
-                0.5,
-            );
             g.fill_round(
                 c.left as f32,
                 c.top as f32,
@@ -1553,10 +1599,12 @@ unsafe fn paint_body(app: &App, g: &Option<Gfx>, hdc: HDC, l: &Layout, s: f32, g
             draw_label("呼出快捷键", l.row_hotkey, l.hotkey.left - ui::px(12.0, s), &app.fonts.body);
             let hk = if app.settings_recording { "请按下按键…" } else { &app.hotkey_text() };
             draw_keycap(app, g, hdc, l.hotkey, hk, p, app.settings_recording);
+            row_tint(g, l.row_auto, ctl_toggle(TOGGLE_AUTO));
             let (t, d) = two_line(l.row_auto, s);
             ui::draw_text(hdc, "开机自启动", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
             ui::draw_text(hdc, "登录 Windows 后自动运行", d, &app.fonts.small, colorref(p.text_secondary), DT_LEFT | DT_VCENTER);
             draw_toggle(app, g, l.toggle_auto, app.autostart_enabled(), p, TOGGLE_AUTO);
+            row_tint(g, l.row_pause, ctl_toggle(TOGGLE_PAUSE));
             let (t, d) = two_line(l.row_pause, s);
             ui::draw_text(hdc, "暂停监听", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
             ui::draw_text(hdc, "开启后不再记录新的复制内容", d, &app.fonts.small, colorref(p.text_secondary), DT_LEFT | DT_VCENTER);
@@ -1622,6 +1670,7 @@ unsafe fn paint_body(app: &App, g: &Option<Gfx>, hdc: HDC, l: &Layout, s: f32, g
         1 => {
             sep_at(l.row_clean.top, l.cards[0]);
             sep_at(l.row_custom.top, l.cards[0]);
+            row_tint(g, l.row_rules, ctl_toggle(TOGGLE_RULES));
             let (t, d) = two_line(l.row_rules, s);
             ui::draw_text(hdc, "自动规则", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
             ui::draw_text(
@@ -1633,6 +1682,7 @@ unsafe fn paint_body(app: &App, g: &Option<Gfx>, hdc: HDC, l: &Layout, s: f32, g
                 DT_LEFT | DT_VCENTER,
             );
             draw_toggle(app, g, l.toggle_rules, app.config.auto_rules, p, TOGGLE_RULES);
+            row_tint(g, l.row_clean, ctl_toggle(TOGGLE_CLEAN));
             let (t, d) = two_line(l.row_clean, s);
             ui::draw_text(hdc, "链接净化", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
             ui::draw_text(
@@ -1670,6 +1720,7 @@ unsafe fn paint_body(app: &App, g: &Option<Gfx>, hdc: HDC, l: &Layout, s: f32, g
         }
         2 => {
             sep_at(l.row_burn.top, l.cards[0]);
+            row_tint(g, l.row_mask, ctl_toggle(TOGGLE_MASK));
             let (t, d) = two_line(l.row_mask, s);
             ui::draw_text(hdc, "敏感信息遮罩", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
             ui::draw_text(
@@ -1997,7 +2048,7 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         // 底部版本小字
         ui::draw_text(
             hdc,
-            "v0.12.0-beta.2",
+            "v0.12.0-beta.3",
             RECT {
                 left: ui::px(20.0, s),
                 top: h - ui::px(30.0, s),
@@ -2170,7 +2221,7 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
     // 控件键盘焦点环（未滚出视口时绘制）
     if st.focus_zone == 2 {
         if let Some((_, r)) = targets(app, &l).get(st.focus_idx) {
-            if hits(*r, 0, 0) {
+            if r.right > r.left && r.bottom > r.top {
                 let fr = inflate(*r, 2);
                 if let Some(g) = g.as_ref() {
                     g.stroke_round(
@@ -2330,7 +2381,7 @@ fn client_size(hwnd: HWND) -> (i32, i32) {
     ((cr.right - cr.left).max(1), (cr.bottom - cr.top).max(1))
 }
 
-/// 抓屏刷新玻璃缓存并跟随窗外阴影（显示 / 移动 / 缩放 / 主题切换后调用）
+/// 抓屏刷新玻璃缓存（显示 / 移动 / 缩放 / 主题切换后调用）
 unsafe fn refresh_glass_hwnd(hwnd: HWND, dark: bool, scale: f32) {
     if hwnd.0.is_null() {
         return;
@@ -2339,15 +2390,13 @@ unsafe fn refresh_glass_hwnd(hwnd: HWND, dark: bool, scale: f32) {
     if GetWindowRect(hwnd, &mut rc).is_ok() {
         let _ = glass::refresh(hwnd, rc, dark, scale);
     }
-    shadow::sync(hwnd, 22.0, dark);
 }
 
-/// 隐藏时收起阴影并清玻璃缓存
+/// 隐藏时清玻璃缓存
 unsafe fn teardown_glass(hwnd: HWND) {
     if hwnd.0.is_null() {
         return;
     }
-    shadow::hide(hwnd);
     glass::invalidate(hwnd);
 }
 
@@ -2707,7 +2756,6 @@ pub unsafe extern "system" fn settings_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DESTROY => {
-            shadow::remove(hwnd);
             glass::invalidate(hwnd);
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -2798,7 +2846,8 @@ pub unsafe fn create_window(app_ptr: *mut App) -> HWND {
     let hinstance = HINSTANCE(hmodule.0);
     let class_name = w!("QingTieSettings");
     let wc = WNDCLASSW {
-        style: CS_DROPSHADOW,
+        // beta.3：去掉阴影，窗口边界靠 1px 淡描边（不再用系统类投影 CS_DROPSHADOW）
+        style: WNDCLASS_STYLES(0),
         lpfnWndProc: Some(settings_proc),
         cbClsExtra: 0,
         cbWndExtra: 0,
@@ -2849,7 +2898,7 @@ pub unsafe fn create_window(app_ptr: *mut App) -> HWND {
     hwnd
 }
 
-/// v0.12.0-beta.2 设置窗交互态（导航/控件悬停、键盘焦点、按压），由 settings.rs 维护，main.rs 仅持有默认值。
+/// v0.12.0-beta.3 设置窗交互态（导航/控件悬停、键盘焦点、按压），由 settings.rs 维护，main.rs 仅持有默认值。
 #[derive(Default, Clone, Copy)]
 pub struct UiState {
     /// 鼠标悬停的左侧导航分组下标
@@ -2862,4 +2911,157 @@ pub struct UiState {
     pub focus_zone: u8,
     /// 焦点元素序号（导航分组下标或控件顺序号）
     pub focus_idx: usize,
+}
+
+#[cfg(test)]
+mod settings_hit_tests {
+    use super::*;
+
+    fn act_at(ts: &[(Act, RECT)], x: i32, y: i32) -> Option<Act> {
+        ts.iter().find(|(_, r)| hits(*r, x, y)).map(|(a, _)| *a)
+    }
+
+    fn center(r: RECT) -> (i32, i32) {
+        ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    }
+
+    /// 标题文字区点位：行内左缩 30 逻辑像素、垂直居中
+    fn row_text_point(row: RECT, s: f32) -> (i32, i32) {
+        (row.left + ui::px(30.0, s), (row.top + row.bottom) / 2)
+    }
+
+    fn reserved(a: Act) -> bool {
+        matches!(
+            a,
+            Act::Nav(_)
+                | Act::Close
+                | Act::BtnDone
+                | Act::Hotkey
+                | Act::SegPreset(_)
+                | Act::SegMode(_)
+                | Act::SegPos(_)
+                | Act::SegCols(_)
+                | Act::SegBurn(_)
+                | Act::SegLimit(_)
+                | Act::SegRetention(_)
+                | Act::SegMaxmb(_)
+        )
+    }
+
+    /// 5 个开关 + 4 个按钮：开关本体中心与整行文字区都要命中；按钮命中按钮矩形
+    #[test]
+    fn toggle_and_button_targets_hit() {
+        for &s in &[1.0f32, 1.5] {
+            let w = ui::px(WIN_W, s);
+            let h = ui::px(WIN_H, s);
+
+            // 通用组：开机自启动 / 暂停监听
+            let l = layout(w, h, s, 0, 0);
+            let ts = targets_for(0, s, &l);
+            let (cx, cy) = center(l.toggle_auto);
+            assert_eq!(act_at(&ts, cx, cy), Some(Act::ToggleAuto));
+            let (tx, ty) = row_text_point(l.row_auto, s);
+            assert_eq!(act_at(&ts, tx, ty), Some(Act::ToggleAuto));
+            let (cx, cy) = center(l.toggle_pause);
+            assert_eq!(act_at(&ts, cx, cy), Some(Act::TogglePause));
+            let (tx, ty) = row_text_point(l.row_pause, s);
+            assert_eq!(act_at(&ts, tx, ty), Some(Act::TogglePause));
+
+            // 内容处理组：自动规则 / 链接净化 / 自定义规则按钮
+            let l = layout(w, h, s, 0, 1);
+            let ts = targets_for(1, s, &l);
+            let (cx, cy) = center(l.toggle_rules);
+            assert_eq!(act_at(&ts, cx, cy), Some(Act::ToggleRules));
+            let (tx, ty) = row_text_point(l.row_rules, s);
+            assert_eq!(act_at(&ts, tx, ty), Some(Act::ToggleRules));
+            let (cx, cy) = center(l.toggle_clean);
+            assert_eq!(act_at(&ts, cx, cy), Some(Act::ToggleClean));
+            let (tx, ty) = row_text_point(l.row_clean, s);
+            assert_eq!(act_at(&ts, tx, ty), Some(Act::ToggleClean));
+            let (cx, cy) = center(l.btn_custom);
+            assert_eq!(act_at(&ts, cx, cy), Some(Act::BtnCustom));
+
+            // 隐私组：敏感信息遮罩
+            let l = layout(w, h, s, 0, 2);
+            let ts = targets_for(2, s, &l);
+            let (cx, cy) = center(l.toggle_mask);
+            assert_eq!(act_at(&ts, cx, cy), Some(Act::ToggleMask));
+            let (tx, ty) = row_text_point(l.row_mask, s);
+            assert_eq!(act_at(&ts, tx, ty), Some(Act::ToggleMask));
+
+            // 存储与清理组：打开文件夹 / 清空历史 / 恢复默认
+            let l = layout(w, h, s, 0, 3);
+            let ts = targets_for(3, s, &l);
+            let (cx, cy) = center(l.open_dir);
+            assert_eq!(act_at(&ts, cx, cy), Some(Act::BtnOpenDir));
+            let (cx, cy) = center(l.clear);
+            assert_eq!(act_at(&ts, cx, cy), Some(Act::BtnClear));
+            let (cx, cy) = center(l.reset);
+            assert_eq!(act_at(&ts, cx, cy), Some(Act::BtnReset));
+        }
+    }
+
+    /// 反向断言：上述点位不得落到导航 / 关闭 / 完成 / 快捷键 / 分段控件等大矩形上
+    #[test]
+    fn points_do_not_hit_reserved_targets() {
+        for &s in &[1.0f32, 1.5] {
+            let w = ui::px(WIN_W, s);
+            let h = ui::px(WIN_H, s);
+            let points: Vec<(usize, RECT)> = {
+                let l0 = layout(w, h, s, 0, 0);
+                let l1 = layout(w, h, s, 0, 1);
+                let l2 = layout(w, h, s, 0, 2);
+                let l3 = layout(w, h, s, 0, 3);
+                vec![
+                    (0, l0.row_auto),
+                    (0, l0.row_pause),
+                    (1, l1.row_rules),
+                    (1, l1.row_clean),
+                    (1, l1.btn_custom),
+                    (2, l2.row_mask),
+                    (3, l3.open_dir),
+                    (3, l3.clear),
+                    (3, l3.reset),
+                ]
+            };
+            for (group, r) in points {
+                let l = layout(w, h, s, 0, group);
+                let ts = targets_for(group, s, &l);
+                let (cx, cy) = center(r);
+                if let Some(a) = act_at(&ts, cx, cy) {
+                    assert!(
+                        !reserved(a),
+                        "group {group} 点位 ({cx},{cy}) 误命中保留目标 {a:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 每行一个开关目标：5 个开关在各自分组里各出现且仅出现一次
+    #[test]
+    fn each_toggle_appears_once() {
+        for &s in &[1.0f32, 1.5] {
+            let w = ui::px(WIN_W, s);
+            let h = ui::px(WIN_H, s);
+            let l0 = layout(w, h, s, 0, 0);
+            let ts0 = targets_for(0, s, &l0);
+            for a in [Act::ToggleAuto, Act::TogglePause] {
+                assert_eq!(ts0.iter().filter(|(x, _)| *x == a).count(), 1, "{a:?}");
+            }
+            let l1 = layout(w, h, s, 0, 1);
+            let ts1 = targets_for(1, s, &l1);
+            for a in [Act::ToggleRules, Act::ToggleClean] {
+                assert_eq!(ts1.iter().filter(|(x, _)| *x == a).count(), 1, "{a:?}");
+            }
+            let l2 = layout(w, h, s, 0, 2);
+            let ts2 = targets_for(2, s, &l2);
+            assert_eq!(
+                ts2.iter().filter(|(x, _)| *x == Act::ToggleMask).count(),
+                1,
+                "{:?}",
+                Act::ToggleMask
+            );
+        }
+    }
 }

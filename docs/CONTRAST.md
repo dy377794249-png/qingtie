@@ -1,6 +1,6 @@
-# 深浅色对比度审计（v0.12.0-beta.2）
+# 深浅色对比度审计（v0.12.0-beta.3）
 
-审计日期：2026-12-29 · 适用版本：v0.12.0-beta.2
+审计日期：2026-12-30 · 适用版本：v0.12.0-beta.3（beta.3 去掉全部阴影后重跑，令牌与 beta.2 一致，仅把已删除的 `card_shadow` 换成去阴影后承担边界的 `shell_border`）
 
 轻贴的浅色/深色主题令牌集中在 `src/visual.rs` 的 `const L: Palette` / `const D: Palette`
 （`src/ui.rs` 旧 `Theme` 作为兜底补充）。本审计从源码解析实际 `rgb(r,g,b)` 与 `argb(r,g,b,a)`
@@ -64,7 +64,7 @@ python tools/contrast_audit.py
 | `icon_tile` | `bg` | 未选中类型图标块底色，仅作层次；图标线条由 icon_fg 单独达标 | 豁免 | 1.11 | EXEMPT | 1.29 | EXEMPT |
 | `icon_tile_sel` | `bg` | 选中类型图标块底色，仅作层次；选中图标与文字另达标 | 豁免 | 1.17 | EXEMPT | 1.40 | EXEMPT |
 | `scroll` | `bg` | 静止态细滚动条滑块（悬停加粗加深）；非主要信息载体，比值留档复核 | 豁免 | 1.70 | EXEMPT | 3.24 | EXEMPT |
-| `switch_knob` | `track_on` | 开关白色滑块在开启绿上，滑块另有投影与轮廓 | 豁免 | 2.22 | EXEMPT | 2.02 | EXEMPT |
+| `switch_knob` | `track_on` | 开关白色滑块在开启绿上，滑块另有 1px 极淡轮廓（beta.3 已无投影） | 豁免 | 2.22 | EXEMPT | 2.02 | EXEMPT |
 | `shell_top` | `bg` | 玻璃外壳顶部渐变，仅作层次；内容区另用高不透明面 | 豁免 | 1.06 | EXEMPT | 1.23 | EXEMPT |
 | `shell_bottom` | `bg` | 玻璃外壳底部渐变，仅作层次 | 豁免 | 1.10 | EXEMPT | 1.02 | EXEMPT |
 | `separator` | `bg` | 装饰性分隔线，分组另有留白与文字标签 | 豁免 | 1.19 | EXEMPT | 1.31 | EXEMPT |
@@ -73,7 +73,7 @@ python tools/contrast_audit.py
 | `row_selected` | `bg` | 选中行浅蓝/深蓝底色，另有蓝色文字与图标提供非颜色线索 | 豁免 | 1.15 | EXEMPT | 1.26 | EXEMPT |
 | `field_bg` | `bg` | 输入框表面与页面底的细微层级 | 豁免 | 1.07 | EXEMPT | 1.19 | EXEMPT |
 | `danger_bg` | `bg` | 危险卡片底色差异低，由红色标题与按钮标识 | 豁免 | 1.12 | EXEMPT | 1.19 | EXEMPT |
-| `card_shadow` | `bg` | 投影仅作浮层层次，不承载信息 | 豁免 | 1.22 | EXEMPT | 1.13 | EXEMPT |
+| `shell_border` | `bg` | beta.3 去阴影后窗口 1px 边界描边，不承载信息、仅界定边界 | 豁免 | 1.26 | EXEMPT | 1.43 | EXEMPT |
 
 合计 25 组；失败 0 组
 <!-- END CONTRAST TABLE -->

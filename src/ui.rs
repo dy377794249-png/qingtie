@@ -1016,18 +1016,6 @@ pub unsafe fn draw_toolbar_button(
             let d = (r.right - r.left) as f32;
             let shrink = 1.0 - 0.06 * press;
             let rd = d / 2.0 * shrink;
-            if pressed {
-                g.shadow_round(
-                    cx - rd,
-                    cy - rd,
-                    rd * 2.0,
-                    rd * 2.0,
-                    rd,
-                    px(1.5, sc) as f32,
-                    pal.card_shadow,
-                    0.18,
-                );
-            }
             g.fill_circle(cx, cy, rd, b);
         }
     }
@@ -2042,17 +2030,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         bottom: content_bottom,
     };
     if let Some(g) = g {
-        // P0 内容面轻投影 + 顶部 1px 内亮边；内容面底色保持高不透明度（可读性优先）
-        g.shadow_round(
-            content_rect.left as f32,
-            content_rect.top as f32,
-            (content_rect.right - content_rect.left) as f32,
-            (content_rect.bottom - content_rect.top) as f32,
-            px(18.0, sc) as f32,
-            px(2.0, sc) as f32,
-            pal.card_shadow,
-            0.28,
-        );
+        // 内层内容面：圆角 18，装列表（空态时同样承载）；底色高不透明度，边框与顶部高光分层
         g.fill_round(
             content_rect.left as f32,
             content_rect.top as f32,
@@ -2229,16 +2207,6 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         let thumb_h = (fr.bottom - fr.top) as f32 - inset * 2.0;
         let thumb_y = fr.top as f32 + inset;
         if let Some(g) = g {
-            g.shadow_round(
-                thumb_x,
-                thumb_y,
-                thumb_w,
-                thumb_h,
-                px(15.0, sc) as f32,
-                px(2.5, sc) as f32,
-                pal.thumb_shadow,
-                0.6,
-            );
             let thumb_color = if seg_pressed {
                 crate::visual::mix(pal.thumb, pal.hover, press)
             } else {
@@ -2251,6 +2219,16 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 thumb_h,
                 px(15.0, sc) as f32,
                 thumb_color,
+            );
+            // 滑块浮在灰轨道上：1px 极淡 hairline 描边替代原投影，不发光
+            g.stroke_round(
+                thumb_x,
+                thumb_y,
+                thumb_w,
+                thumb_h,
+                px(15.0, sc) as f32,
+                1.0,
+                pal.hairline,
             );
         }
 
@@ -2406,20 +2384,10 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 bottom: rect.bottom,
             };
 
-            // 多列 / 扩展视图：卡片自身带浅色面（圆角 14）+ 轻投影 + 顶部内亮边；单栏列表不画独立卡片盒子
+            // 多列 / 扩展视图：卡片自身带浅色面（圆角 14）+ 1px hairline 描边 + 顶部内亮边；单栏列表不画独立卡片盒子
             let card_surface = cols > 1 || app.config.panel_ext;
             if card_surface {
                 if let Some(g) = g {
-                    g.shadow_round(
-                        vis_rect.left as f32,
-                        vis_rect.top as f32,
-                        (vis_rect.right - vis_rect.left) as f32,
-                        (vis_rect.bottom - vis_rect.top) as f32,
-                        px(14.0, sc) as f32,
-                        px(1.5, sc) as f32,
-                        pal.card_shadow,
-                        0.18,
-                    );
                     g.fill_round(
                         vis_rect.left as f32,
                         vis_rect.top as f32,
@@ -2427,6 +2395,16 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                         (vis_rect.bottom - vis_rect.top) as f32,
                         px(14.0, sc) as f32,
                         pal.field_bg,
+                    );
+                    // 白色卡片落在浅灰内容面上：1px 极淡 hairline 描边替代原投影
+                    g.stroke_round(
+                        vis_rect.left as f32,
+                        vis_rect.top as f32,
+                        (vis_rect.right - vis_rect.left) as f32,
+                        (vis_rect.bottom - vis_rect.top) as f32,
+                        px(14.0, sc) as f32,
+                        1.0,
+                        pal.hairline,
                     );
                     g.fill_rect(
                         vis_rect.left as f32 + px(2.0, sc) as f32,
@@ -2456,7 +2434,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 }
             }
 
-            // 选中行：圆角 12 浅蓝底 + 极淡投影 + 顶部内亮边（无左侧竖条）；位置/高度/透明度走选中动画
+            // 选中行：圆角 12 浅蓝底 + 顶部内亮边（无左侧竖条、无投影）；位置/高度/透明度走选中动画
             if selected {
                 let sel_a = if app.anim.has(crate::anim::K_SEL_A) {
                     app.anim.get(crate::anim::K_SEL_A)
@@ -2483,16 +2461,6 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                         pal.row_selected
                     };
                     if let Some(g) = g {
-                        g.shadow_round(
-                            sel_rect.left as f32,
-                            sel_rect.top as f32,
-                            (sel_rect.right - sel_rect.left) as f32,
-                            (sel_rect.bottom - sel_rect.top) as f32,
-                            px(12.0, sc) as f32,
-                            px(1.5, sc) as f32,
-                            pal.card_shadow,
-                            0.22,
-                        );
                         g.fill_round(
                             sel_rect.left as f32,
                             sel_rect.top as f32,
@@ -2857,16 +2825,6 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                     };
                     if let Some(b) = bg {
                         if let Some(g2) = crate::visual::Gfx::new(hdc) {
-                            g2.shadow_round(
-                                ars.left as f32,
-                                ars.top as f32,
-                                (ars.right - ars.left) as f32,
-                                (ars.bottom - ars.top) as f32,
-                                px(9.0, sc) as f32,
-                                px(1.5, sc) as f32,
-                                pal.card_shadow,
-                                0.16,
-                            );
                             g2.fill_round(
                                 ars.left as f32,
                                 ars.top as f32,
@@ -3048,16 +3006,6 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
                 let is_err = s.contains("错误") || s.contains("失败");
                 if let Some(g) = g {
                     let bg = crate::visual::fade(pal.content_bg, status_a);
-                    g.shadow_round(
-                        cr.left as f32,
-                        cr.top as f32,
-                        (cr.right - cr.left) as f32,
-                        ch as f32,
-                        px(15.0, sc) as f32,
-                        px(2.0, sc) as f32,
-                        pal.card_shadow,
-                        0.4,
-                    );
                     g.fill_round(
                         cr.left as f32,
                         cr.top as f32,
@@ -3185,16 +3133,6 @@ unsafe fn draw_hover_tooltip(
         bottom: top + box_h,
     };
     if let Some(g) = g {
-        g.shadow_round(
-            tr.left as f32,
-            tr.top as f32,
-            (tr.right - tr.left) as f32,
-            box_h as f32,
-            tip_rad,
-            px(2.0, sc) as f32,
-            pal.card_shadow,
-            0.4,
-        );
         g.fill_round(
             tr.left as f32,
             tr.top as f32,

@@ -4,8 +4,7 @@
 //! 关键词 / 标签输入框与「自动置顶」「启用」两个 iOS 开关，底部提供新建、删除、
 //! 保存与关闭。输入框使用原生 EDIT 子控件以支持中文输入法。
 //!
-//! v0.12 材质与主面板 / 设置窗同一套 Apple 令牌：外壳挂真背景毛玻璃（`crate::glass`）与
-//! 窗外柔和投影（`crate::shadow`）；圆角 20 浮层卡片、圆角 10 字段、淡蓝胶囊选中行、
+//! v0.12 材质与主面板 / 设置窗同一套 Apple 令牌：外壳挂真背景毛玻璃（`crate::glass`）；圆角 20 浮层卡片、圆角 10 字段、淡蓝胶囊选中行、
 //! 绿轨 iOS 开关、主次 / 危险按钮，hover / pressed / focus 态补齐。
 
 use std::cell::{Cell, RefCell};
@@ -26,11 +25,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, GetCursorPos, GetWindowLongPtrW,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, LoadCursorW,
     RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowWindow, CS_DROPSHADOW, GWLP_USERDATA, GWLP_WNDPROC,
+    SetWindowTextW, ShowWindow, GWLP_USERDATA, GWLP_WNDPROC,
     HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_CLOSE, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCHITTEST, WM_PAINT,
-    WM_SETFONT, WM_SIZE, WNDCLASSW, WNDPROC,
+    WM_SETFONT, WM_SIZE, WNDCLASSW, WNDCLASS_STYLES, WNDPROC,
 };
 
 use crate::model::{
@@ -38,7 +37,7 @@ use crate::model::{
 };
 use crate::ui;
 use crate::visual::{colorref, mix, over, rgb, Gfx, Palette};
-use crate::{glass, shadow, App};
+use crate::{glass, App};
 
 const WIN_W: f32 = 540.0;
 const WIN_H: f32 = 520.0;
@@ -180,12 +179,11 @@ unsafe fn apply_region(hwnd: HWND, w: i32, h: i32, radius: f32, scale: f32) {
     let _ = SetWindowRgn(hwnd, Some(rgn), true);
 }
 
-/// 刷新玻璃抓屏缓存并同步窗外投影（调用时窗口应尚未显示，避免抓到自己）。
+/// 刷新玻璃抓屏缓存（调用时窗口应尚未显示，避免抓到自己）。
 unsafe fn refresh_surface(app: &App, hwnd: HWND) {
     let mut rc = RECT::default();
     let _ = GetWindowRect(hwnd, &mut rc);
     let _ = glass::refresh(hwnd, rc, app.theme.dark, app.scale);
-    shadow::sync(hwnd, CARD_RADIUS, app.theme.dark);
 }
 
 fn load_form(app: &mut App, idx: Option<usize>) {
@@ -219,7 +217,6 @@ pub fn hide(app: &mut App) {
     if !app.rules_hwnd.0.is_null() {
         unsafe {
             let _ = ShowWindow(app.rules_hwnd, SW_HIDE);
-            shadow::hide(app.rules_hwnd);
             glass::invalidate(app.rules_hwnd);
         }
     }
@@ -312,7 +309,6 @@ pub fn open(app: &mut App) {
         apply_region(app.rules_hwnd, w, h, CARD_RADIUS, s);
         refresh_surface(app, app.rules_hwnd);
         let _ = ShowWindow(app.rules_hwnd, SW_SHOW);
-        shadow::sync(app.rules_hwnd, CARD_RADIUS, app.theme.dark);
         let _ = SetForegroundWindow(app.rules_hwnd);
         let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(app.rules_key_edit));
         let _ = InvalidateRect(Some(app.rules_hwnd), None, false);
@@ -527,7 +523,7 @@ unsafe fn draw_btn(
     ui::draw_text(hdc, text, r, &app.fonts.badge, colorref(fg), DT_CENTER | DT_VCENTER);
 }
 
-/// iOS 开关：轨道圆角全圆，白色圆形滑块带轻阴影；标签在开关左侧。
+/// iOS 开关：轨道圆角全圆，白色圆形滑块；标签在开关左侧。
 unsafe fn draw_switch(app: &App, g: &Option<Gfx>, hdc: HDC, r: RECT, label: &str, on: bool) {
     let pal = Palette::of(app.theme.dark);
     let s = app.scale;
@@ -541,8 +537,8 @@ unsafe fn draw_switch(app: &App, g: &Option<Gfx>, hdc: HDC, r: RECT, label: &str
     let kr = ui::px(SW_KNOB, s) as f32 / 2.0;
     let kx = if on { tx + tw - kr - ui::px(2.0, s) as f32 } else { tx + ui::px(2.0, s) as f32 + kr };
     let ky = ty + th / 2.0;
-    g.shadow_round(kx - kr, ky - kr, kr * 2.0, kr * 2.0, kr, 2.0, pal.thumb_shadow, 0.5);
     g.fill_circle(kx, ky, kr, pal.switch_knob);
+    g.stroke_circle(kx, ky, kr - 0.5, 1.0, pal.hairline);
 
     let lr = RECT {
         left: r.left,
@@ -569,6 +565,10 @@ unsafe fn paint(app: &App, hdc: HDC) {
             ui::fill_rect(hdc, full, colorref(pal.window_bg));
         }
     }
+    // 外壳 1px 极淡描边（回退不透明底时保证白桌面上边界可见）
+    if let Some(g) = &g {
+        g.stroke_round(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0, CARD_RADIUS, 1.0, pal.shell_border);
+    }
 
     let title_r = rect_px((24.0, 14.0, WIN_W - 70.0, 44.0), s);
     ui::draw_text(hdc, "自定义自动规则", title_r, &app.fonts.heading, colorref(pal.text), DT_LEFT | DT_VCENTER);
@@ -590,14 +590,9 @@ unsafe fn paint(app: &App, hdc: HDC) {
         hover == Some(0), pressed == Some(0), focus == 0, app,
     );
 
-    // 规则列表卡片（内阴影 + 顶部亮边 + 极淡描边，保持高不透明）
+    // 规则列表卡片（顶部亮边 + 极淡描边，保持高不透明）
     let list_card = rect_px((24.0, LIST_TOP, WIN_W - 24.0, LIST_TOP + LIST_H), s);
     if let Some(g) = &g {
-        g.shadow_round(
-            list_card.left as f32, list_card.top as f32,
-            (list_card.right - list_card.left) as f32, (list_card.bottom - list_card.top) as f32,
-            14.0, 6.0, pal.card_shadow, 0.35,
-        );
         g.fill_round(
             list_card.left as f32, list_card.top as f32,
             (list_card.right - list_card.left) as f32, (list_card.bottom - list_card.top) as f32,
@@ -708,14 +703,9 @@ unsafe fn paint(app: &App, hdc: HDC) {
     let cap_r = rect_px((24.0, LIST_TOP + LIST_H + 2.0, WIN_W - 24.0, LIST_TOP + LIST_H + 20.0), s);
     ui::draw_text(hdc, &cap, cap_r, &app.fonts.small, colorref(pal.text_secondary), DT_LEFT | DT_VCENTER);
 
-    // 表单卡片（内阴影 + 顶部亮边）
+    // 表单卡片（顶部亮边 + 极淡描边）
     let form_card = rect_px((24.0, FORM_TOP, WIN_W - 24.0, FORM_BOTTOM), s);
     if let Some(g) = &g {
-        g.shadow_round(
-            form_card.left as f32, form_card.top as f32,
-            (form_card.right - form_card.left) as f32, (form_card.bottom - form_card.top) as f32,
-            14.0, 6.0, pal.card_shadow, 0.35,
-        );
         g.fill_round(
             form_card.left as f32, form_card.top as f32,
             (form_card.right - form_card.left) as f32, (form_card.bottom - form_card.top) as f32,
@@ -966,7 +956,6 @@ unsafe extern "system" fn rules_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            shadow::remove(hwnd);
             glass::invalidate(hwnd);
             app.rules_hwnd = HWND(ptr::null_mut());
             LRESULT(0)
@@ -1016,7 +1005,7 @@ unsafe fn create_window(app_ptr: *mut App) -> HWND {
     let hinstance = HINSTANCE(hmodule.0);
     let class_name = w!("QingTieRules");
     let wc = WNDCLASSW {
-        style: CS_DROPSHADOW,
+        style: WNDCLASS_STYLES(0),
         lpfnWndProc: Some(rules_proc),
         cbClsExtra: 0,
         cbWndExtra: 0,

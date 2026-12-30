@@ -13,7 +13,6 @@ mod rulesdlg;
 mod secure;
 mod sensitive;
 mod settings;
-mod shadow;
 mod ui;
 mod visual;
 
@@ -781,7 +780,6 @@ impl App {
                     0,
                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                 );
-                shadow::sync(self.hwnd, 26.0, self.theme.dark);
             }
             if !self.anim.active(anim::K_PANEL) || p >= 1.0 {
                 unsafe {
@@ -1077,7 +1075,6 @@ impl App {
     fn apply_theme(&mut self, dark: bool) {
         self.theme = if dark { Theme::dark() } else { Theme::light() };
         self.refresh_panel_glass();
-        unsafe { shadow::sync(self.hwnd, 26.0, self.theme.dark) };
         self.invalidate();
         settings::invalidate(self);
     }
@@ -1265,7 +1262,6 @@ impl App {
                 let _ = SetForegroundWindow(self.hwnd);
                 let _ = SetFocus(Some(self.edit));
             }
-            shadow::sync(self.hwnd, 26.0, self.theme.dark);
             // v0.12 呼出动效：进度 0→1、位移 12*scale→0；选中条 / 滑块先对齐，不从 0 飞入
             self.anim.set_from(anim::K_PANEL, self.anim.get(anim::K_PANEL), 1.0);
             self.anim.set_from(anim::K_PANEL_DY, 12.0 * self.scale, 0.0);
@@ -1282,7 +1278,6 @@ impl App {
     fn hide_panel(&mut self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
-            shadow::hide(self.hwnd);
             // 隐藏后让下次呼出重新抓屏：同位置矩形命中缓存会复用旧背景
             glass::invalidate(self.hwnd);
         }
@@ -2691,7 +2686,6 @@ impl App {
                 bottom: y + h,
             };
             let _ = glass::refresh(self.settings_hwnd, sr, self.theme.dark, self.scale);
-            shadow::sync(self.settings_hwnd, 22.0, self.theme.dark);
             let _ = ShowWindow(self.settings_hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.settings_hwnd);
             let _ = InvalidateRect(Some(self.settings_hwnd), None, false);
@@ -3463,7 +3457,6 @@ unsafe extern "system" fn wnd_proc(
                 app.relayout();
                 app.sync_selection_anim(false);
                 app.refresh_panel_glass();
-                unsafe { shadow::sync(app.hwnd, 26.0, app.theme.dark) };
             }
             LRESULT(0)
         }
@@ -3519,7 +3512,6 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
             app.refresh_panel_glass();
-            unsafe { shadow::sync(app.hwnd, 26.0, app.theme.dark) };
             LRESULT(0)
         }
         WM_SIZE => {
@@ -3535,19 +3527,11 @@ unsafe extern "system" fn wnd_proc(
                     let hrgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
                     let _ = SetWindowRgn(app.hwnd, Some(hrgn), true);
                     app.refresh_panel_glass();
-                    shadow::sync(app.hwnd, 26.0, app.theme.dark);
                 }
             }
             LRESULT(0)
         }
-        WM_MOVE => {
-            unsafe {
-                if IsWindowVisible(app.hwnd).as_bool() {
-                    shadow::sync(app.hwnd, 26.0, app.theme.dark);
-                }
-            }
-            LRESULT(0)
-        }
+        WM_MOVE => LRESULT(0),
         WM_NCHITTEST => {
             let sx = (lparam.0 & 0xFFFF) as i16 as i32;
             let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -3609,9 +3593,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            unsafe {
-                shadow::remove(app.hwnd);
-            }
+            // beta.3：不再有窗外分层阴影窗，无需 remove
             glass::invalidate(app.hwnd);
             menu::close(app);
             app.anim.snap(anim::K_MENU, 0.0);
@@ -4183,7 +4165,6 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
     let px0 = dis_l + ((dis_w - pw) / 2).max(0);
     let py0 = dis_t + (((dis_b - dis_t - ph) as f32 * 0.20).max(0.0) as i32);
     let _ = ShowWindow(app.hwnd, SW_HIDE);
-    shadow::hide(app.hwnd);
     glass::invalidate(app.hwnd);
     let _ = SetWindowPos(app.hwnd, None, px0, py0, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
     app.client_w = pw;
@@ -4191,12 +4172,11 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
     app.rows_visible = ui::rows_for_view(app, pw, ph);
 
     for (dark, name, hover, status) in [
-        (false, "v012b2_panel_light.png", false, false),
-        (false, "v012b2_panel_light_hover_status.png", true, true),
-        (true, "v012b2_panel_dark.png", false, false),
+        (false, "v012b3_panel_light.png", false, false),
+        (false, "v012b3_panel_light_hover_status.png", true, true),
+        (true, "v012b3_panel_dark.png", false, false),
     ] {
         let _ = ShowWindow(app.hwnd, SW_HIDE);
-        shadow::hide(app.hwnd);
         app.theme = if dark { Theme::dark() } else { Theme::light() };
         app.hover = if hover { Some(2) } else { None };
         app.hover_action = if hover { Some((2, 3)) } else { None };
@@ -4215,12 +4195,10 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
         // 隐藏态：抓屏做玻璃 + 更新搜索框底色画刷
         app.refresh_panel_glass();
         let _ = ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
-        shadow::sync(app.hwnd, 26.0, dark);
         snap_settle(app, app.hwnd);
         snap_window(app.hwnd, &format!("{}\\{}", dir, name), margin);
     }
     let _ = ShowWindow(app.hwnd, SW_HIDE);
-    shadow::hide(app.hwnd);
     glass::invalidate(app.hwnd);
     app.hover = None;
     app.hover_action = None;
@@ -4228,8 +4206,8 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
 
     // ---------- 4~5 侧边栏：左固定 / 右未固定 ----------
     for (mode, pinned, name) in [
-        (1u32, true, "v012b2_sidebar_left_pinned.png"),
-        (2u32, false, "v012b2_sidebar_right_unpinned.png"),
+        (1u32, true, "v012b3_sidebar_left_pinned.png"),
+        (2u32, false, "v012b3_sidebar_right_unpinned.png"),
     ] {
         app.config.window_mode = mode;
         app.sidebar_pinned = pinned;
@@ -4252,11 +4230,9 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
         );
         app.refresh_panel_glass();
         let _ = ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
-        shadow::sync(app.hwnd, 26.0, app.theme.dark);
         snap_settle(app, app.hwnd);
         snap_window(app.hwnd, &format!("{}\\{}", dir, name), margin);
         let _ = ShowWindow(app.hwnd, SW_HIDE);
-        shadow::hide(app.hwnd);
         glass::invalidate(app.hwnd);
     }
     app.config.window_mode = 0;
@@ -4274,7 +4250,6 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
         let sy = dis_t + ((dis_b - dis_t - sh) / 2).max(0);
         for dark in [false, true] {
             let _ = ShowWindow(app.settings_hwnd, SW_HIDE);
-            shadow::hide(app.settings_hwnd);
             app.theme = if dark { Theme::dark() } else { Theme::light() };
             app.settings_group = 0;
             app.settings_scroll = 0;
@@ -4296,31 +4271,79 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
                 bottom: sy + sh,
             };
             let _ = glass::refresh(app.settings_hwnd, sr, app.theme.dark, sc);
-            shadow::sync(app.settings_hwnd, 22.0, app.theme.dark);
             let _ = ShowWindow(app.settings_hwnd, SW_SHOWNOACTIVATE);
             settings::invalidate(app);
             snap_pump(160);
+            // 浅色那张把鼠标悬停在「开机自启动」整行上，用于展示整行 hover 反馈（只投窗口消息，不动真实鼠标）
+            if !dark {
+                let mut cr = RECT::default();
+                let _ = GetClientRect(app.settings_hwnd, &mut cr);
+                let lay = settings::layout(cr.right, cr.bottom, sc, 0, 0);
+                let cx = (lay.row_auto.left + lay.row_auto.right) / 2;
+                let cy = (lay.row_auto.top + lay.row_auto.bottom) / 2;
+                let lp = (((cy as u32) & 0xFFFF) << 16) | ((cx as u32) & 0xFFFF);
+                let _ = PostMessageW(Some(app.settings_hwnd), WM_MOUSEMOVE, WPARAM(0), LPARAM(lp as isize));
+                snap_pump(140);
+            }
             let name = if dark {
-                "v012b2_settings_dark.png"
+                "v012b3_settings_dark.png"
             } else {
-                "v012b2_settings_light.png"
+                "v012b3_settings_light.png"
             };
             snap_window(app.settings_hwnd, &format!("{}\\{}", dir, name), margin);
+            // 悬停态只留在浅色截图里，后续场景清掉
+            let _ = PostMessageW(Some(app.settings_hwnd), WM_MOUSELEAVE, WPARAM(0), LPARAM(0));
+            snap_pump(60);
         }
         let _ = ShowWindow(app.settings_hwnd, SW_HIDE);
-        shadow::hide(app.settings_hwnd);
+        glass::invalidate(app.settings_hwnd);
+    }
+
+    // ---------- 6b 端到端点击验证（仅 debug 构建，QINGTIE_SNAP_CLICK=1 时运行） ----------
+    // 向设置窗自身投递按下/抬起消息（不注入真实鼠标、不抢焦点），读取状态变化，结果写入 click_test.txt
+    #[cfg(debug_assertions)]
+    if std::env::var_os("QINGTIE_SNAP_CLICK").is_some() && !app.settings_hwnd.0.is_null() {
+        let mut cr = RECT::default();
+        let _ = GetClientRect(app.settings_hwnd, &mut cr);
+        let lay = settings::layout(cr.right, cr.bottom, sc, 0, 0);
+        let _ = ShowWindow(app.settings_hwnd, SW_SHOWNOACTIVATE);
+        snap_pump(100);
+        let p0 = app.paused;
+        let cy = (lay.row_pause.top + lay.row_pause.bottom) / 2;
+        // 1) 点整行左侧标题文字区（不是开关本体）
+        let tx = lay.row_pause.left + ui::px(40.0, sc);
+        let lp1 = (((cy as u32) & 0xFFFF) << 16) | ((tx as u32) & 0xFFFF);
+        let _ = PostMessageW(Some(app.settings_hwnd), WM_LBUTTONDOWN, WPARAM(1), LPARAM(lp1 as isize));
+        let _ = PostMessageW(Some(app.settings_hwnd), WM_LBUTTONUP, WPARAM(0), LPARAM(lp1 as isize));
+        snap_pump(140);
+        let p1 = app.paused;
+        // 2) 点开关本体中心，再切回原状
+        let sx_ = (lay.toggle_pause.left + lay.toggle_pause.right) / 2;
+        let lp2 = (((cy as u32) & 0xFFFF) << 16) | ((sx_ as u32) & 0xFFFF);
+        let _ = PostMessageW(Some(app.settings_hwnd), WM_LBUTTONDOWN, WPARAM(1), LPARAM(lp2 as isize));
+        let _ = PostMessageW(Some(app.settings_hwnd), WM_LBUTTONUP, WPARAM(0), LPARAM(lp2 as isize));
+        snap_pump(140);
+        let p2 = app.paused;
+        let note = app.settings_note.clone().map(|(t, _)| t).unwrap_or_default();
+        let _ = std::fs::write(
+            format!("{}\\click_test.txt", dir),
+            format!(
+                "paused {p0} -> {p1} (点整行标题) -> {p2} (点开关本体)\nlast_note={note}\n\
+                 row_pause={:?}\ntoggle_pause={:?}\n",
+                lay.row_pause, lay.toggle_pause
+            ),
+        );
+        let _ = ShowWindow(app.settings_hwnd, SW_HIDE);
         glass::invalidate(app.settings_hwnd);
     }
     // 设置窗场景结束后把主浮窗隐藏，避免它出现在后面的弹窗截图背景里
     let _ = ShowWindow(app.hwnd, SW_HIDE);
-    shadow::hide(app.hwnd);
     glass::invalidate(app.hwnd);
     app.theme = Theme::light();
     snap_pump(60);
 
     // ---------- 7 预览窗（浅色 / 深色） ----------
     let _ = ShowWindow(app.hwnd, SW_HIDE);
-    shadow::hide(app.hwnd);
     glass::invalidate(app.hwnd);
     app.config.window_mode = 0;
     app.filter = 0;
@@ -4334,7 +4357,6 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
             let _ = ShowWindow(app.hwnd, SW_HIDE);
             preview::open(app, &entry);
             let _ = ShowWindow(app.hwnd, SW_HIDE);
-            shadow::hide(app.hwnd);
             snap_pump(120);
             // 桌面中央有正在运行的旧实例窗口，预览窗改放右下角避免叠在它上面
             let phwnd = app.preview_hwnd;
@@ -4358,9 +4380,9 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
             let phwnd = app.preview_hwnd;
             if !phwnd.0.is_null() && IsWindowVisible(phwnd).as_bool() {
                 let name = if dark {
-                    "v012b2_preview_dark.png"
+                    "v012b3_preview_dark.png"
                 } else {
-                    "v012b2_preview_light.png"
+                    "v012b3_preview_light.png"
                 };
                 snap_window(phwnd, &format!("{}\\{}", dir, name), margin);
             }
@@ -4371,12 +4393,10 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
 
     // ---------- 8 自动规则窗（浅色） ----------
     let _ = ShowWindow(app.hwnd, SW_HIDE);
-    shadow::hide(app.hwnd);
     glass::invalidate(app.hwnd);
     app.theme = Theme::light();
     rulesdlg::open(app);
     let _ = ShowWindow(app.hwnd, SW_HIDE);
-    shadow::hide(app.hwnd);
     snap_pump(200);
     if !app.rules_hwnd.0.is_null() {
         let mut rr = RECT::default();
@@ -4397,7 +4417,7 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
     if !app.rules_hwnd.0.is_null() && IsWindowVisible(app.rules_hwnd).as_bool() {
         snap_window(
             app.rules_hwnd,
-            &format!("{}\\v012b2_rules_light.png", dir),
+            &format!("{}\\v012b3_rules_light.png", dir),
             margin,
         );
     }
@@ -4413,7 +4433,7 @@ unsafe fn snapshot_run(app: &mut App, dir: &str) {
     if !app.menu_hwnd.0.is_null() && IsWindowVisible(app.menu_hwnd).as_bool() {
         snap_window(
             app.menu_hwnd,
-            &format!("{}\\v012b2_menu_light.png", dir),
+            &format!("{}\\v012b3_menu_light.png", dir),
             margin,
         );
     }

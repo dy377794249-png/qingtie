@@ -178,7 +178,7 @@ checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
 
 [[package]]
 name = "qingtie"
-version = "0.12.0-beta.2"
+version = "0.12.0-beta.3"
 dependencies = [
  "image",
  "pinyin",

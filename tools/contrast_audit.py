@@ -125,7 +125,7 @@ PAIRS = [
     ("row_selected", "bg", "exempt", "选中行浅蓝/深蓝底色，另有蓝色文字与图标提供非颜色线索"),
     ("field_bg", "bg", "exempt", "输入框表面与页面底的细微层级"),
     ("danger_bg", "bg", "exempt", "危险卡片底色差异低，由红色标题与按钮标识"),
-    ("card_shadow", "bg", "exempt", "投影仅作浮层层次，不承载信息"),
+    ("shell_border", "bg", "exempt", "beta.3 去阴影后窗口 1px 边界描边，不承载信息、仅界定边界"),
 ]
 
 THRESHOLD = {"text": 4.5, "graphic": 3.0}

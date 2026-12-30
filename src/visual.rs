@@ -135,7 +135,6 @@ pub struct Palette {
     pub track_on: Argb,
     /// 分段选中滑块（浅色白 / 深色半透明灰）
     pub thumb: Argb,
-    pub thumb_shadow: Argb,
     /// 开关圆形滑块
     pub switch_knob: Argb,
     /// 搜索框 / 输入框底
@@ -165,8 +164,6 @@ pub struct Palette {
     pub window_bg: Argb,
     /// 设置左侧栏
     pub sidebar_bg: Argb,
-    /// 卡片阴影
-    pub card_shadow: Argb,
 }
 
 const L: Palette = Palette {
@@ -174,7 +171,8 @@ const L: Palette = Palette {
     bg: rgb(245, 245, 247),
     shell_top: rgb(252, 252, 254),
     shell_bottom: rgb(232, 235, 243),
-    shell_border: rgb(255, 255, 255),
+    // beta.3 去阴影后，浅色外壳描边改用 separator 级极淡灰（纯白在白色桌面上不可见）
+    shell_border: argb(58, 60, 68, 34),
     shell_highlight: argb(255, 255, 255, 230),
     content_bg: argb(255, 255, 255, 222),
     content_border: argb(255, 255, 255, 205),
@@ -193,7 +191,6 @@ const L: Palette = Palette {
     track: argb(118, 118, 128, 34),
     track_on: rgb(52, 199, 89),
     thumb: rgb(255, 255, 255),
-    thumb_shadow: argb(0, 0, 0, 44),
     switch_knob: rgb(255, 255, 255),
     field_bg: argb(255, 255, 255, 196),
     field_border: argb(60, 60, 67, 26),
@@ -216,7 +213,6 @@ const L: Palette = Palette {
     danger_fill: rgb(255, 59, 48),
     window_bg: rgb(245, 245, 247),
     sidebar_bg: rgb(238, 239, 244),
-    card_shadow: argb(24, 32, 64, 26),
 };
 
 const D: Palette = Palette {
@@ -243,7 +239,6 @@ const D: Palette = Palette {
     track: argb(118, 118, 128, 64),
     track_on: rgb(48, 209, 88),
     thumb: argb(140, 140, 150, 210),
-    thumb_shadow: argb(0, 0, 0, 110),
     switch_knob: rgb(255, 255, 255),
     field_bg: argb(255, 255, 255, 16),
     field_border: argb(255, 255, 255, 24),
@@ -266,7 +261,6 @@ const D: Palette = Palette {
     danger_fill: rgb(255, 69, 58),
     window_bg: rgb(28, 28, 30),
     sidebar_bg: rgb(36, 36, 41),
-    card_shadow: argb(0, 0, 0, 120),
 };
 
 impl Palette {
@@ -571,32 +565,6 @@ impl Gfx {
         let _ = GdipClosePathFigure(path);
         self.fill_path(path, color);
         GdipDeletePath(path);
-    }
-
-    /// 柔和外阴影：向四周扩散 `spread`（物理像素）的圆角光晕。
-    /// 用多层递减 alpha 的轮廓叠出近似高斯模糊，避免 GDI+ 无模糊 API 的限制。
-    pub unsafe fn shadow_round(
-        &self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        r: f32,
-        spread: f32,
-        color: Argb,
-        strength: f32,
-    ) {
-        if !self.valid() || w <= 0.0 || h <= 0.0 || spread <= 0.0 {
-            return;
-        }
-        let layers = 10;
-        for i in 0..layers {
-            let t = (i as f32 + 1.0) / layers as f32; // 0..1
-            let grow = spread * t;
-            let a = (1.0 - t).powf(2.2) * strength;
-            let c = fade(color, a);
-            self.fill_round(x - grow, y - grow, w + grow * 2.0, h + grow * 2.0, r + grow, c);
-        }
     }
 
     /// 柔光斑：椭圆径向光斑（中心亮、边缘透明）

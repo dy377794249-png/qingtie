@@ -2,7 +2,7 @@
 //!
 //! 独立弹出窗口（类名 `QingTieMenu`），复用 `ui` 字体与命中几何；形状 / 颜色走
 //! `crate::visual` 的 Apple 令牌：圆角 16 浮层卡片、内嵌圆角胶囊选中/悬停项、细线图标、
-//! 危险项红色着色；外壳挂真背景毛玻璃（`crate::glass`）与窗外柔和投影（`crate::shadow`）。
+//! 危险项红色着色；外壳挂真背景毛玻璃（`crate::glass`）。
 //! 出场动效读取 `anim::K_MENU`，动画值缺失时静态兜底 t=1。
 
 use std::mem::size_of;
@@ -25,11 +25,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
     PostMessageW, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, CS_DROPSHADOW, GWLP_USERDATA, HICON, HWND_TOPMOST,
+    ShowWindow, GWLP_USERDATA, HICON, HWND_TOPMOST,
     IDC_ARROW, LoadCursorW, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_ACTIVATE, WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOVE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE,
-    WNDCLASSW,
+    WNDCLASSW, WNDCLASS_STYLES,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -38,7 +38,7 @@ use crate::anim::{ease_out_back, K_MENU};
 use crate::model::Entry;
 use crate::ui;
 use crate::visual::{colorref, fade, Argb, Gfx, Palette};
-use crate::{glass, shadow, App};
+use crate::{glass, App};
 
 pub const WM_MENU_DONE: u32 = crate::WM_MENU_DONE;
 
@@ -187,12 +187,11 @@ unsafe fn apply_region(hwnd: HWND, w: i32, h: i32, radius: f32, scale: f32) {
     let _ = SetWindowRgn(hwnd, Some(rgn), true);
 }
 
-/// 刷新玻璃抓屏缓存并同步窗外投影（调用时窗口应尚未显示，避免抓到自己）。
+/// 刷新玻璃抓屏缓存（调用时窗口应尚未显示，避免抓到自己）。
 unsafe fn refresh_surface(app: &App, hwnd: HWND) {
     let mut rc = RECT::default();
     let _ = GetWindowRect(hwnd, &mut rc);
     let _ = glass::refresh(hwnd, rc, app.theme.dark, app.scale);
-    shadow::sync(hwnd, CARD_RADIUS, app.theme.dark);
 }
 
 /// 细线菜单图标（Gfx 折线 / 圆头圆角）；颜色由调用方按主题 / 危险态决定。
@@ -474,7 +473,6 @@ unsafe fn activate(app: &mut App, idx: usize) {
     let _ = ReleaseCapture();
     if !app.menu_hwnd.0.is_null() {
         let _ = ShowWindow(app.menu_hwnd, SW_HIDE);
-        shadow::hide(app.menu_hwnd);
     }
     if restore_panel {
         let _ = SetForegroundWindow(app.hwnd);
@@ -492,7 +490,6 @@ pub unsafe fn dismiss(app: &mut App) {
     if visible {
         let _ = ReleaseCapture();
         let _ = ShowWindow(app.menu_hwnd, SW_HIDE);
-        shadow::hide(app.menu_hwnd);
     }
     if restore_panel {
         let _ = SetForegroundWindow(app.hwnd);
@@ -615,7 +612,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             LRESULT(0)
         }
         WM_MOVE => {
-            // 跟随移动：重抓玻璃并同步投影
+            // 跟随移动：重抓玻璃
             refresh_surface(app, hwnd);
             LRESULT(0)
         }
@@ -628,7 +625,6 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         }
         WM_NCHITTEST => LRESULT(1), // HTCLIENT
         WM_DESTROY => {
-            shadow::remove(hwnd);
             glass::invalidate(hwnd);
             app.menu_hwnd = HWND(ptr::null_mut());
             LRESULT(0)
@@ -643,7 +639,7 @@ unsafe fn create_window(app_ptr: *mut App) -> HWND {
     let hinstance = HINSTANCE(hmodule.0);
     let class_name = w!("QingTieMenu");
     let wc = WNDCLASSW {
-        style: CS_DROPSHADOW,
+        style: WNDCLASS_STYLES(0),
         lpfnWndProc: Some(menu_proc),
         cbClsExtra: 0,
         cbWndExtra: 0,
@@ -762,7 +758,6 @@ pub fn open(app: &mut App, items: Vec<MenuItem>, entry: Option<Entry>, x: i32, y
         apply_region(app.menu_hwnd, w, h, CARD_RADIUS, s);
         refresh_surface(app, app.menu_hwnd);
         let _ = ShowWindow(app.menu_hwnd, SW_SHOW);
-        shadow::sync(app.menu_hwnd, CARD_RADIUS, app.theme.dark);
         let _ = SetForegroundWindow(app.menu_hwnd);
         let _ = SetFocus(Some(app.menu_hwnd));
         SetCapture(app.menu_hwnd);
