@@ -265,7 +265,10 @@ pub const ROW_H: f32 = 62.0;
 const CARD_H: f32 = 62.0;
 /// 内容面底边到窗口底边的距离（含页脚上方留白与下边距 14）
 pub const FOOTER_H: f32 = 74.0;
-const EMPTY_H: f32 = 126.0;
+/// 空态自动高度对应的内容面高度：容纳「40 图标 + 14 + 24 标题 + 6 + 20 副文案 + 14 + 32 按钮」共 150，上下各留 40 呼吸感
+pub const EMPTY_SURFACE_H: f32 = 230.0;
+/// 空态浮窗最小逻辑高度：内容面至少 206（150 整组 + 上下各 28），手动拖矮窗口也不挤压文案
+pub const EMPTY_MIN_PANEL_H: f32 = 400.0;
 /// 未记忆高度时的默认可见行数（自动高度最多显示这么多行）
 pub const DEFAULT_ROWS: usize = 7;
 /// 由高度推导可见行数时的上限
@@ -513,7 +516,7 @@ pub fn panel_height_for(
     scale: f32,
 ) -> i32 {
     if filtered.is_empty() {
-        return px(LIST_TOP + EMPTY_H + FOOTER_H, scale);
+        return px(LIST_TOP + EMPTY_SURFACE_H + FOOTER_H, scale);
     }
     let cols = cols.max(1);
     let cw = content_width_logical(client_w_logical, cols);
@@ -808,30 +811,85 @@ pub fn footer_rect(client_h: i32, scale: f32) -> RECT {
     }
 }
 
-/// 空态「清除筛选」胶囊按钮几何：水平居中，位于空态标题/副文案下方、页脚上方。
-pub fn empty_clear_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
-    let bw = px(120.0, scale);
-    let bh = px(32.0, scale);
-    let cx = client_w / 2;
-    let top = client_h - px(FOOTER_H + 96.0, scale);
+/// 主浮窗内层内容面（白色 surface）矩形：paint、空态排版与空态按钮命中共用同一个计算。
+/// `dy` 为面板呼入动效的垂直偏移（稳定态 / 命中测试传 0.0）。
+pub fn content_surface_rect(client_w: i32, client_h: i32, scale: f32, dy: f32) -> RECT {
     RECT {
-        left: cx - bw / 2,
-        top,
-        right: cx + bw / 2,
-        bottom: top + bh,
+        left: px(PAD, scale),
+        top: (px(LIST_TOP, scale) as f32 + dy).round() as i32,
+        right: client_w - px(PAD, scale),
+        bottom: client_h - px(FOOTER_H, scale),
     }
 }
 
-/// 空态「清除筛选」命中检测。按钮仅在搜索词非空或筛选非「全部」(filter != 0) 时可见；
-/// 几何规则见 [`empty_clear_rect`]。
-pub fn hit_empty_clear(app: &App, x: i32, y: i32) -> bool {
-    if !app.query.trim().is_empty() || app.filter != 0 {
-        let (cw, ch) = app.panel_dimensions(app.filtered.len());
-        let r = empty_clear_rect(cw, ch, app.scale);
-        x >= r.left && x < r.right && y >= r.top && y < r.bottom
-    } else {
-        false
+/// 空态整组流式布局矩形（图标砖 → 标题 → 副文案 → 可选「清除筛选」按钮）。
+#[derive(Clone, Copy)]
+pub struct EmptyStateLayout {
+    pub icon: RECT,
+    pub title: RECT,
+    pub sub: RECT,
+    pub clear: Option<RECT>,
+}
+
+/// 空态唯一排版函数：整组在实际内容面 `surface` 内垂直居中（水平也按 `surface` 居中）。
+/// 垂直节奏（逻辑像素）：40 图标 → 14 → 24 标题 → 6 → 20 副文案 → (14 → 32 按钮，仅 can_clear 时)。
+pub fn empty_state_layout(surface: RECT, can_clear: bool, scale: f32) -> EmptyStateLayout {
+    let block_logical = if can_clear { 150.0 } else { 104.0 };
+    let block_h = px(block_logical, scale);
+    let block_top = surface.top + (surface.bottom - surface.top - block_h) / 2;
+    let cx = (surface.left + surface.right) / 2;
+    let icon_s = px(40.0, scale);
+    let icon_left = cx - icon_s / 2;
+    let bw = px(120.0, scale);
+    let clear_left = cx - bw / 2;
+    EmptyStateLayout {
+        icon: RECT {
+            left: icon_left,
+            top: block_top,
+            right: icon_left + icon_s,
+            bottom: block_top + px(40.0, scale),
+        },
+        title: RECT {
+            left: surface.left + px(8.0, scale),
+            right: surface.right - px(8.0, scale),
+            top: block_top + px(54.0, scale),
+            bottom: block_top + px(78.0, scale),
+        },
+        sub: RECT {
+            left: surface.left + px(4.0, scale),
+            right: surface.right - px(4.0, scale),
+            top: block_top + px(84.0, scale),
+            bottom: block_top + px(104.0, scale),
+        },
+        clear: if can_clear {
+            Some(RECT {
+                left: clear_left,
+                top: block_top + px(118.0, scale),
+                right: clear_left + bw,
+                bottom: block_top + px(150.0, scale),
+            })
+        } else {
+            None
+        },
     }
+}
+
+/// 空态「清除筛选」命中检测：与 paint 共用 `content_surface_rect` + `empty_state_layout`，
+/// 尺寸直接取 `GetClientRect(app.hwnd)` 的真实客户区宽高，保证「看到在哪、点就中哪」。
+pub fn hit_empty_clear(app: &App, x: i32, y: i32) -> bool {
+    let can_clear = !app.query.trim().is_empty() || app.filter != 0;
+    if app.filtered.is_empty() && can_clear {
+        let mut cr = RECT::default();
+        let _ = unsafe { GetClientRect(app.hwnd, &mut cr) };
+        let (w, h) = (cr.right - cr.left, cr.bottom - cr.top);
+        if w > 0 && h > 0 {
+            let surf = content_surface_rect(w, h, app.scale, 0.0);
+            if let Some(r) = empty_state_layout(surf, true, app.scale).clear {
+                return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+            }
+        }
+    }
+    false
 }
 
 /// 过滤分段条整体区域
@@ -1882,14 +1940,7 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
     }
 
     // 内层内容面：圆角 18，装列表（定稿 CSS `.surface`：margin-top 12 -> top 120、padding 6、radius 18）
-    let content_top = (px(LIST_TOP, sc) as f32 + dy).round() as i32;
-    let content_bottom = h - px(FOOTER_H, sc);
-    let content_rect = RECT {
-        left: px(PAD, sc),
-        top: content_top,
-        right: w - px(PAD, sc),
-        bottom: content_bottom,
-    };
+    let content_rect = content_surface_rect(w, h, sc, dy);
     if let Some(g) = g {
         // 内层内容面：圆角 18，装列表（空态时同样承载）；底色高不透明度，边框与顶部高光分层
         g.fill_round(
@@ -2110,20 +2161,14 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
 
     // 列表 / 空状态
     if app.filtered.is_empty() {
-        let area_top = px(LIST_TOP, sc);
-        let area_bottom = h - px(FOOTER_H, sc);
-        let block_h = px(50.0, sc);
-        let block_top = area_top + ((area_bottom - area_top - block_h) / 2).max(px(8.0, sc));
+        let can_clear = !app.query.trim().is_empty() || app.filter != 0;
+        // 与命中检测共用同一套内容面矩形与流式排版，按钮永远排在副文案下方，不再压标题
+        let lay = empty_state_layout(content_rect, can_clear, sc);
         let (title, sub) = if !app.query.trim().is_empty() {
-            (
-                "没有找到内容",
-                "试试调整关键词或筛选条件",
-            )
-        } else if app.filter != 0 {
-            (
-                "该分类下暂无内容",
-                "点「全部」返回，或复制新内容后自动归入对应分类",
-            )
+            ("没有找到内容", "试试调整关键词或筛选条件")
+        } else if can_clear {
+            // 下方已有「清除筛选」按钮，副文案保持简洁不重复「点全部返回」
+            ("该分类下暂无内容", "复制新内容后自动归入对应分类")
         } else {
             (
                 "还没有剪贴板记录",
@@ -2131,66 +2176,44 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             )
         };
 
-        // 居中细线图标：放大镜/空盒
-        let icon_size = px(40.0, sc);
-        let icon_cx = w / 2;
-        let icon_top = block_top - px(56.0, sc);
-        let icon_rect = RECT {
-            left: icon_cx - icon_size / 2,
-            top: icon_top,
-            right: icon_cx + icon_size / 2,
-            bottom: icon_top + icon_size,
-        };
+        // 40×40 圆角图标砖内嵌原稿 ic-search SVG（22×22 逻辑像素，#6E6E73 次级灰）
         if let Some(g) = g {
             g.fill_round(
-                icon_rect.left as f32,
-                icon_rect.top as f32,
-                icon_size as f32,
-                icon_size as f32,
+                lay.icon.left as f32,
+                lay.icon.top as f32,
+                (lay.icon.right - lay.icon.left) as f32,
+                (lay.icon.bottom - lay.icon.top) as f32,
                 px(12.0, sc) as f32,
                 pal.icon_tile,
             );
-            let icx = icon_cx as f32;
-            let icy = (icon_rect.top + icon_rect.bottom) as f32 / 2.0;
-            let rr = px(8.0, sc) as f32;
-            let stroke = px(1.8, sc).max(1) as f32;
-            g.stroke_circle(icx, icy, rr, stroke, pal.text_secondary);
-            g.line(icx + rr * 0.7, icy + rr * 0.7, icx + px(11.0, sc) as f32, icy + px(11.0, sc) as f32, stroke, pal.text_secondary);
+            crate::svg_icons::draw(
+                g,
+                SvgIcon::Search,
+                (lay.icon.left + lay.icon.right) as f32 * 0.5,
+                (lay.icon.top + lay.icon.bottom) as f32 * 0.5,
+                22.0 * sc,
+                pal.text_secondary,
+            );
         }
 
-        let title_rect = RECT {
-            left: px(PAD, sc),
-            right: w - px(PAD, sc),
-            top: block_top,
-            bottom: block_top + px(24.0, sc),
-        };
         draw_text(
             hdc,
             title,
-            title_rect,
+            lay.title,
             &app.fonts.semibold,
             crate::visual::colorref(pal.text),
             DT_CENTER | DT_VCENTER,
         );
-        let sub_rect = RECT {
-            left: px(PAD, sc),
-            right: w - px(PAD, sc),
-            top: block_top + px(26.0, sc),
-            bottom: block_top + px(48.0, sc),
-        };
         draw_text(
             hdc,
             sub,
-            sub_rect,
+            lay.sub,
             &app.fonts.meta,
             crate::visual::colorref(pal.text_secondary),
             DT_CENTER | DT_VCENTER,
         );
 
-        // 「清除筛选」胶囊按钮：仅当搜索词非空或筛选非「全部」时显示
-        let can_clear = !app.query.trim().is_empty() || app.filter != 0;
-        if can_clear {
-            let cr = empty_clear_rect(w, h, sc);
+        if let Some(cr) = lay.clear {
             if let Some(g) = g {
                 g.fill_round(
                     cr.left as f32,
@@ -3413,6 +3436,68 @@ mod tests {
         // 待办标签归备忘录
         let todo = entry_with("text", "合同扫描件需要盖公章", "微信", &["待办"], &[]);
         assert_eq!(glyph_kind_for_entry(&todo), GlyphKind::Memo);
+    }
+
+    #[test]
+    fn empty_state_layout_never_overlaps_across_heights_and_scales() {
+        for &sc in &[1.0f32, 1.25, 1.5, 2.0] {
+            for &w_log in &[460.0f32, 600.0] {
+                let w = px(w_log, sc);
+                for &h_log in &[424.0f32, 440.0, 500.0, 640.0] {
+                    let ch = px(h_log, sc);
+                    let surf = content_surface_rect(w, ch, sc, 0.0);
+                    assert_eq!(surf.left, px(PAD, sc));
+                    assert_eq!(surf.right, w - px(PAD, sc));
+                    assert_eq!(surf.bottom, ch - px(FOOTER_H, sc));
+                    for can_clear in [false, true] {
+                        let lay = empty_state_layout(surf, can_clear, sc);
+                        // 图标 40、标题 24、副文案 20 的垂直节奏
+                        assert!(lay.title.top - lay.icon.bottom >= px(13.0, sc));
+                        assert!(lay.sub.top >= lay.title.bottom + px(4.0, sc));
+                        // 无按钮时不留按钮空白段，且副文案底边落在内容面内部
+                        if !can_clear {
+                            assert!(lay.clear.is_none());
+                            assert!(lay.sub.bottom < surf.bottom);
+                        }
+                        if let Some(cr) = lay.clear {
+                            // 用户指定断言：按钮 top >= 副文案 bottom + 12（物理像素也 >= 12）
+                            assert!(cr.top >= lay.sub.bottom + px(12.0, sc));
+                            assert!(cr.top >= lay.sub.bottom + 12);
+                            // 按钮 bottom <= 内容面 bottom - 8
+                            assert!(cr.bottom <= surf.bottom - px(8.0, sc));
+                            assert!(cr.bottom <= surf.bottom - 8);
+                            assert_eq!(cr.bottom - cr.top, px(32.0, sc));
+                            assert_eq!(cr.right - cr.left, px(120.0, sc));
+                            // 整组严格垂直居中于内容面（允许 2px 取整误差）
+                            let block_mid = (lay.icon.top + cr.bottom) / 2;
+                            let surf_mid = (surf.top + surf.bottom) / 2;
+                            assert!((block_mid - surf_mid).abs() <= 2, "block not centered: {block_mid} vs {surf_mid} (h={h_log}, sc={sc})");
+                        } else {
+                            let block_mid = (lay.icon.top + lay.sub.bottom) / 2;
+                            let surf_mid = (surf.top + surf.bottom) / 2;
+                            assert!((block_mid - surf_mid).abs() <= 2);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_auto_and_minimum_window_heights_have_comfortable_margins() {
+        // 自动空态高度：内容面 230，整组 150 → 上下各留 40 逻辑像素
+        let auto_h = panel_height_for(&[], &[], 1, 0, 600.0, 1.0);
+        assert_eq!(auto_h, px(LIST_TOP + EMPTY_SURFACE_H + FOOTER_H, 1.0));
+        let surf = content_surface_rect(px(600.0, 1.0), auto_h, 1.0, 0.0);
+        let lay = empty_state_layout(surf, true, 1.0);
+        let cr = lay.clear.unwrap();
+        assert!(cr.top - lay.sub.bottom >= 12);
+        assert!(lay.icon.top - surf.top >= 36);
+        assert!(surf.bottom - cr.bottom >= 36);
+        // 空态最小窗口高度：内容面高 >= 206，整组 150 → 上下各留 >= 28 逻辑像素
+        let surf_min_h = EMPTY_MIN_PANEL_H - LIST_TOP - FOOTER_H;
+        assert!(surf_min_h >= 200.0);
+        assert!((surf_min_h - 150.0) / 2.0 >= 28.0);
     }
 }
 

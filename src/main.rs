@@ -477,7 +477,12 @@ impl App {
         let mode = ui::cols_mode(self.config.panel_cols);
         let min_w = ui::panel_min_width(0, mode);
         let max_w = (wl - 16.0).max(min_w).min(ui::PANEL_MAX_W);
-        let max_h = (wh - 24.0).max(ui::PANEL_MIN_H);
+        let min_h_logical = if self.filtered.is_empty() {
+            ui::EMPTY_MIN_PANEL_H
+        } else {
+            ui::PANEL_MIN_H
+        };
+        let max_h = (wh - 24.0).max(min_h_logical);
         let ext = self.config.panel_ext;
         // 自动与手动双栏默认 920 宽；单栏保持 560
         let def_w = if ext || mode == 0 || mode == 2 { ui::EXT_W } else { ui::PANEL_W };
@@ -505,7 +510,7 @@ impl App {
             ) as f32
                 / sc
         };
-        let lh = raw_h.clamp(ui::PANEL_MIN_H, max_h);
+        let lh = raw_h.clamp(min_h_logical, max_h);
         (ui::px(lw, sc), ui::px(lh, sc))
     }
 
@@ -3508,9 +3513,14 @@ unsafe extern "system" fn wnd_proc(
             let (wl, wh) = app.work_logical();
             let min_w = ui::panel_min_width(0, app.config.panel_cols);
             let max_w = (wl - 16.0).max(min_w).min(ui::PANEL_MAX_W);
-            let max_h = (wh - 24.0).max(ui::PANEL_MIN_H);
+            let min_h_logical = if app.filtered.is_empty() {
+                ui::EMPTY_MIN_PANEL_H
+            } else {
+                ui::PANEL_MIN_H
+            };
+            let max_h = (wh - 24.0).max(min_h_logical);
             mmi.ptMinTrackSize.x = ui::px(min_w, sc);
-            mmi.ptMinTrackSize.y = ui::px(ui::PANEL_MIN_H, sc);
+            mmi.ptMinTrackSize.y = ui::px(min_h_logical, sc);
             mmi.ptMaxTrackSize.x = ui::px(max_w, sc);
             mmi.ptMaxTrackSize.y = ui::px(max_h, sc);
             LRESULT(0)
@@ -3716,7 +3726,8 @@ fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // 已有实例：通知它打开面板后退出（离屏截图模式不与正在运行的实例抢单例）
-        let snap_only = std::env::var("QINGTIE_SNAPSHOT_DIR").map(|v| !v.trim().is_empty()).unwrap_or(false);
+        let snap_only = std::env::var("QINGTIE_SNAPSHOT_DIR").map(|v| !v.trim().is_empty()).unwrap_or(false)
+            || std::env::var("QINGTIE_SNAPSHOT_EMPTY_DIR").map(|v| !v.trim().is_empty()).unwrap_or(false);
         if !snap_only {
             if let Ok(existing) = windows::Win32::UI::WindowsAndMessaging::FindWindowW(
                 w!("QingTiePanel"),
@@ -4019,6 +4030,13 @@ fn main() {
 
 #[cfg(target_os = "windows")]
 fn snapshot_if_requested(app: &mut App) -> bool {
+    if let Ok(d) = std::env::var("QINGTIE_SNAPSHOT_EMPTY_DIR") {
+        if !d.trim().is_empty() {
+            let _ = std::fs::create_dir_all(&d);
+            unsafe { snapshot_empty_run(app, &d) };
+            return true;
+        }
+    }
     let dir = match std::env::var("QINGTIE_SNAPSHOT_DIR") {
         Ok(d) if !d.trim().is_empty() => d,
         _ => return false,
@@ -4026,6 +4044,179 @@ fn snapshot_if_requested(app: &mut App) -> bool {
     let _ = std::fs::create_dir_all(&dir);
     unsafe { snapshot_run(app, &dir) };
     true
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn snap_set_query(app: &mut App, q: &str) {
+    app.suppress_change = true;
+    let mut w: Vec<u16> = q.encode_utf16().collect();
+    w.push(0);
+    let _ = SetWindowTextW(app.edit, windows::core::PCWSTR(w.as_ptr()));
+    app.suppress_change = false;
+    app.query = q.to_string();
+}
+
+/// v0.12.0-beta.6 空态专项快照（QINGTIE_SNAPSHOT_EMPTY_DIR 指定目录时只跑这几张）：
+/// 仅通过 SW_SHOWNOACTIVATE + PostMessageW / UpdateWindow + BitBlt 完成，不移动鼠标、不注入键盘、不读写剪贴板。
+#[cfg(target_os = "windows")]
+unsafe fn snapshot_empty_run(app: &mut App, dir: &str) {
+    use crate::model::Entry;
+    let now = model::now_ms();
+    let mk = |id: u64, kind: &str, text: &str| -> Entry {
+        serde_json::from_str(&format!(
+            r#"{{"id":{id},"kind":"{kind}","text":"{text}","app":"终端","tags":[],"sensitive":[],"created_at":{now}}}"#
+        ))
+        .unwrap()
+    };
+    let sample = vec![
+        mk(7, "text", "ORIGINAL"),
+        mk(6, "text", "https://example.com/release"),
+        mk(5, "text", "验证码 483920，5 分钟内有效"),
+        mk(4, "text", "明天上午十点开会改到下午两点"),
+        mk(3, "file", "报告_2026.pdf"),
+    ];
+    for id in [TIMER_STATUS, TIMER_EDGE, TIMER_TIP] {
+        let _ = KillTimer(Some(app.hwnd), id);
+    }
+    app.config.window_mode = 0;
+    app.config.panel_cols = 1;
+    app.config.panel_density = 0;
+    app.config.panel_ext = false;
+    app.config.panel_w = 600;
+    app.config.panel_h = 0; // 空态走真实自动高度计算
+    app.sidebar_pinned = false;
+    app.theme = Theme::light();
+
+    let sc = app.scale;
+    let margin = ui::px(24.0, sc).max(16);
+    let (dis_l, _dis_t, dis_r, _dis_b) = app.monitor_work_rect();
+    let mut report = String::new();
+
+    // (文件名, filter 索引, 搜索词, 记忆高度 panel_h（0 = 走自动高度）, 是否清空全部记录)
+    let scenes: Vec<(&str, usize, &str, u32, bool)> = vec![
+        ("v012b6_01_empty_image.png", 2, "", 0, false),
+        ("v012b6_02_empty_search.png", 0, "zzqx不存在的词987", 0, false),
+        ("v012b6_03_empty_all.png", 0, "", 0, true),
+        ("v012b6_04_normal_list.png", 0, "", 640, false),
+        ("v012b6_05_empty_short_440.png", 2, "", 440, false),
+    ];
+
+    for (idx, (name, filter, query, panel_h_cfg, clear_store)) in scenes.iter().enumerate() {
+        if *clear_store {
+            app.store.entries.clear();
+        } else {
+            app.store.entries = sample.clone();
+        }
+        app.filter = *filter;
+        app.selected = 0;
+        app.scroll = 0;
+        app.hover = None;
+        app.hover_action = None;
+        app.status = None;
+        snap_set_query(app, query);
+        app.config.panel_w = 600;
+        app.config.panel_h = *panel_h_cfg;
+        app.refresh_list();
+        let (pw, ph) = app.panel_dimensions(app.filtered.len());
+        let tx = (dis_r - pw - 120).max(dis_l);
+        let ty = 160;
+        let _ = ShowWindow(app.hwnd, SW_HIDE);
+        glass::invalidate(app.hwnd);
+        let _ = SetWindowPos(app.hwnd, None, tx, ty, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+        app.client_w = pw;
+        app.client_h = ph;
+        app.rows_visible = ui::rows_for_view(app, pw, ph);
+        apply_panel_region(app, pw, ph);
+        app.anim.snap(anim::K_SLIDER, app.filter as f32);
+        app.refresh_panel_glass();
+        let _ = ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
+        snap_settle(app, app.hwnd);
+        app.anim.snap(anim::K_SLIDER, app.filter as f32);
+        app.hover = None;
+        app.hover_action = None;
+        let _ = InvalidateRect(Some(app.hwnd), None, false);
+        let _ = UpdateWindow(app.hwnd);
+        // 先做截图，再做端到端按钮点击测试（避免第一张空态图在点击后变成列表图）
+        snap_window(app.hwnd, &format!("{}\\{}", dir, name), margin);
+
+        let mut cr = RECT::default();
+        let _ = GetClientRect(app.hwnd, &mut cr);
+        let (cw, ch) = (cr.right - cr.left, cr.bottom - cr.top);
+        let surf = ui::content_surface_rect(cw, ch, sc, 0.0);
+        let can_clear = !app.query.trim().is_empty() || app.filter != 0;
+        let lay = ui::empty_state_layout(surf, can_clear, sc);
+        report.push_str(&format!(
+            "{name}: filtered={} client_log={:.0}x{:.0} surface_log={:.1}..{:.1}\n",
+            app.filtered.len(),
+            cw as f32 / sc,
+            ch as f32 / sc,
+            surf.top as f32 / sc,
+            surf.bottom as f32 / sc,
+        ));
+        if app.filtered.is_empty() {
+            let clear_info = match lay.clear {
+                Some(r) => format!(
+                    "clear_log={:.1}..{:.1} sub_to_clear_gap={:.2} clear_to_surf_bottom={:.2}",
+                    r.top as f32 / sc,
+                    r.bottom as f32 / sc,
+                    (r.top - lay.sub.bottom) as f32 / sc,
+                    (surf.bottom - r.bottom) as f32 / sc,
+                ),
+                None => format!(
+                    "clear=None sub_to_surf_bottom={:.2}",
+                    (surf.bottom - lay.sub.bottom) as f32 / sc,
+                ),
+            };
+            report.push_str(&format!(
+                "  icon={:.1}..{:.1} title={:.1}..{:.1} sub={:.1}..{:.1} {clear_info}\n",
+                lay.icon.top as f32 / sc,
+                lay.icon.bottom as f32 / sc,
+                lay.title.top as f32 / sc,
+                lay.title.bottom as f32 / sc,
+                lay.sub.top as f32 / sc,
+                lay.sub.bottom as f32 / sc,
+            ));
+            // 验证绘制与命中使用同一矩形：按钮中心命中、标题中心与副文案中心均不误命中
+            if let Some(r) = lay.clear {
+                let bx = (r.left + r.right) / 2;
+                let by = (r.top + r.bottom) / 2;
+                let hit_btn = ui::hit_empty_clear(app, bx, by);
+                let hit_title = ui::hit_empty_clear(
+                    app,
+                    (lay.title.left + lay.title.right) / 2,
+                    (lay.title.top + lay.title.bottom) / 2,
+                );
+                report.push_str(&format!(
+                    "  hit_btn_center={hit_btn} hit_title_center={hit_title}\n"
+                ));
+                // 第一张图拍完后再做端到端按钮点击验证（投递消息到窗口自身，不动真实鼠标键盘）
+                if idx == 0 {
+                    let lp = (((by as u32) & 0xFFFF) << 16) | ((bx as u32) & 0xFFFF);
+                    let _ = PostMessageW(Some(app.hwnd), WM_LBUTTONDOWN, WPARAM(1), LPARAM(lp as isize));
+                    let _ = PostMessageW(Some(app.hwnd), WM_LBUTTONUP, WPARAM(0), LPARAM(lp as isize));
+                    snap_pump(150);
+                    report.push_str(&format!(
+                        "  after_button_click: filter={} filtered_len={} client_h={}\n",
+                        app.filter,
+                        app.filtered.len(),
+                        app.client_h
+                    ));
+                }
+            } else {
+                report.push_str(&format!(
+                    "  hit_title_center={}\n",
+                    ui::hit_empty_clear(
+                        app,
+                        (lay.title.left + lay.title.right) / 2,
+                        (lay.title.top + lay.title.bottom) / 2
+                    )
+                ));
+            }
+        }
+        let _ = ShowWindow(app.hwnd, SW_HIDE);
+        glass::invalidate(app.hwnd);
+    }
+    let _ = std::fs::write(format!("{}\\empty_snapshot_report.txt", dir), report);
 }
 
 #[cfg(not(target_os = "windows"))]

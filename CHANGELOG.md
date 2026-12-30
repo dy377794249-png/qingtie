@@ -8,7 +8,25 @@
 
 ## [Unreleased]
 
-- 待办：推送 GitHub 并在发布时补 Release 链接（本地 `dist\qingtie.exe` 已更新为 beta.5）。
+- 待办：推送 GitHub 并在发布时补 Release 链接（本地 `dist\qingtie.exe` 已更新为 beta.6）。
+
+## [0.12.0-beta.6] — 2026-12-30（预发布，未推送 GitHub）
+
+> 主题：修复空态（如筛选「图片」0 条）下「清除筛选」胶囊按钮压盖标题/副文案的重叠问题，并统一空态绘制、命中与自动高度几何。保留 beta.3（开关整行可点、无阴影）、beta.4（四角 HRGN/玻璃/描边同半径）、beta.5（原始 SVG 1:1 图标与主窗几何）。
+
+### 根因
+
+- **两套互不相干的垂直锚点**：空态图标/标题/副文案按内容区居中计算，而 `empty_clear_rect` 按窗口底边锚定（`client_h - px(FOOTER_H + 96)`）。空列表窗口自适应收缩（自动高度 `LIST_TOP + 126 + FOOTER_H = 320` 逻辑像素）时内容面上移，底边锚定的按钮正好压进标题与副文案中间。
+- **命中尺寸来源不一致**：`hit_empty_clear` 用 `panel_dimensions` 反推宽高，paint 用真实客户区 `w, h`，存在「看着在按钮上、点了没反应」风险；且未判断 `filtered.is_empty()`。
+
+### 变更
+
+- 新增 `ui::content_surface_rect(client_w, client_h, scale, dy)` 与 `ui::empty_state_layout(surface, can_clear, scale)`：paint、空态排版、按钮命中全部共用同一份内容面矩形与流式布局。垂直顺序（逻辑像素）：40×40 图标砖 → 14 → 24 标题 → 6 → 20 副文案 →（14 → 32 高「清除筛选」胶囊，宽 120，仅 `can_clear` 时占高度，不显示不留空隙）。整组在实际绘制的白色内容面内水平、垂直居中。
+- `hit_empty_clear` 改用 `GetClientRect(app.hwnd)` 取真实客户区宽高，并仅在 `filtered.is_empty() && can_clear` 时命中。
+- 空态高度下限与自动高度：`panel_height_for` 空态自动高度改为 `LIST_TOP(120) + EMPTY_SURFACE_H(230) + FOOTER_H(74) = 424` 逻辑像素（按钮版整组 150，上下各留 40）；新增 `EMPTY_MIN_PANEL_H = 400`，浮窗空态时 `panel_dimensions` 与 `WM_GETMINMAXINFO` 的最小高度均不低于 400 逻辑像素（内容面至少 206，上下留白 >= 28），手动拖矮也不顶边。
+- 文案与图标：显示「清除筛选」按钮的分类空态副文案精简为「复制新内容后自动归入对应分类」（去掉与按钮重复的「点全部返回」）；空态图标砖里的手画圆+线（`px(1.8)` 粗线）换成原稿 `SvgIcon::Search`（22×22 逻辑像素居中于 40×40 砖内，颜色用次级灰 `pal.text_secondary`）。
+- 单测：新增 2 个测试（`440/500/640/424` 高度 × `1.0/1.25/1.5/2.0` 缩放 × 有无按钮矩阵断言按钮 `top >= sub.bottom + 12`、`bottom <= surface.bottom - 8` 及居中性；空态自动高度/最小高度留白断言），共 **48 个单测全部通过**；`cargo check` 0 error 0 warning；对比度审计 `failures=0`。
+- 实机快照（仅 `SW_SHOWNOACTIVATE` + 消息投递 + BitBlt，不碰真实鼠标键盘剪贴板）存于 `C:\Users\MechRevo\qtest\v012_beta6_snap\`：图片分类 0 条、搜索无结果、完全无记录、正常列表、记忆短高 440 共 5 张，另有 `empty_snapshot_report.txt` 记录实测矩形与端到端 PostMessage 点击「清除筛选」恢复列表验证。
 
 ## [0.12.0-beta.5] — 2026-12-30（预发布，未推送 GitHub）
 

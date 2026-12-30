@@ -2028,7 +2028,7 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
         // 底部版本小字
         ui::draw_text(
             hdc,
-            "v0.12.0-beta.5",
+            "v0.12.0-beta.6",
             RECT {
                 left: ui::px(20.0, s),
                 top: h - ui::px(30.0, s),
