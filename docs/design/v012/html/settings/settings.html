@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<style>
+  :root {
+    --text: #1D1D1F;
+    --secondary: #6E6E73;
+    --tertiary: #8E8E93;
+    --sep: rgba(60, 60, 67, 0.10);
+    --blue: #0066CC;
+    --blue-fill: #0071E3;
+    --green: #34C759;
+    --track: rgba(118, 118, 128, 0.13);
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1600px; height: 1000px; }
+  body {
+    font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    color: var(--text);
+    position: relative;
+    background:
+      radial-gradient(900px 640px at 10% 6%, rgba(255,242,228,0.95), rgba(255,242,228,0) 66%),
+      radial-gradient(1000px 720px at 90% 10%, rgba(214,223,244,0.95), rgba(214,223,244,0) 64%),
+      radial-gradient(1000px 760px at 80% 98%, rgba(176,192,228,0.92), rgba(176,192,228,0) 62%),
+      radial-gradient(820px 620px at 8% 94%, rgba(235,214,226,0.78), rgba(235,214,226,0) 64%),
+      linear-gradient(128deg, #ecdfd5 0%, #e6dde0 28%, #d8ddeb 60%, #bcc6df 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ---------------- wallpaper ---------------- */
+  .wallpaper { position: absolute; inset: 0; overflow: hidden; }
+  .blob { position: absolute; border-radius: 50%; filter: blur(72px); }
+  .b1 { width: 560px; height: 460px; left: 110px; top: 60px; background: radial-gradient(closest-side, rgba(255,236,214,0.95), rgba(255,236,214,0)); }
+  .b2 { width: 640px; height: 560px; left: 960px; top: -80px; background: radial-gradient(closest-side, rgba(196,214,246,0.92), rgba(196,214,246,0)); }
+  .b3 { width: 700px; height: 620px; left: 960px; top: 520px; background: radial-gradient(closest-side, rgba(150,172,222,0.78), rgba(150,172,222,0)); }
+  .b4 { width: 560px; height: 520px; left: 40px; top: 600px; background: radial-gradient(closest-side, rgba(233,206,224,0.72), rgba(233,206,224,0)); }
+  .b5 { width: 520px; height: 420px; left: 520px; top: 380px; background: radial-gradient(closest-side, rgba(226,216,244,0.55), rgba(226,216,244,0)); }
+  .silk { position: absolute; inset: 0; width: 1600px; height: 1000px; display: block; }
+  .vignette { position: absolute; inset: 0; background: radial-gradient(1500px 1100px at 50% 46%, rgba(255,255,255,0) 55%, rgba(92,104,146,0.10) 100%); }
+
+  .window {
+    width: 1100px;
+    height: 720px;
+    border-radius: 21px;
+    background: #F5F5F7;
+    border: 1px solid rgba(255, 255, 255, 0.65);
+    box-shadow: 0 32px 80px rgba(24, 32, 64, 0.24), 0 8px 24px rgba(24, 32, 64, 0.10);
+    display: flex;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* ---------- Sidebar ---------- */
+  .sidebar {
+    width: 238px;
+    flex: 0 0 238px;
+    background: rgba(250, 250, 252, 0.72);
+    backdrop-filter: blur(40px) saturate(1.55);
+    -webkit-backdrop-filter: blur(40px) saturate(1.55);
+    border-right: 1px solid rgba(60, 60, 67, 0.08);
+    padding: 20px 14px 16px;
+    display: flex;
+    flex-direction: column;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 6px 20px;
+  }
+  .app-icon {
+    width: 28px; height: 28px;
+    border-radius: 8px;
+    background: var(--blue-fill);
+    display: flex; align-items: center; justify-content: center;
+    flex: 0 0 28px;
+  }
+  .app-icon svg { width: 17px; height: 17px; }
+  .brand-name { font-size: 15px; font-weight: 600; letter-spacing: 0.1px; }
+
+  .nav { display: flex; flex-direction: column; gap: 4px; }
+  .nav-item {
+    height: 37px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 10px;
+    font-size: 14px;
+    font-weight: 500;
+    color: #3A3A3C;
+    cursor: default;
+  }
+  .nav-item svg { width: 18px; height: 18px; flex: 0 0 18px; }
+  .nav-item.active {
+    background: rgba(0, 122, 255, 0.12);
+    color: var(--blue);
+  }
+  .version {
+    margin-top: auto;
+    padding: 0 10px;
+    font-size: 11.5px;
+    color: var(--tertiary);
+  }
+
+  /* ---------- Content ---------- */
+  .content {
+    flex: 1;
+    position: relative;
+    padding: 26px 28px 22px;
+    display: flex;
+    flex-direction: column;
+  }
+  .close-btn {
+    position: absolute;
+    top: 16px; right: 18px;
+    width: 34px; height: 34px;
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--secondary);
+    display: flex; align-items: center; justify-content: center;
+    cursor: default;
+  }
+  .close-btn svg { width: 16px; height: 16px; }
+
+  .head h1 { font-size: 26px; font-weight: 650; letter-spacing: 0.2px; }
+  .head p { font-size: 12.5px; color: var(--secondary); margin-top: 6px; }
+
+  .card {
+    background: #FFFFFF;
+    border: 1px solid rgba(60, 60, 67, 0.08);
+    border-radius: 14px;
+    box-shadow: 0 1px 3px rgba(24, 32, 64, 0.06);
+    padding: 6px 18px;
+    margin-top: 18px;
+  }
+  .row {
+    position: relative;
+    height: 55px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .row + .row::before {
+    content: "";
+    position: absolute;
+    left: 0; right: 0; top: 0;
+    border-top: 1px solid var(--sep);
+  }
+  .row-text { display: flex; flex-direction: column; gap: 3px; }
+  .row-title { font-size: 14px; font-weight: 560; color: var(--text); }
+  .row-desc { font-size: 12px; color: var(--secondary); }
+  .row-control { display: flex; align-items: center; justify-content: flex-end; }
+
+  /* Keycap */
+  .keycap {
+    font-family: "Cascadia Code", "Consolas", monospace;
+    font-size: 12.5px;
+    color: var(--text);
+    background: rgba(118, 118, 128, 0.08);
+    border: 1px solid rgba(60, 60, 67, 0.12);
+    border-radius: 8px;
+    padding: 6px 11px;
+    letter-spacing: 0.3px;
+  }
+
+  /* Toggle */
+  .toggle {
+    width: 50px; height: 30px;
+    border-radius: 15px;
+    background: var(--track);
+    position: relative;
+    transition: background 0.15s;
+  }
+  .toggle .knob {
+    position: absolute;
+    top: 2px; left: 2px;
+    width: 26px; height: 26px;
+    border-radius: 50%;
+    background: #FFFFFF;
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.18);
+  }
+  .toggle.on { background: var(--green); }
+  .toggle.on .knob { left: 22px; }
+
+  /* Segmented */
+  .seg {
+    display: flex;
+    background: var(--track);
+    border-radius: 9px;
+    padding: 3px;
+    gap: 2px;
+  }
+  .seg-item {
+    padding: 6px 13px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--secondary);
+    border-radius: 7px;
+    white-space: nowrap;
+  }
+  .seg-item.active {
+    background: #FFFFFF;
+    color: var(--text);
+    box-shadow: 0 1px 3px rgba(24, 32, 64, 0.12);
+  }
+
+  /* Footer */
+  .footer {
+    margin-top: auto;
+    padding-top: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .footer-note { font-size: 12px; color: var(--tertiary); }
+  .primary {
+    height: 33px;
+    padding: 0 22px;
+    border: none;
+    border-radius: 10px;
+    background: var(--blue-fill);
+    color: #FFFFFF;
+    font-size: 14px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: default;
+  }
+
+  svg { display: block; }
+</style>
+</head>
+<body>
+  <div class="wallpaper" aria-hidden="true">
+    <div class="blob b1"></div>
+    <div class="blob b2"></div>
+    <div class="blob b3"></div>
+    <div class="blob b4"></div>
+    <div class="blob b5"></div>
+    <svg class="silk" viewBox="0 0 1600 1000" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="rib1" x1="0" y1="0" x2="1" y2="0.25">
+          <stop offset="0" stop-color="#fff4e6" stop-opacity="0"/>
+          <stop offset="0.28" stop-color="#fff3e2" stop-opacity="0.9"/>
+          <stop offset="0.58" stop-color="#f4e3ee" stop-opacity="0.78"/>
+          <stop offset="0.82" stop-color="#d3ddf4" stop-opacity="0.55"/>
+          <stop offset="1" stop-color="#c3d0ee" stop-opacity="0"/>
+        </linearGradient>
+        <linearGradient id="rib2" x1="0" y1="0" x2="1" y2="-0.2">
+          <stop offset="0" stop-color="#d8c4e6" stop-opacity="0"/>
+          <stop offset="0.3" stop-color="#e2cfe7" stop-opacity="0.62"/>
+          <stop offset="0.62" stop-color="#cfd8f2" stop-opacity="0.68"/>
+          <stop offset="0.85" stop-color="#a9bfe8" stop-opacity="0.6"/>
+          <stop offset="1" stop-color="#9db6e4" stop-opacity="0"/>
+        </linearGradient>
+        <linearGradient id="rib3" x1="0" y1="1" x2="1" y2="0">
+          <stop offset="0" stop-color="#ffe9d2" stop-opacity="0"/>
+          <stop offset="0.4" stop-color="#ffe8cf" stop-opacity="0.62"/>
+          <stop offset="0.72" stop-color="#f0dcd9" stop-opacity="0.42"/>
+          <stop offset="1" stop-color="#dfe3f4" stop-opacity="0"/>
+        </linearGradient>
+        <filter id="soft18" x="-20%" y="-20%" width="140%" height="140%">
+          <feGaussianBlur stdDeviation="20"/>
+        </filter>
+        <filter id="soft10" x="-20%" y="-20%" width="140%" height="140%">
+          <feGaussianBlur stdDeviation="10"/>
+        </filter>
+      </defs>
+      <g filter="url(#soft18)">
+        <path d="M-120,318 C 250,120 520,470 880,318 C 1190,188 1400,120 1720,238 L1720,432 C 1400,314 1190,400 880,524 C 520,676 250,318 -120,500 Z" fill="url(#rib1)" opacity="0.60"/>
+        <path d="M-120,632 C 290,520 560,764 900,636 C 1210,520 1430,596 1720,506 L1720,672 C 1430,762 1210,700 900,812 C 560,940 290,700 -120,812 Z" fill="url(#rib2)" opacity="0.46"/>
+        <path d="M-120,84 C 360,-30 720,150 1090,74 C 1340,22 1520,70 1720,22 L1720,150 C 1520,196 1340,150 1090,200 C 720,276 360,96 -120,212 Z" fill="url(#rib3)" opacity="0.55"/>
+      </g>
+      <g filter="url(#soft10)" opacity="0.5">
+        <path d="M-80,368 C 290,196 548,520 892,380 C 1186,262 1420,196 1700,296" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="3"/>
+        <path d="M-80,702 C 300,596 566,826 906,704 C 1210,596 1440,668 1700,588" fill="none" stroke="#ffffff" stroke-opacity="0.38" stroke-width="2.5"/>
+        <path d="M-80,120 C 350,14 720,192 1088,118" fill="none" stroke="#fff7ec" stroke-opacity="0.6" stroke-width="2.5"/>
+      </g>
+    </svg>
+    <div class="vignette"></div>
+  </div>
+
+  <div class="window" style="z-index:1">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="app-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5" y="4" width="14" height="17" rx="2.5"/>
+            <rect x="8.5" y="2.5" width="7" height="3.5" rx="1.2"/>
+            <path d="M8.5 11h7M8.5 15h4.5"/>
+          </svg>
+        </div>
+        <span class="brand-name">轻贴设置</span>
+      </div>
+
+      <nav class="nav">
+        <div class="nav-item active">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3.1"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          通用
+        </div>
+        <div class="nav-item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M7 3.5h7l4 4V20.5H7z"/>
+            <path d="M14 3.5V8h4"/>
+            <path d="M10 13.5h4M10 16.5h2.5"/>
+          </svg>
+          内容处理
+        </div>
+        <div class="nav-item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3.5l7 3v5.5c0 4.3-3 7.4-7 8.5-4-1.1-7-4.2-7-8.5V6.5z"/>
+            <path d="M9 12l2.2 2.2L15.5 10"/>
+          </svg>
+          隐私
+        </div>
+        <div class="nav-item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <ellipse cx="12" cy="5.5" rx="7" ry="2.8"/>
+            <path d="M5 5.5v6c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8v-6"/>
+            <path d="M5 11.5v6c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8v-6"/>
+          </svg>
+          存储与清理
+        </div>
+        <div class="nav-item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="8.5"/>
+            <path d="M12 11v5"/>
+            <circle cx="12" cy="7.8" r="0.7" fill="currentColor" stroke="none"/>
+          </svg>
+          关于
+        </div>
+      </nav>
+
+      <div class="version">v0.12.0 Beta</div>
+    </aside>
+
+    <section class="content">
+      <button class="close-btn" aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M7 7l10 10M17 7L7 17"/>
+        </svg>
+      </button>
+
+      <header class="head">
+        <h1>通用</h1>
+        <p>呼出方式、快捷键、窗口形态与列表布局</p>
+      </header>
+
+      <div class="card">
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">呼出快捷键</div>
+            <div class="row-desc">按一下快速打开剪贴板</div>
+          </div>
+          <div class="row-control">
+            <div class="keycap">Alt + V</div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">开机自启动</div>
+            <div class="row-desc">登录 Windows 后自动运行</div>
+          </div>
+          <div class="row-control">
+            <div class="toggle on"><div class="knob"></div></div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">暂停监听</div>
+            <div class="row-desc">暂停记录新的复制内容</div>
+          </div>
+          <div class="row-control">
+            <div class="toggle"><div class="knob"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">快捷键方案</div>
+            <div class="row-desc">切换呼出与唤起的按键组合</div>
+          </div>
+          <div class="row-control">
+            <div class="seg">
+              <div class="seg-item active">Alt+V</div>
+              <div class="seg-item">Alt+Q</div>
+              <div class="seg-item">Win+V</div>
+            </div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">窗口形态</div>
+            <div class="row-desc">剪贴板面板出现的位置与形态</div>
+          </div>
+          <div class="row-control">
+            <div class="seg">
+              <div class="seg-item active">浮窗</div>
+              <div class="seg-item">左侧栏</div>
+              <div class="seg-item">右侧栏</div>
+            </div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">浮窗位置</div>
+            <div class="row-desc">浮窗出现时参照的屏幕位置</div>
+          </div>
+          <div class="row-control">
+            <div class="seg">
+              <div class="seg-item active">屏幕中心</div>
+              <div class="seg-item">鼠标指针</div>
+            </div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">列表分栏</div>
+            <div class="row-desc">剪贴板记录在面板中的排布方式</div>
+          </div>
+          <div class="row-control">
+            <div class="seg">
+              <div class="seg-item active">单栏</div>
+              <div class="seg-item">双栏</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="footer">
+        <span class="footer-note">更改会立即生效，保存在本机</span>
+        <button class="primary">关闭</button>
+      </footer>
+    </section>
+  </div>
+</body>
+</html>

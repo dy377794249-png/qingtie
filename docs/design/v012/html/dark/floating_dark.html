@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>轻贴 v0.12 · 02 深色浮窗</title>
+<style>
+:root{
+  --font: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --ink: #F5F5F7;
+  --ink2: #A1A1A6;
+  --ink3: #8E8E93;
+  --sep: rgba(255,255,255,0.09);
+  --track: rgba(118,118,128,0.24);
+  --blue: #0A84FF;
+  --blue-sel: rgba(10,132,255,0.18);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1600px;height:1000px;overflow:hidden}
+body{
+  font-family:var(--font);
+  position:relative;
+  background:#0B1020;
+  -webkit-font-smoothing:antialiased;
+  text-rendering:geometricPrecision;
+}
+
+/* ---------------- wallpaper：深墨蓝 + 边缘低饱和蓝紫/青色极光 ---------------- */
+.wallpaper{position:absolute; inset:0; overflow:hidden}
+.wallpaper .base{position:absolute; inset:0; background:linear-gradient(160deg, #0C1226 0%, #0B1020 45%, #0A0E1C 100%);}
+.blob{position:absolute; border-radius:50%; filter:blur(72px)}
+.b1{width:560px;height:460px;left:-120px;top:-60px;background:radial-gradient(closest-side, rgba(92,88,168,0.50), rgba(92,88,168,0));}
+.b2{width:640px;height:560px;right:-160px;top:40px;background:radial-gradient(closest-side, rgba(42,112,134,0.46), rgba(42,112,134,0));}
+.b3{width:700px;height:620px;right:-120px;bottom:-180px;background:radial-gradient(closest-side, rgba(60,70,148,0.42), rgba(60,70,148,0));}
+.b4{width:560px;height:520px;left:-100px;bottom:-160px;background:radial-gradient(closest-side, rgba(30,86,110,0.34), rgba(30,86,110,0));}
+
+/* ---------------- floating panel 600×640 ---------------- */
+.panel{
+  position:absolute; left:500px; top:172px; width:600px; height:640px;
+  border-radius:26px;
+  background: rgba(28,28,32,0.68);
+  -webkit-backdrop-filter: blur(40px) saturate(1.55);
+  backdrop-filter: blur(40px) saturate(1.55);
+  border:1px solid rgba(255,255,255,0.12);
+  box-shadow:
+    0 36px 90px rgba(0,0,0,0.55),
+    inset 0 1px 0 rgba(255,255,255,0.10);
+  padding:20px 16px 0;
+  display:flex; flex-direction:column;
+}
+
+/* toolbar */
+.toolbar{display:flex; align-items:center; gap:16px; height:42px; flex:none}
+.search{
+  flex:1; height:42px; border-radius:21px;
+  display:flex; align-items:center; gap:9px;
+  padding:0 16px 0 15px;
+  background: rgba(118,118,128,0.13);
+  border:1px solid rgba(255,255,255,0.08);
+  box-shadow: inset 0 1px 2px rgba(0,0,0,0.22);
+}
+.search svg{width:18px; height:18px; color:#8E8E93; flex:none}
+.search .ph{font-size:14.5px; font-weight:400; color:#8E8E93; line-height:1; letter-spacing:.1px; white-space:nowrap}
+.actions{display:flex; align-items:center; gap:6px; flex:none}
+.iconbtn{width:34px; height:34px; border-radius:50%; display:grid; place-items:center; color:#A1A1A6; background:transparent; flex:none}
+.iconbtn svg{width:19px; height:19px}
+
+/* segmented filter */
+.seg{
+  position:relative; margin-top:12px; height:34px; flex:none;
+  border-radius:10px; background:var(--track); padding:2px;
+  display:flex; align-items:stretch;
+}
+.seg .thumb{
+  position:absolute; top:2px; bottom:2px; left:2px;
+  width:calc((100% - 4px) / 6); border-radius:8px;
+  background: rgba(118,118,128,0.52);
+  box-shadow: 0 1px 4px rgba(0,0,0,0.28);
+}
+.seg .item{
+  position:relative; flex:1; display:grid; place-items:center;
+  font-size:13px; font-weight:500; color:var(--ink2); line-height:1; letter-spacing:.15px;
+}
+.seg .item.on{color:var(--ink); font-weight:600}
+
+/* content surface */
+.surface{
+  margin-top:12px; flex:none;
+  border-radius:18px;
+  background: rgba(28,28,30,0.82);
+  border:1px solid rgba(255,255,255,0.07);
+  padding:6px;
+}
+.row{
+  position:relative; height:62px; display:flex; align-items:center;
+  padding:0 12px; border-radius:12px;
+}
+.row.sel{background: var(--blue-sel)}
+.row:not(:last-child)::after{
+  content:''; position:absolute; left:56px; right:12px; bottom:0;
+  height:1px; background: var(--sep);
+}
+.tile{
+  width:34px; height:34px; border-radius:9px; flex:none;
+  background: rgba(255,255,255,0.07); color:#B8B8BE;
+  display:grid; place-items:center;
+}
+.tile svg{width:20px; height:20px}
+.row.sel .tile{background: rgba(10,132,255,0.18); color:var(--blue)}
+.txt{margin-left:10px; flex:1; min-width:0; display:flex; flex-direction:column; justify-content:center; gap:2px}
+.main{
+  font-size:15px; font-weight:500; color:var(--ink); line-height:20px;
+  letter-spacing:.1px; white-space:nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.sub{
+  font-size:12.5px; font-weight:400; color:var(--ink2); line-height:16px;
+  letter-spacing:.15px; white-space:nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.rightside{margin-left:12px; flex:none; display:flex; align-items:center; gap:10px}
+.tag{
+  font-size:11.5px; font-weight:500; line-height:1;
+  padding:4px 8px 4.5px; border-radius:999px; white-space:nowrap; letter-spacing:.25px;
+}
+.tag.blue{background: rgba(10,132,255,0.18); color:#6FB7FF}
+.tag.warn{background: rgba(255,159,10,0.15); color:#FFC799}
+.num{
+  width:14px; text-align:right; font-size:12px; font-weight:400;
+  color:var(--ink3); line-height:1; font-variant-numeric: tabular-nums;
+}
+
+/* footer */
+.footer{
+  margin-top:auto; margin-bottom:14px; flex:none;
+  padding:0 4px; height:16px;
+  display:flex; align-items:center; justify-content:space-between;
+  font-size:12px; font-weight:400; color:var(--ink3); line-height:16px;
+  letter-spacing:.1px; font-variant-numeric: tabular-nums;
+  white-space:nowrap;
+}
+</style>
+</head>
+<body>
+
+<!-- ============ wallpaper ============ -->
+<div class="wallpaper" aria-hidden="true">
+  <div class="base"></div>
+  <div class="blob b1"></div>
+  <div class="blob b2"></div>
+  <div class="blob b3"></div>
+  <div class="blob b4"></div>
+</div>
+
+<!-- ============ icon symbols（与 01 同一套） ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="ic-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="10.8" cy="10.8" r="6.6"/><path d="m15.7 15.7 4.3 4.3"/>
+    </symbol>
+    <symbol id="ic-density" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m12 3.9 8.1 4.3-8.1 4.3-8.1-4.3z"/><path d="m4.4 12.1 7.6 4 7.6-4"/><path d="m4.4 15.9 7.6 4 7.6-4"/>
+    </symbol>
+    <symbol id="ic-columns" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="4" y="4.6" width="16" height="14.8" rx="2.6"/><path d="M12 4.6v14.8"/>
+    </symbol>
+    <symbol id="ic-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14 4.6h5.4V10"/><path d="M19.2 4.8 13.4 10.6"/><path d="M10 19.4H4.6V14"/><path d="M4.8 19.2l5.8-5.8"/>
+    </symbol>
+    <symbol id="ic-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="3.1"/>
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+    </symbol>
+
+    <symbol id="ic-doc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M13.8 3.4H7.4a2 2 0 0 0-2 2v13.2a2 2 0 0 0 2 2h9.2a2 2 0 0 0 2-2V8.2z"/><path d="M13.8 3.4v4.8h4.8"/><path d="M8.9 13h6.2"/><path d="M8.9 16.4h4.2"/>
+    </symbol>
+    <symbol id="ic-files" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M15.6 7.6V5.8a2 2 0 0 0-2-2H6.4a2 2 0 0 0-2 2v10.4a2 2 0 0 0 2 2h1.8"/><rect x="8.4" y="7.2" width="11.2" height="13.4" rx="2"/><path d="M11.8 11.6h4.4"/><path d="M11.8 15.2h3"/>
+    </symbol>
+    <symbol id="ic-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m8.6 7.4-4.8 4.6 4.8 4.6"/><path d="m15.4 7.4 4.8 4.6-4.8 4.6"/>
+    </symbol>
+    <symbol id="ic-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3.3 5.6 5.9v5.2c0 4 2.7 6.9 6.4 8.2 3.7-1.3 6.4-4.2 6.4-8.2V5.9z"/><path d="m9.4 11.7 1.9 1.9 3.4-3.6"/>
+    </symbol>
+    <symbol id="ic-bubble" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 4.4c-4.4 0-8 3.1-8 7s3.6 7 8 7c.95 0 1.86-.14 2.7-.4L19.3 20l-1.15-3.5c1.18-1.2 1.85-2.8 1.85-4.5 0-3.9-3.6-7-8-7z"/><path d="M8.6 11.4h6.8"/>
+    </symbol>
+    <symbol id="ic-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10.3 13.7a4.1 4.1 0 0 0 5.8 0l2.9-2.9a4.1 4.1 0 0 0-5.8-5.8l-1.3 1.3"/><path d="M13.7 10.3a4.1 4.1 0 0 0-5.8 0l-2.9 2.9a4.1 4.1 0 0 0 5.8 5.8l1.3-1.3"/>
+    </symbol>
+    <symbol id="ic-memo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="5.2" y="5.4" width="13.6" height="15" rx="2.4"/><path d="M8.8 3.2v4"/><path d="M12 3.2v4"/><path d="M15.2 3.2v4"/><path d="M9 11.6h6"/><path d="M9 15.2h3.8"/>
+    </symbol>
+  </defs>
+</svg>
+
+<!-- ============ panel ============ -->
+<div class="panel" id="panel">
+  <div class="toolbar">
+    <div class="search">
+      <svg><use href="#ic-search"/></svg>
+      <span class="ph">搜索内容、拼音首字母、来源或标签</span>
+    </div>
+    <div class="actions">
+      <div class="iconbtn" title="密度"><svg><use href="#ic-density"/></svg></div>
+      <div class="iconbtn" title="分栏"><svg><use href="#ic-columns"/></svg></div>
+      <div class="iconbtn" title="扩展"><svg><use href="#ic-expand"/></svg></div>
+      <div class="iconbtn" title="设置"><svg><use href="#ic-gear"/></svg></div>
+    </div>
+  </div>
+
+  <div class="seg">
+    <div class="thumb"></div>
+    <div class="item on">全部</div>
+    <div class="item">文本</div>
+    <div class="item">图片</div>
+    <div class="item">文件</div>
+    <div class="item">置顶</div>
+    <div class="item">队列</div>
+  </div>
+
+  <div class="surface">
+    <div class="row sel">
+      <div class="tile"><svg><use href="#ic-doc"/></svg></div>
+      <div class="txt">
+        <div class="main">ORIGINAL</div>
+        <div class="sub">终端 · 刚刚 · 8 字</div>
+      </div>
+      <div class="rightside"><span class="tag blue">原格式</span><span class="num">1</span></div>
+    </div>
+    <div class="row">
+      <div class="tile"><svg><use href="#ic-files"/></svg></div>
+      <div class="txt">
+        <div class="main">a.txt 等 2 项</div>
+        <div class="sub">文本文件 · 刚刚 · 2 个文件</div>
+      </div>
+      <div class="rightside"><span class="num">2</span></div>
+    </div>
+    <div class="row">
+      <div class="tile"><svg><use href="#ic-code"/></svg></div>
+      <div class="txt">
+        <div class="main">SELECT id, name FROM orders;</div>
+        <div class="sub">终端 · 刚刚 · 28 字</div>
+      </div>
+      <div class="rightside"><span class="num">3</span></div>
+    </div>
+    <div class="row">
+      <div class="tile"><svg><use href="#ic-shield"/></svg></div>
+      <div class="txt">
+        <div class="main">138****8000</div>
+        <div class="sub">终端 · 1 分钟前 · 11 字</div>
+      </div>
+      <div class="rightside"><span class="tag warn">已遮罩</span><span class="num">4</span></div>
+    </div>
+    <div class="row">
+      <div class="tile"><svg><use href="#ic-bubble"/></svg></div>
+      <div class="txt">
+        <div class="main">验证码 483920，5 分钟内有效</div>
+        <div class="sub">终端 · 2 分钟前 · 17 字</div>
+      </div>
+      <div class="rightside"><span class="num">5</span></div>
+    </div>
+    <div class="row">
+      <div class="tile"><svg><use href="#ic-link"/></svg></div>
+      <div class="txt">
+        <div class="main">https://example.com/a</div>
+        <div class="sub">浏览器 · 3 分钟前 · 21 字</div>
+      </div>
+      <div class="rightside"><span class="num">6</span></div>
+    </div>
+    <div class="row">
+      <div class="tile"><svg><use href="#ic-memo"/></svg></div>
+      <div class="txt">
+        <div class="main">明天上午十点开会改到下午两点</div>
+        <div class="sub">备忘录 · 5 分钟前 · 14 字</div>
+      </div>
+      <div class="rightside"><span class="num">7</span></div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <span>↑↓ 选择 · Enter 粘贴 · Ctrl+E 预览 · F1 语法</span>
+    <span>共 7 条</span>
+  </div>
+</div>
+
+</body>
+</html>

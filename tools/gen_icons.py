@@ -721,7 +721,8 @@ mod tests {
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--design-dir", default=r"C:\Users\MechRevo\qtest\v012_design")
+    default_design = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "design", "v012", "html")
+    ap.add_argument("--design-dir", default=default_design)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 

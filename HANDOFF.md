@@ -1,5 +1,7 @@
 # 轻贴 QingTie · 任务交接书
 
+> **【分支提示｜当前为 `v0.12-beta` 分支】** 如果你接手的是 12 版本（当前 `0.12.0-beta.6`），请先读 **[`docs/HANDOFF_V0.12.md`](docs/HANDOFF_V0.12.md)**（12 版专属交接书：分支地图、beta.1→beta.6 演进与踩坑根因、用户拍板硬规则、待办清单）。`main` 与 `v0.11` 分支仍停留在 v0.11.1 正式版（`421a2a5`），11 版的交接文档以那两边未改动的 `HANDOFF.md` 原文为准。下方正文为 v0.11.1 交接原文，其中“产品定位与明确不做”“工程约束”等原则在 12 版同样适用。
+
 交接日期：2026-12-28　　当前版本：v0.11.1（代码与测试 commit `4779032`，文档 commit 见最新 `git log -1`；GitHub Release v0.11.1：https://github.com/dy377794249-png/qingtie/releases/tag/v0.11.1 ；v0.11.0 Release：https://github.com/dy377794249-png/qingtie/releases/tag/v0.11.0 ）　　仓库：https://github.com/dy377794249-png/qingtie
 
 本文件是接手人的唯一入口。读完本文即可开始开发；细节分别落在 `ROADMAP.md`（要做什么）、`CONTRIBUTING.md`（怎么做）、`docs/ARCHITECTURE.md`（代码怎么组织）、`docs/TESTING.md`（怎么验收）。GitHub Issues 与里程碑是任务状态的唯一权威来源，本文与 ROADMAP 只描述规格，不重复维护进度。
