@@ -10,6 +10,30 @@
 
 - 待后续版本规划。
 
+## [0.12.0-beta.9] — 2027-01-02（预发布，GitHub Releases）
+
+> 主题：修复使用鼠标滚轮上下滚动列表时上方搜索栏仍闪烁的问题（beta.8 修好了鼠标悬停滑动闪烁，滚轮路径仍在整窗重绘）。
+
+### 根因（与 beta.8 悬停闪烁的差别）
+
+- **beta.8 只局部化了鼠标悬停，没动滚轮路径**：滚轮消息 `WM_MOUSEWHEEL` → `scroll_by` → `set_scroll_index`（以及滚动条拖动 `panel_scroll_drag`、滚动条轨道翻页 `scroll_page`）在 `src/main.rs` 的 `set_scroll_index` 里仍然调用 `self.invalidate()`，即 `InvalidateRect(hwnd, NULL, false)` **整个主窗口失效**（beta.8 只在 `WM_MOUSEMOVE` / `WM_MOUSELEAVE` 改成了局部脏矩形）。因此每拨一下滚轮都会整窗重绘一次搜索胶囊和静态工具栏。
+- **滚轮清空悬停与合成 `WM_MOUSEMOVE` 叠加**：`set_scroll_index` 每次滚动把 `self.hover` 清成 `None` 并全窗失效；真实硬件滚轮后系统会根据静止鼠标位置合成新的 `WM_MOUSEMOVE`，再次触发 hover 状态变化（另在 beta.8 里无提示气泡变化时也会 `anim_kick()` 起 16ms 定时器），在真实滚轮连续输入下形成多路整窗/局部重绘叠加，Owner 看到搜索栏随滚轮翻页闪动。而 beta.8 修的是纯鼠标移动（不滚轮）时的 hover 分支，Owner 实测悬停已不闪、滚轮仍闪，与代码完全吻合。
+- **列表绘制缺少严格视口裁剪**：此前 `src/ui.rs` 列表行循环只靠 `rows_for_view` 估算行数（带 `+2px` 容差与可变卡片高度），没有 GDI / GDI+ 列表视口裁剪；局部失效时若行文字/选中条/分隔线稍微越界，可能画进搜索框下方边缘或底栏留下残影。
+
+### 修复
+
+- **统一滚动失效入口**：新增 `App::invalidate_scroll_area()`，内部调用 `search_focus.rs` 新增的纯函数 `scroll_dirty_rects(client, protected_search, list_viewport, extra)`（列表视口 ∪ 滚动条轨道等附加区，裁剪到客户区后**扣除搜索框保护区**），只失效列表视口与滚动条区域，绝不包含搜索胶囊与上方静态工具栏。以下路径统一改走它：
+  - `set_scroll_index`（覆盖 `WM_MOUSEWHEEL` 的 `scroll_by`、滚动条轨道 `scroll_page`、滚动条拖动）——替换原全窗 `self.invalidate()`；
+  - 滚动条轨道点击分支原先紧跟的 `app.invalidate()` 改为 `app.invalidate_scroll_area()`；
+  - `anim_tick` 非面板开合/位移弹簧分支改为直接调用 `self.invalidate_scroll_area()`（与滚轮共用同一套纯函数计算）。
+- **滚动不丢焦点外观、不空转定时器**：保持 `search_focus` 的焦点语义完全不变（`set_scroll_index` 本身不清键盘焦点，也不重绘搜索框，故蓝环稳定）；`WM_MOUSEMOVE` / `WM_MOUSELEAVE` 里只有当提示气泡原本活跃（`tip_ready` 或 `K_TIP > 0.01`）时才 `anim_kick()`，纯悬停切换不再无意义地起 16ms 定时器。`set_scroll_index` 清空 hover 不需要额外全窗失效（本次视口失效已覆盖旧 hover 区域；真实鼠标位置变化时的下一次 `WM_MOUSEMOVE` 仍走局部脏矩形）。
+- **列表视口严格裁剪**：新增 `ui::list_viewport_rect` 与 `legacy::ui::list_viewport_rect`（并在 `uistyle::Ui` 分发），与失效矩形计算共用同一几何：苹果风与内容面矩形一致（搜索与过滤条下方、底栏上方），极简风顶自 `LIST_TOP`、底至页脚顶。两套 `paint` 的非空列表行循环全部包上视口裁剪：GDI 用 `SaveDC` + `IntersectClipRect` + `RestoreDC`，苹果风 GDI+ 额外在 `Gfx` 新增 `save_clip_state`/`restore_clip_state`/`clip_rect`（`GdipSaveGraphics`/`GdipRestoreGraphics` + `GdipSetClipRect` 取交集），既不画进搜索框也不越界画进底栏，滚动条、底栏与提示气泡恢复正常绘制。极简风同样受益，外观配色不变。四角 `DWMWCP_DONOTROUND`、浮窗拖动 `HTCAPTION` 空白带、自动更新与 release profile 均未动。
+
+### 测试
+
+- 新增 2 个纯逻辑单测：`scroll_dirty_rects` 在 80 步滚轮/滚动动画 tick 及附加滚动条轨道下的失效矩形均与搜索保护区、搜索胶囊、工具栏按钮不相交，以及 hover 被滚动清空时的局部失效同样不碰搜索；`list_viewport_rect`（苹果与极简、1.0~2.0 缩放、460~1100 宽矩阵）与搜索框/过滤条/工具栏按钮/页脚无重叠，且经 `scroll_dirty_rects` 计算的失效矩形均不含搜索保护区。单测由 81 增至 **83 项全部通过**；`cargo check --all-targets` 0 error 0 warning；对比度审计 `failures=0`。
+- 隔离环境真实 release 二进制滚轮像素采样（不注入真实键鼠，只投递 `WM_MOUSEWHEEL` `delta=±120`）：苹果风与极简风各跑 **4 轮（每轮 12 次向下 + 12 次向上，共 96 次滚轮）+ 10 次滚轮结束后的静止采样，共 106 次**，每次同时用 `PrintWindow` 位图裁剪哈希与屏幕 `ImageGrab` 哈希检查搜索胶囊（含外框保护区）——双 UI 两项结果均为 **106/106 全部恒定不变**。另保存多页向下滚动后的整窗截图目视确认列表上下边缘干净无残影、搜索框正常，离屏双 UI 快照确认设置页无回归（快照显示 `v0.12.0-beta.9`）。
+
 ## [0.12.0-beta.8] — 2027-01-02（预发布，GitHub Releases）
 
 > 主题：修复苹果风主浮窗在鼠标滑过列表卡片时上方搜索栏边框反复闪烁（蓝环与灰框交替）的问题；本版同时作为首个由运行中的 `0.12.0-beta.7` 客户端自动更新实测升级的版本（无需手动替换 exe）。

@@ -1,7 +1,7 @@
 # 轻贴 QingTie · v0.12 分支交接书
 
 > 交接日期：2026-12-30（2027-01-02 更新顶部说明）  
-> 当前版本：`0.12.0-beta.8`（已合入 `main` 并发布 GitHub 预发布 Release；下方正文中的分支地图与版本演进写于 2026-12-30 的 v0.12-beta 分支时期，`main` 后来已合入 v0.12 系列不再是 `421a2a5`，`v0.11` 分支与 tag `v0.11.1` 仍保持 `421a2a5` 未动）  
+> 当前版本：`0.12.0-beta.9`（已合入 `main` 并发布 GitHub 预发布 Release；下方正文中的分支地图与版本演进写于 2026-12-30 的 v0.12-beta 分支时期，`main` 后来已合入 v0.12 系列不再是 `421a2a5`，`v0.11` 分支与 tag `v0.11.1` 仍保持 `421a2a5` 未动）  
 > 稳定旧版入口：`v0.11` 分支与 tag `v0.11.1`（GitHub Latest 仍为 v0.11.1）  
 > 仓库：https://github.com/dy377794249-png/qingtie
 
@@ -153,6 +153,16 @@ beta.6 已经通过：编译 0/0、48 个 Rust 单测、对比度审计 0 失败
 - **根因代码证据**：`src/ui.rs` `paint()` 搜索胶囊分支原来直接 `let focused = GetFocus() == app.edit;` 决定画 `focus_ring` 还是只画 `field_border` 灰框；而 `main.rs` `WM_MOUSEMOVE`/`WM_MOUSELEAVE` 每次列表悬停变化都 `app.invalidate()`（`InvalidateRect(hwnd, NULL, false)` 全窗失效）并 `anim_kick()`，16ms `anim_tick` 也全窗失效。搜索栏被以动画帧频率反复重画，一旦 `WM_PAINT` 在系统焦点/激活/非客户区（含 beta.7 新加的 `HTCAPTION` 拖动带）派发间隙读到瞬时 `GetFocus() != app.edit` 就画一帧灰框，下一帧又恢复蓝框。另主窗 `WM_SETFOCUS` 未处理，点到非客户区拖动带会让焦点停在主窗 `hwnd` 而不回 `edit`。
 - **修复（新模块 `src/search_focus.rs`）**：`App.search_focus: SearchFocusState` 只在 `edit_proc` 的 `WM_SETFOCUS`/`WM_KILLFOCUS` 更新（`WM_KILLFOCUS` 且 `wParam == app.hwnd` 面板内部转移保持 true），`ui.rs` 只读 `app.search_focused()`，不再在 `WM_PAINT` 调 `GetFocus()`；焦点状态真变化只失效搜索胶囊外扩区。列表悬停走 `hover_dirty_rects` 局部脏矩形（旧行 ∪ 新行 ∪ 附加区扣除搜索保护区），`anim_tick` 非面板开合弹簧只失效搜索保护区以下区域；主窗 `WM_SETFOCUS` 把焦点交回 `app.edit`。绘制双缓冲和 `WM_ERASEBKGND=1` 保持不动。极简风搜索框本身是无条件画蓝框（`legacy/ui.rs` 固定 `theme.accent` 2px 描边，无蓝/灰分支），无需改配色逻辑。
 - **验证纪律**：不要注入真实鼠标键盘来测这个 bug（投 `PostMessageW` 消息 + `PrintWindow`/只读像素采样即可）。本版单测 **81 项全过**（新增 `src/search_focus.rs` 4 个测试），`cargo check --all-targets` 0 警告。本版发布后用运行中的 `0.12.0-beta.7` 客户端实测自动更新升级到 `0.12.0-beta.8`（真机端到端验证 `update.rs` 自替换链路，切勿手动覆盖 `dist/qingtie.exe` 冒充自动更新）。
+
+---
+
+## 五之四、v0.12.0-beta.9 交付摘要（2027-01-02）
+
+修 Owner 反馈「鼠标滑动（悬停）不闪了，但鼠标滚轮上下翻页还是会闪」：
+
+- **根因**：beta.8 只把 `WM_MOUSEMOVE`/`WM_MOUSELEAVE` 改成了局部脏矩形，滚轮链路 `WM_MOUSEWHEEL` → `scroll_by` → `set_scroll_index`（及滚动条拖动/轨道翻页 `scroll_page`）仍在 `set_scroll_index` 末尾调用 `self.invalidate()`（`InvalidateRect(hwnd, NULL, false)` 全窗失效）。而且 `set_scroll_index` 每次把 `hover` 清 None，真实硬件滚轮后系统会按静止光标位置再合成 `WM_MOUSEMOVE`，导致 hover 反复置空/恢复并叠加失效；同时列表行绘制缺视口裁剪（只有 `rows_for_view` 的 `+2px` 容差估算）。所以纯悬停不闪了、滚轮仍闪。
+- **修复**：新增 `App::invalidate_scroll_area()` 与 `search_focus::scroll_dirty_rects` 纯函数（列表视口 ∪ 滚动条轨道等附加区 ∩ 客户区 − 搜索保护区），`set_scroll_index`、滚动条点击与 `anim_tick` 非面板弹簧分支统一改用它；提示气泡不活跃时悬停不再 `anim_kick` 空转定时器。新增 `ui::list_viewport_rect` / `legacy::ui::list_viewport_rect` 与 `Gfx::clip_rect`/`save_clip_state`/`restore_clip_state`（`visual.rs`），两套 `paint` 列表行循环包上 GDI `SaveDC`+`IntersectClipRect`+`RestoreDC`（苹果风叠加 GDI+ clip 保存恢复），保证局部重绘时行内容严格裁在列表视口内不外溢。`search_focus` 焦点语义、拖动带、四角 `DONOTROUND`、自动更新均不动。
+- **测试基线**：单测 **83 项全过**（81 + 2 新增），`cargo check --all-targets` 0 警告。隔离 release 投递 `WM_MOUSEWHEEL`（±120，双 UI 各 96 次滚轮 + 10 次结束采样 = 106 次），`PrintWindow` 与屏幕 `ImageGrab` 搜索胶囊哈希均为 **106/106 恒定**。本版同样通过 beta.8 客户端自动更新升级到 beta.9 验证（切勿手改 `dist/qingtie.exe`）。
 
 ---
 
