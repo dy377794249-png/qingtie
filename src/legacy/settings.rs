@@ -19,7 +19,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, LoadCursorW, RegisterClassW,
-    SetCursor, SetWindowLongPtrW, SetWindowPos, CS_DROPSHADOW, GWLP_USERDATA, HICON, IDC_ARROW,
+    PostMessageW, SetCursor, SetWindowLongPtrW, SetWindowPos, CS_DROPSHADOW, GWLP_USERDATA, HICON, IDC_ARROW,
     IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MINMAXINFO, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOZORDER, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE,
     WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
@@ -102,6 +102,9 @@ pub struct Layout {
     /// 列表分栏：单栏 / 双栏
     pub row_cols: RECT,
     pub seg_cols: [RECT; 3],
+    /// 界面风格：0.12 苹果风 / 0.11 Rust 极简
+    pub row_style: RECT,
+    pub seg_style: [RECT; 2],
     // 内容处理
     pub row_rules: RECT,
     pub toggle_rules: RECT,
@@ -171,7 +174,7 @@ fn header_bottom(w: i32, s: f32) -> i32 {
 /// 分组内容总高（逻辑像素，含底部留白与脚注），超出视口时滚动
 pub fn group_content_h(group: usize) -> f32 {
     match group {
-        0 => 7.0 * ROW_H + 16.0,
+        0 => 8.0 * ROW_H + 16.0,
         1 => 3.0 * ROW_H + 12.0 + 20.0 + 16.0,
         2 => 2.0 * ROW_H + 12.0 + 20.0 + 16.0,
         3 => 3.0 * ROW_H + GAP + ROW_H2 + 16.0 + 18.0 + 4.0 + 2.0 * ROW_H2 + 16.0,
@@ -477,6 +480,8 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
     let mut seg_pos = [RECT::default(); 2];
     let mut row_cols = RECT::default();
     let mut seg_cols = [RECT::default(); 3];
+    let mut row_style = RECT::default();
+    let mut seg_style = [RECT::default(); 2];
     let mut row_rules = RECT::default();
     let mut toggle_rules = RECT::default();
     let mut row_clean = RECT::default();
@@ -515,7 +520,7 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
 
     match group {
         0 => {
-            let c1 = RECT { bottom: ct + 7 * row_h, ..card_top };
+            let c1 = RECT { bottom: ct + 8 * row_h, ..card_top };
             cards[0] = c1;
             card_count = 1;
             row_hotkey = row(ct, 0);
@@ -525,6 +530,7 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
             row_mode = row(ct, 4);
             row_pos = row(ct, 5);
             row_cols = row(ct, 6);
+            row_style = row(ct, 7);
             hotkey = hotkey_for(row_hotkey);
             toggle_auto = toggle_for(row_auto);
             toggle_pause = toggle_for(row_pause);
@@ -542,6 +548,10 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
             }
             let pv = segs_n(row_cols, 3, 64.0);
             for (i, r) in seg_cols.iter_mut().enumerate() {
+                *r = pv[i];
+            }
+            let pv = segs_n(row_style, 2, 64.0);
+            for (i, r) in seg_style.iter_mut().enumerate() {
                 *r = pv[i];
             }
         }
@@ -665,6 +675,8 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
         seg_pos,
         row_cols,
         seg_cols,
+        row_style,
+        seg_style,
         row_rules,
         toggle_rules,
         row_clean,
@@ -837,6 +849,7 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
             sep_at(l.row_mode.top, l.cards[0]);
             sep_at(l.row_pos.top, l.cards[0]);
             sep_at(l.row_cols.top, l.cards[0]);
+            sep_at(l.row_style.top, l.cards[0]);
             draw_label("呼出快捷键", l.row_hotkey, l.hotkey.left - ui::px(12.0, s), &app.fonts.body);
             ui::fill_round(hdc, l.hotkey, ui::px(8.0, s), th.bg);
             if app.settings_recording {
@@ -902,6 +915,16 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
                     0 => 2,
                     _ => 0,
                 },
+                s,
+            );
+            // 界面风格：苹果风（0.12 默认）/ 极简
+            draw_label("界面风格", l.row_style, l.seg_style[0].left - ui::px(10.0, s), &app.fonts.body);
+            draw_segment(
+                app,
+                hdc,
+                &l.seg_style,
+                &["苹果风", "极简"],
+                app.config.ui_style as usize,
                 s,
             );
         }
@@ -1494,6 +1517,20 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
                 false,
             ));
             invalidate(app);
+            return;
+        }
+    }
+    // 界面风格：苹果风 / 极简（仅切换外观，功能与数据共用 0.12 后端）
+    for (i, seg) in l.seg_style.iter().enumerate() {
+        if hits(*seg, x, y) {
+            app.config.ui_style = i as u32;
+            app.config.save(&app.store.data_dir);
+            let _ = PostMessageW(
+                Some(app.hwnd),
+                crate::WM_APPLY_UI_STYLE,
+                WPARAM(i),
+                LPARAM(0),
+            );
             return;
         }
     }

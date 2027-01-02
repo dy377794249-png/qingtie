@@ -21,7 +21,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, GetWindowRect, LoadCursorW,
-    RegisterClassW, SetCursor, SetWindowLongPtrW, SetWindowPos, GWLP_USERDATA, HICON,
+    PostMessageW, RegisterClassW, SetCursor, SetWindowLongPtrW, SetWindowPos, GWLP_USERDATA, HICON,
     IDC_ARROW, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MINMAXINFO, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOZORDER, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CAPTURECHANGED,
     WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
@@ -79,6 +79,7 @@ const SEG_BURN: u32 = 5;
 const SEG_LIMIT: u32 = 6;
 const SEG_RETENTION: u32 = 7;
 const SEG_MAXMB: u32 = 8;
+const SEG_STYLE: u32 = 9;
 
 // --- 控件 id（hover / press 用 u8 编号；开关 10+id、分段 20+id，按钮独立编号） ---
 const CTL_DONE: u8 = 1;
@@ -157,9 +158,12 @@ pub struct Layout {
     /// 浮窗位置：屏幕中心 / 鼠标指针（仅浮窗形态生效）
     pub row_pos: RECT,
     pub seg_pos: [RECT; 2],
-    /// 列表分栏：单栏 / 双栏
+    /// 列表分栏：单栏 / 双栏 / 自动
     pub row_cols: RECT,
     pub seg_cols: [RECT; 3],
+    /// 界面风格：0.12 苹果风 / 0.11 Rust 极简
+    pub row_style: RECT,
+    pub seg_style: [RECT; 2],
     // 内容处理
     pub row_rules: RECT,
     pub toggle_rules: RECT,
@@ -229,7 +233,7 @@ fn header_bottom(w: i32, s: f32) -> i32 {
 /// 分组内容总高（逻辑像素，含底部留白与脚注），超出视口时滚动
 pub fn group_content_h(group: usize) -> f32 {
     match group {
-        0 => 3.0 * ROW_H + CARD_GAP0 + 4.0 * ROW_H + 16.0,
+        0 => 3.0 * ROW_H + CARD_GAP0 + 5.0 * ROW_H + 16.0,
         1 => 3.0 * ROW_H + 12.0 + 20.0 + 16.0,
         2 => 2.0 * ROW_H + 12.0 + 20.0 + 16.0,
         3 => 3.0 * ROW_H + GAP + ROW_H2 + 16.0 + 18.0 + 4.0 + 2.0 * ROW_H2 + 16.0,
@@ -346,6 +350,7 @@ enum Act {
     SegLimit(usize),
     SegRetention(usize),
     SegMaxmb(usize),
+    SegStyle(usize),
     ToggleAuto,
     TogglePause,
     ToggleRules,
@@ -370,6 +375,7 @@ fn ctl_id(act: Act) -> Option<u8> {
         Act::SegLimit(_) => Some(ctl_seg(SEG_LIMIT)),
         Act::SegRetention(_) => Some(ctl_seg(SEG_RETENTION)),
         Act::SegMaxmb(_) => Some(ctl_seg(SEG_MAXMB)),
+        Act::SegStyle(_) => Some(ctl_seg(SEG_STYLE)),
         Act::ToggleAuto => Some(ctl_toggle(TOGGLE_AUTO)),
         Act::TogglePause => Some(ctl_toggle(TOGGLE_PAUSE)),
         Act::ToggleRules => Some(ctl_toggle(TOGGLE_RULES)),
@@ -418,6 +424,9 @@ fn targets_for(group: usize, s: f32, l: &Layout) -> Vec<(Act, RECT)> {
             }
             for (i, r) in l.seg_cols.iter().enumerate() {
                 t.push((Act::SegCols(i), *r));
+            }
+            for (i, r) in l.seg_style.iter().enumerate() {
+                t.push((Act::SegStyle(i), *r));
             }
             // 开关整行可点：行矩形覆盖标题、副标题与开关本体
             add(&mut t, Act::ToggleAuto, l.row_auto);
@@ -540,6 +549,17 @@ unsafe fn activate(app: &mut App, act: Act) {
             ));
             anim_seg(app, SEG_COLS, i);
             invalidate(app);
+        }
+        Act::SegStyle(i) => {
+            // 功能与数据共用 0.12 后端，仅切换外观；配置持久化后投递主窗口异步重建窗口
+            app.config.ui_style = i as u32;
+            app.config.save(&app.store.data_dir);
+            let _ = PostMessageW(
+                Some(app.hwnd),
+                crate::WM_APPLY_UI_STYLE,
+                WPARAM(i),
+                LPARAM(0),
+            );
         }
         Act::SegBurn(i) => {
             let v = BURN_OPTIONS[i];
@@ -909,6 +929,8 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
     let mut seg_pos = [RECT::default(); 2];
     let mut row_cols = RECT::default();
     let mut seg_cols = [RECT::default(); 3];
+    let mut row_style = RECT::default();
+    let mut seg_style = [RECT::default(); 2];
     let mut row_rules = RECT::default();
     let mut toggle_rules = RECT::default();
     let mut row_clean = RECT::default();
@@ -948,14 +970,14 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
     match group {
         0 => {
             // 通用页拆成上下两张白卡：卡 1 三行（呼出快捷键 / 开机自启动 / 暂停监听），
-            // 卡 2 四行（快捷键方案 / 窗口形态 / 浮窗位置 / 列表分栏）
+            // 卡 2 五行（快捷键方案 / 窗口形态 / 浮窗位置 / 列表分栏 / 界面风格）
             let c1 = RECT { bottom: ct + 3 * row_h, ..card_top };
             let c2t = ct + 3 * row_h + gap0;
             let c2 = RECT {
                 left: card_l,
                 top: c2t,
                 right: card_r,
-                bottom: c2t + 4 * row_h,
+                bottom: c2t + 5 * row_h,
             };
             cards[0] = c1;
             cards[1] = c2;
@@ -967,6 +989,7 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
             row_mode = row(c2t, 1);
             row_pos = row(c2t, 2);
             row_cols = row(c2t, 3);
+            row_style = row(c2t, 4);
             hotkey = hotkey_for(row_hotkey);
             toggle_auto = toggle_for(row_auto);
             toggle_pause = toggle_for(row_pause);
@@ -984,6 +1007,10 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
             }
             let pv = segs_n(row_cols, 3, 64.0);
             for (i, r) in seg_cols.iter_mut().enumerate() {
+                *r = pv[i];
+            }
+            let pv = segs_n(row_style, 2, 84.0);
+            for (i, r) in seg_style.iter_mut().enumerate() {
                 *r = pv[i];
             }
         }
@@ -1107,6 +1134,8 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
         seg_pos,
         row_cols,
         seg_cols,
+        row_style,
+        seg_style,
         row_rules,
         toggle_rules,
         row_clean,
@@ -1549,6 +1578,7 @@ unsafe fn paint_body(app: &App, g: &Option<Gfx>, hdc: HDC, l: &Layout, s: f32, g
             sep_at(l.row_mode.top, l.cards[1]);
             sep_at(l.row_pos.top, l.cards[1]);
             sep_at(l.row_cols.top, l.cards[1]);
+            sep_at(l.row_style.top, l.cards[1]);
             // 呼出快捷键
             let (t, d) = two_line(l.row_hotkey, s);
             ui::draw_text(hdc, "呼出快捷键", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
@@ -1629,6 +1659,20 @@ unsafe fn paint_body(app: &App, g: &Option<Gfx>, hdc: HDC, l: &Layout, s: f32, g
                 },
                 p,
                 SEG_COLS,
+            );
+            // 界面风格：苹果风（0.12 默认）/ 0.11 Rust 极简
+            let (t, d) = two_line(l.row_style, s);
+            ui::draw_text(hdc, "界面风格", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
+            ui::draw_text(hdc, "切换后重启仍保留，功能与数据完全一致", d, &app.fonts.small, colorref(p.text_secondary), DT_LEFT | DT_VCENTER);
+            draw_segment(
+                app,
+                g,
+                hdc,
+                &l.seg_style,
+                &["苹果风", "极简"],
+                app.config.ui_style as usize,
+                p,
+                SEG_STYLE,
             );
         }
         1 => {
@@ -2930,6 +2974,7 @@ mod settings_hit_tests {
                 | Act::SegLimit(_)
                 | Act::SegRetention(_)
                 | Act::SegMaxmb(_)
+                | Act::SegStyle(_)
         )
     }
 
@@ -3051,7 +3096,7 @@ mod settings_hit_tests {
     }
 
     /// 通用页拆成上下两张白卡：卡 1 三行（呼出快捷键 / 开机自启动 / 暂停监听），
-    /// 卡 2 四行（快捷键方案 / 窗口形态 / 浮窗位置 / 列表分栏），两卡间距 18~20 逻辑像素
+    /// 卡 2 五行（快捷键方案 / 窗口形态 / 浮窗位置 / 列表分栏 / 界面风格），两卡间距 18~20 逻辑像素
     #[test]
     fn general_group_two_cards_split() {
         for &s in &[1.0f32, 1.5] {
@@ -3067,8 +3112,8 @@ mod settings_hit_tests {
                     r
                 );
             }
-            // 卡 2：方案 / 形态 / 位置 / 分栏
-            for r in [l.row_preset, l.row_mode, l.row_pos, l.row_cols] {
+            // 卡 2：方案 / 形态 / 位置 / 分栏 / 界面风格
+            for r in [l.row_preset, l.row_mode, l.row_pos, l.row_cols, l.row_style] {
                 assert!(
                     r.top >= l.cards[1].top && r.bottom <= l.cards[1].bottom,
                     "行超出卡 2：{:?}",
@@ -3094,6 +3139,22 @@ mod settings_hit_tests {
                 "第二卡底部 {used} 超出内容高 {}",
                 group_content_h(0)
             );
+        }
+    }
+
+    /// 界面风格分段命中：苹果风(0) / 极简(1) 两个按钮中心各自命中且不误命中其它控件
+    #[test]
+    fn ui_style_segment_hits() {
+        for &s in &[1.0f32, 1.5] {
+            let w = ui::px(WIN_W, s);
+            let h = ui::px(WIN_H, s);
+            let l = layout(w, h, s, 0, 0);
+            let ts = targets_for(0, s, &l);
+            for (i, r) in l.seg_style.iter().enumerate() {
+                let (cx, cy) = center(*r);
+                assert_eq!(act_at(&ts, cx, cy), Some(Act::SegStyle(i)));
+            }
+            assert!(l.row_style.bottom <= l.cards[1].bottom);
         }
     }
 }
