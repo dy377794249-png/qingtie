@@ -1,6 +1,6 @@
 # 轻贴 · QingTie
 
-> **版本说明**：当前版本 **`0.12.0-beta.7`**（在 `main` 分支与 GitHub 预发布 Release 提供，双 UI 可切换：默认 0.12 苹果风，也可切回 0.11 极简风）。稳定旧版分支 **`v0.11`** 与 tag **`v0.11.1`** 保持不变，也可从 [Release v0.11.1](https://github.com/dy377794249-png/qingtie/releases/tag/v0.11.1) 直接下载回退。接手开发请先读 [`docs/HANDOFF_V0.12.md`](docs/HANDOFF_V0.12.md)。
+> **版本说明**：当前版本 **`0.12.0-beta.8`**（在 `main` 分支与 GitHub 预发布 Release 提供，双 UI 可切换：默认 0.12 苹果风，也可切回 0.11 极简风）。`0.12.0-beta.7` 用户可通过客户端自动更新直接升级到本版，无需手动替换。本版修复了鼠标在下方列表滑动时上方搜索栏边框闪烁的问题（见 [`CHANGELOG.md`](CHANGELOG.md) 顶部）。稳定旧版分支 **`v0.11`** 与 tag **`v0.11.1`** 保持不变，也可从 [Release v0.11.1](https://github.com/dy377794249-png/qingtie/releases/tag/v0.11.1) 直接下载回退。接手开发请先读 [`docs/HANDOFF_V0.12.md`](docs/HANDOFF_V0.12.md)。
 
 面向中文 Windows 10/11 的轻量剪贴板工具。纯 Rust + Win32 原生实现，单文件、免安装、无账号。**剪贴板数据只保存在本机、不上云、不联网**；自 `0.12.0-beta.7` 起，「自动更新」功能联网访问 GitHub Releases 检查与下载新版本（可用设置开关关闭，详见下方「自动更新」一节）。
 
@@ -42,9 +42,9 @@
 
 Owner 明确要求「发布新版本后自动更新，而不是每次提醒一遍」，因此默认行为是**自动检查、自动下载、校验通过后自动安装并重启**，不弹窗提醒。
 
-- **首次升级需手动替换一次**：从没有自动更新功能的旧版（`≤ 0.12.0-beta.6`）升级到本版，需要先手动下载替换一次 `qingtie.exe`（本机已由本次发布完成替换）。此后每次发布 GitHub Release（`--prerelease` 预发布或正式版均可，只要客户端 `update_include_prerelease` 允许）并挂上名为 **`qingtie.exe`** 的资产（GitHub 自动生成的 asset `digest` 或 Release notes 中附 SHA-256 均可作为校验依据），本机客户端就会自动升级。
+- **首次升级需手动替换一次**：从没有自动更新功能的旧版（`≤ 0.12.0-beta.6`）升级到 `0.12.0-beta.7` 及以上版本，需要先手动下载替换一次 `qingtie.exe`（本机已在 beta.7 完成替换，并已通过 beta.7 → beta.8 真实验证自动升级链路）。此后每次发布 GitHub Release（`--prerelease` 预发布或正式版均可，只要客户端 `update_include_prerelease` 允许）并挂上名为 **`qingtie.exe`** 的资产（GitHub 自动生成的 asset `digest` 或 Release notes 中附 SHA-256 均可作为校验依据），本机客户端就会自动升级。
 - **触发时机**：默认 `auto_update = true`（旧 `config.json` 无此字段时自动按 `true` 兼容）。启动后延迟约 **20 秒**做第一次后台检查，之后每 **6 小时**一次（远低于 GitHub 未认证 API 每 IP 每小时 60 次的限额）；在「设置 → 通用 → 自动更新」关闭后不再自动检查/下载/重启，立即写入 `config.json`。
-- **「检查更新」按钮与状态显示**：两套 UI（苹果风与 0.11 极简风）的「设置 → 通用」页都新增「自动更新」开关与「检查更新」按钮，按钮下方实时显示状态：`当前 v0.12.0-beta.7`、`正在检查更新…`、`当前 v… · 已是最新`、`发现 vX，下载中…`、`正在重启更新到 vX…`、`更新失败：<原因>`。手动点「检查更新」同样走**检查 → 下载 → SHA-256 校验 → 保存数据并自动重启**流程（不弹确认框），后台线程执行网络请求，UI 线程不卡。
+- **「检查更新」按钮与状态显示**：两套 UI（苹果风与 0.11 极简风）的「设置 → 通用」页都新增「自动更新」开关与「检查更新」按钮，按钮下方实时显示状态：`当前 v0.12.0-beta.8`、`正在检查更新…`、`当前 v… · 已是最新`、`发现 vX，下载中…`、`正在重启更新到 vX…`、`更新失败：<原因>`。手动点「检查更新」同样走**检查 → 下载 → SHA-256 校验 → 保存数据并自动重启**流程（不弹确认框），后台线程执行网络请求，UI 线程不卡。
 - **版本比较与绝不降级**：内置纯 Rust SemVer 解析比较（预发布段按 semver 规则：`0.12.0-beta.7 > 0.12.0-beta.6`，正式版 `0.12.0 > 0.12.0-beta.x`，忽略 tag 前的 `v` 与 `+build` 元数据）。过滤 `draft` 与无 `qingtie.exe` 资产的 Release，**只有严格大于当前 `CARGO_PKG_VERSION` 的版本才会升级**——因此即使 GitHub Latest 仍是 `v0.11.1`，也不会把 `0.12.0-beta.x` 降级回 `0.11.1`。
   - 配置项 `update_include_prerelease` 默认 **`true`**：因为当前发布线为 `0.12.0-beta.x` 预发布版本，且 Release 以 `--prerelease` 创建，设为 `false` 会跳过预发布版（只升级正式版），在 beta 阶段会导致收不到后续 beta 更新，故默认开启。想只跟正式版时在 `config.json` 把它改为 `false` 即可。
 - **网络、代理顺序与超时**：使用 Windows 系统自带 **WinHTTP** 发起 HTTPS 请求（自动跟随重定向，且禁止 HTTPS 降级跳转到 HTTP），请求带 `User-Agent` 与 `Accept: application/vnd.github+json`；资产下载优先用 GitHub asset API URL 加 `Accept: application/octet-stream`（失败回退 `browser_download_url`）。代理按以下顺序解析：

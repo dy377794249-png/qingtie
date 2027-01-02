@@ -3,12 +3,33 @@
 本文件记录轻贴（QingTie）各版本的变更，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-> 说明：`0.12.0-beta.6` 与 `0.12.0-beta.7` 已合并到 `main` 并发布为 GitHub **预发布（Prerelease）** Release；
+> 说明：`0.12.0-beta.6` 及之后的 `0.12.0-beta.x` 已合并到 `main` 并发布为 GitHub **预发布（Prerelease）** Release；
 > GitHub Latest 与稳定回退版仍保持为 **v0.11.1**（分支 `v0.11` 与 tag `v0.11.1` 未改动）。
 
 ## [Unreleased]
 
 - 待后续版本规划。
+
+## [0.12.0-beta.8] — 2027-01-02（预发布，GitHub Releases）
+
+> 主题：修复苹果风主浮窗在鼠标滑过列表卡片时上方搜索栏边框反复闪烁（蓝环与灰框交替）的问题；本版同时作为首个由运行中的 `0.12.0-beta.7` 客户端自动更新实测升级的版本（无需手动替换 exe）。
+
+### 根因
+
+- **绘制时直接读瞬时 `GetFocus()` 决定蓝环/灰框**：`src/ui.rs` 的 `paint()` 在每次绘制搜索胶囊时用 `let focused = unsafe { GetFocus() } == app.edit;` 选择画 `focus_ring` 蓝环还是只画 `field_border` 灰框，把静态外观绑定到了「该次 `WM_PAINT` 被派发的瞬间键盘焦点在哪」。
+- **列表鼠标悬停触发整窗高频全量重绘**：`main.rs` 的 `WM_MOUSEMOVE` 在悬停行/行内按钮变化时对**整个窗口** `InvalidateRect(hwnd, NULL, false)`，并启动 16ms 动画定时器 `TIMER_ANIM`；`anim_tick` 每帧也对主窗口**全窗失效**。于是鼠标在列表卡片间滑动时，静态搜索栏被以约 60fps 反复重画；一旦某次 `WM_PAINT` 正好夹在系统焦点/激活/非客户区（含 beta.7 新增的 `HTCAPTION` 拖动带）消息派发间隙、`GetFocus()` 瞬时返回非 `app.edit`（NULL 或主窗口 `hwnd`），该帧就把蓝环画成灰框，下一帧又画回蓝环，形成蓝/灰交替闪烁。
+- 另外主面板本体此前未处理 `WM_SETFOCUS`：鼠标点进浮窗拖动空白带等非客户区后，焦点可能停在主窗口 `hwnd` 而不回到搜索框 `edit`，使蓝环长时间消失。
+
+### 修复
+
+- 新增 `src/search_focus.rs` 纯逻辑模块：
+  - `SearchFocusState`：只在 `edit_proc` 收到 `app.edit` 的真实 `WM_SETFOCUS` / `WM_KILLFOCUS` 时更新（`WM_KILLFOCUS` 的 `wParam` 下一焦点为本主窗口 `app.hwnd` 时视为面板内部焦点转移，保持聚焦不变）；`paint()` 改为只读 `app.search_focused()`，彻底移除绘制里的 `GetFocus()`。焦点外观真正变化时只失效搜索胶囊外扩 4px 的区域，不重绘列表与整窗。
+  - `hover_dirty_rects` / `subtract_rect`：列表悬停变化（`WM_MOUSEMOVE` / `WM_MOUSELEAVE`）只计算「旧悬停行 ∪ 新悬停行 ∪ 滚动条/提示气泡等附加区」的脏矩形并**扣除搜索胶囊保护区**后做局部 `InvalidateRect`；两个悬停项相同时不产生任何重绘。`anim_tick` 非面板开合/位移动画时也只失效搜索保护区以下区域。主窗口 `WM_SETFOCUS` 时把焦点交回 `app.edit`，点拖动空白带也不丢键盘输入。
+- 绘制仍保持原有内存 DC 双缓冲 + 一次 `BitBlt`，`WM_ERASEBKGND` 返回 1（无系统白底擦除）。浮窗拖动 `HTCAPTION` 空白带、四角 `DWMWCP_DONOTROUND` 修复、自动更新与双 UI 逻辑均不变。极简风搜索框本身固定画蓝色描边（无蓝/灰切换分支），同样受局部脏矩形优化保护，外观未改。
+
+### 测试
+
+- `SearchFocusState` 状态转换、重复焦点消息不重绘、内部焦点转移不闪灰、`WM_KILLFOCUS` 到外部才灰；`union`/`subtract_rect`/`hover_dirty_rects` 的空值、包含、相交、裁剪、面积守恒、互不相交，以及模拟连续 50 步列表 A→B 悬停下焦点态恒定且脏矩形从不与搜索保护区相交。单测总数由 77 增至 **81 项全部通过**（另有 1 项 `#[ignore]` 网络测试）；`cargo check --all-targets` 0 error 0 warning；对比度审计 `failures=0`。
 
 ## [0.12.0-beta.7] — 2027-01-02（预发布，GitHub Releases）
 

@@ -1,7 +1,7 @@
 # 轻贴 QingTie · v0.12 分支交接书
 
 > 交接日期：2026-12-30（2027-01-02 更新顶部说明）  
-> 当前版本：`0.12.0-beta.7`（已合入 `main` 并发布 GitHub 预发布 Release；下方正文中的分支地图与版本演进写于 2026-12-30 的 v0.12-beta 分支时期，`main` 后来已合入 v0.12 系列不再是 `421a2a5`，`v0.11` 分支与 tag `v0.11.1` 仍保持 `421a2a5` 未动）  
+> 当前版本：`0.12.0-beta.8`（已合入 `main` 并发布 GitHub 预发布 Release；下方正文中的分支地图与版本演进写于 2026-12-30 的 v0.12-beta 分支时期，`main` 后来已合入 v0.12 系列不再是 `421a2a5`，`v0.11` 分支与 tag `v0.11.1` 仍保持 `421a2a5` 未动）  
 > 稳定旧版入口：`v0.11` 分支与 tag `v0.11.1`（GitHub Latest 仍为 v0.11.1）  
 > 仓库：https://github.com/dy377794249-png/qingtie
 
@@ -143,6 +143,16 @@ beta.6 已经通过：编译 0/0、48 个 Rust 单测、对比度审计 0 失败
    - 四角白块根因：`DWMWCP_ROUND` 让 Win11 DWM 按系统约 8~13px 小半径合成边框/背景，与 `SetWindowRgn` 的 22/26px HRGN 形成双弧夹心外角残留。修复在 `src/corner.rs`：自绘圆角窗统一 `DWMWCP_DONOTROUND` + `DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE` + `apply_round_region`；`settings.rs` 去掉圆角裁剪前的全矩形白底填充。极简风窗口保持原 `DWMWCP_ROUND`（无自绘整窗 HRGN，未改坏）。
 
 本版验证基线：`cargo check --all-targets` 0 error 0 warning；`cargo test` **77 个单测全过**（另有 1 个 `real_network_download_and_verify` 标 `#[ignore]` 的真实网络测试，`cargo test real_network_download_and_verify -- --ignored --nocapture` 单独跑，覆盖走代理与直连下载 beta.6 资产并校验 SHA-256）；`python tools/contrast_audit.py --check` 0 失败。
+
+---
+
+## 五之三、v0.12.0-beta.8 交付摘要（2027-01-02）
+
+修复 Owner 反馈「鼠标在下面滑动可复制内容栏时，上方搜索栏外框不停闪（蓝框与灰框交替）」：
+
+- **根因代码证据**：`src/ui.rs` `paint()` 搜索胶囊分支原来直接 `let focused = GetFocus() == app.edit;` 决定画 `focus_ring` 还是只画 `field_border` 灰框；而 `main.rs` `WM_MOUSEMOVE`/`WM_MOUSELEAVE` 每次列表悬停变化都 `app.invalidate()`（`InvalidateRect(hwnd, NULL, false)` 全窗失效）并 `anim_kick()`，16ms `anim_tick` 也全窗失效。搜索栏被以动画帧频率反复重画，一旦 `WM_PAINT` 在系统焦点/激活/非客户区（含 beta.7 新加的 `HTCAPTION` 拖动带）派发间隙读到瞬时 `GetFocus() != app.edit` 就画一帧灰框，下一帧又恢复蓝框。另主窗 `WM_SETFOCUS` 未处理，点到非客户区拖动带会让焦点停在主窗 `hwnd` 而不回 `edit`。
+- **修复（新模块 `src/search_focus.rs`）**：`App.search_focus: SearchFocusState` 只在 `edit_proc` 的 `WM_SETFOCUS`/`WM_KILLFOCUS` 更新（`WM_KILLFOCUS` 且 `wParam == app.hwnd` 面板内部转移保持 true），`ui.rs` 只读 `app.search_focused()`，不再在 `WM_PAINT` 调 `GetFocus()`；焦点状态真变化只失效搜索胶囊外扩区。列表悬停走 `hover_dirty_rects` 局部脏矩形（旧行 ∪ 新行 ∪ 附加区扣除搜索保护区），`anim_tick` 非面板开合弹簧只失效搜索保护区以下区域；主窗 `WM_SETFOCUS` 把焦点交回 `app.edit`。绘制双缓冲和 `WM_ERASEBKGND=1` 保持不动。极简风搜索框本身是无条件画蓝框（`legacy/ui.rs` 固定 `theme.accent` 2px 描边，无蓝/灰分支），无需改配色逻辑。
+- **验证纪律**：不要注入真实鼠标键盘来测这个 bug（投 `PostMessageW` 消息 + `PrintWindow`/只读像素采样即可）。本版单测 **81 项全过**（新增 `src/search_focus.rs` 4 个测试），`cargo check --all-targets` 0 警告。本版发布后用运行中的 `0.12.0-beta.7` 客户端实测自动更新升级到 `0.12.0-beta.8`（真机端到端验证 `update.rs` 自替换链路，切勿手动覆盖 `dist/qingtie.exe` 冒充自动更新）。
 
 ---
 
