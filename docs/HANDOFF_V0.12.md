@@ -1,9 +1,11 @@
 # 轻贴 QingTie · v0.12 分支交接书
 
-> 交接日期：2026-12-30  
-> 当前分支：`v0.12-beta`　　当前版本：`v0.12.0-beta.6`  
-> 稳定旧版分支：`main` 与 `v0.11`（两者与 tag `v0.11.1` 指向同一提交 `421a2a5`）  
+> 交接日期：2026-12-30（2027-01-02 更新顶部说明）  
+> 当前版本：`0.12.0-beta.7`（已合入 `main` 并发布 GitHub 预发布 Release；下方正文中的分支地图与版本演进写于 2026-12-30 的 v0.12-beta 分支时期，`main` 后来已合入 v0.12 系列不再是 `421a2a5`，`v0.11` 分支与 tag `v0.11.1` 仍保持 `421a2a5` 未动）  
+> 稳定旧版入口：`v0.11` 分支与 tag `v0.11.1`（GitHub Latest 仍为 v0.11.1）  
 > 仓库：https://github.com/dy377794249-png/qingtie
+
+> **联网边界的重要更新（Owner 于 2027-01-02 明确拍板）**：自 **`0.12.0-beta.7`** 起，轻贴新增**自动更新**功能，会在后台访问 **`https://api.github.com`** 与 GitHub Release 资产下载地址（`github.com` 重定向到 GitHub 资产 CDN）。这是 Owner 在 2027-01-02 明确要求的联网例外（原话：「我希望它能在我发布新版本后自动更新，而不是每次都提醒你一遍」）。原产品红线「纯本地离线 / 不联网」现在的准确含义是：**剪贴板历史、图片、队列、设置等用户数据永远只保存在本机、不上云、不同步，剪贴板功能本身不访问任何网络**；联网仅发生在版本检查与更新包下载（且可在「设置 → 通用 → 自动更新」关闭）。正文第 8 行与第三节第 4 条中「纯本地离线、不联网」按此口径理解。
 
 **新接手的 Agent 请先读这一份，再读根目录 `HANDOFF.md`。** 根目录 `HANDOFF.md` 正文是 v0.11.1 时代写的交接书，里面写的产品红线（不做云同步、不做无障碍、纯本地离线、单文件 EXE 等）继续有效，但“当前版本、默认窗口尺寸、点击行为、图标实现”等以本文和 `CHANGELOG.md` 顶部为准。
 
@@ -67,7 +69,7 @@ SVG 的 `stroke-width="1.8"` 是 **24×24 viewBox 内部单位**，不是屏幕�
 1. **绝对不加阴影**：不要窗外投影窗、不要控件内阴影、不要 `CS_DROPSHADOW`、不要卡片滑块阴影。定稿 PNG 里画的阴影以用户“直接去掉阴影”的决定为准；层次只用 1px 淡描边/hairline 和毛玻璃本身。这条覆盖了 `VISUAL_BRIEF.md` 或早期经验里“阴影要足”的说法。
 2. **图标必须 1:1 对齐定稿原始 SVG**：不能“画个差不多的苹果风图标”。
 3. **单击选中、双击或 Enter 粘贴**，旧界面不留切换开关。
-4. **保留原生 EDIT 中文输入框**（搜索框输入体验依赖原生 EDIT），保留单文件免安装、纯本地离线，不引入 WebView/Electron/Tauri 或重型第三方库（GDI+ 是 Windows 系统自带 DLL）。
+4. **保留原生 EDIT 中文输入框**（搜索框输入体验依赖原生 EDIT），保留单文件免安装、剪贴板数据纯本地离线（不上云、不联网），不引入 WebView/Electron/Tauri 或重型第三方库（GDI+ 与 WinHTTP 均为 Windows 系统自带 DLL）。**自动更新访问 GitHub 是 Owner 2027-01-02 授权的联网例外**（见顶部声明），不要因旧「不联网」字面表述删掉自动更新；除更新检查/下载外不得引入其它联网行为。
 5. **桌面测试纪律**（用户明确要求）：
    - 绝不在用户真实桌面运行 `taskkill /IM qingtie.exe /F` 去杀正在跑的轻贴实例（本机可能有用户旧实例一直在后台跑）。
    - 任何会抢占真实鼠标、键盘、剪贴板或前台焦点的自动化测试，**必须先告诉用户预计耗时并征得同意**；不静默跑、不频繁全量回归。
@@ -123,6 +125,24 @@ beta.6 已经通过：编译 0/0、48 个 Rust 单测、对比度审计 0 失败
 2. 确认 `main` 仍停在 `421a2a5`（若用户没让 11 版继续发补丁，`git merge v0.12-beta` 就是干净的）。
 3. 更新根目录 `HANDOFF.md` 使其以 v0.12 为当前版本（届时不再把本文当临时分支文档，可直接把本文内容并入 `HANDOFF.md`）。
 4. 打 tag `v0.12.0` 并创建新的 GitHub Release。**保留 `v0.11` 分支、`main` 历史提交、`tag v0.11.1` 和现有 v0.11.1 Release 资产不动**，用户随时可以回退。
+
+---
+
+## 五之二、v0.12.0-beta.7 交付摘要（2027-01-02）
+
+本版在双 UI 基础上合并交付四项改动（详见 `CHANGELOG.md` 顶部与 `README.md` 对应专节）：
+
+1. **自动更新（`src/update.rs` + `src/sha256.rs`）**：
+   - `Config` 新增 `auto_update`（默认 true）、`update_proxy`（默认空）、`update_include_prerelease`（默认 true，因当前发布 beta 预发布）。`main.rs` 用 `TIMER_UPDATE`（5s 一次轻量 tick）在启动约 20s 首检、之后每 6h 检查；后台线程用 WinHTTP 拉 `releases?per_page=30`（UA 与 Accept 头），自写 SemVer 严格 `>` 当前版本才选，绝不被 Latest v0.11.1 降级。
+   - 代理解析顺序：`update_proxy` → `HTTPS_PROXY`/`https_proxy` → 注册表系统代理（`Internet Settings` ProxyEnable/ProxyServer）→ 直连；显式代理连接失败回退直连一次。资产下载优先 API asset `url` + `Accept: application/octet-stream`，回退 `browser_download_url`。SHA-256 先查 asset `digest`（`sha256:...`），再查 Release body 的 64 hex，缺失或不匹配拒绝安装（`src/sha256.rs` 纯 Rust 实现）。
+   - 自替换用新下载的 `data/update/qingtie-new.exe` 自己作为 updater：`--apply-update --pid <pid> --target <exe> --data-dir <dir>` 在 `main()` 最开头拦截（早于单实例/互斥体/热键/剪贴板监听），等旧 PID 退出（≤30s）→ 备份 `data/update/qingtie.prev.exe` → 同卷暂存 + `MoveFileExW` 原子覆盖 → **不带 `--autostart`** 启动 target 并在 1.5s 内早退时回滚备份重启。主线程退出前先保存 config 与 queue 再 `DestroyWindow(hwnd)` 正常清理托盘/热键。
+2. **启动来源与单实例行为**：Run 键 `QingTie` 写 `"<exe>" --autostart`，启动时静默纠正缺参旧命令（快照模式不改注册表）。`--autostart` 启动后台托盘不弹窗；手动正常启动（含更新重启）启动完成调用 `app.show_panel()` 前台显示主面板（复用 `HWND_TOPMOST`/`SetForegroundWindow`/`BringWindowToTop`，遵循 Windows 前台锁限制）。已有实例时，手动二次启动投 `WM_ACTIVATE_SECOND` 后退出，`--autostart` 二次启动直接静默退出。
+3. **两套设置窗「通用」页新增行**：苹果风卡 1 变 5 行（新增 `row_update_auto`/`toggle_update_auto`、`row_update_check`/`btn_update_check`），极简风单卡变 10 行；`group_content_h(0)` 已同步增大，超视口走现有自绘滚动条。改动相关 UI 几何单测与 legacy 快照中 `seg_style` 点击坐标（先滚动到可见区再按 `app.settings_scroll` 计算，避免行新增后 `seg_style` 落到视口底部之外被 `handle_click` 视口守卫忽略）。苹果风设置窗左下硬编码 `v0.12.0-beta.6` 已改为 `env!("CARGO_PKG_VERSION")`。
+4. **浮窗拖动与四角修复**：
+   - 浮窗拖动只在 `window_mode == 0` 生效（`panel_drag_zone` 三条纯壳层水平空白带，`WM_NCHITTEST` 返回 `HTCAPTION`，光标 `IDC_SIZEALL`），`WM_MOVING` 用 `clamp_drag_position` 夹在 `rcWork` 内；位置只在本次打开期间保持，再次呼出按 `panel_pos` 重定位（不记忆任意坐标）。
+   - 四角白块根因：`DWMWCP_ROUND` 让 Win11 DWM 按系统约 8~13px 小半径合成边框/背景，与 `SetWindowRgn` 的 22/26px HRGN 形成双弧夹心外角残留。修复在 `src/corner.rs`：自绘圆角窗统一 `DWMWCP_DONOTROUND` + `DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE` + `apply_round_region`；`settings.rs` 去掉圆角裁剪前的全矩形白底填充。极简风窗口保持原 `DWMWCP_ROUND`（无自绘整窗 HRGN，未改坏）。
+
+本版验证基线：`cargo check --all-targets` 0 error 0 warning；`cargo test` **77 个单测全过**（另有 1 个 `real_network_download_and_verify` 标 `#[ignore]` 的真实网络测试，`cargo test real_network_download_and_verify -- --ignored --nocapture` 单独跑，覆盖走代理与直连下载 beta.6 资产并校验 SHA-256）；`python tools/contrast_audit.py --check` 0 失败。
 
 ---
 

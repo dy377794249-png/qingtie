@@ -3,12 +3,55 @@
 本文件记录轻贴（QingTie）各版本的变更，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-> 说明：`0.12.0-beta.x` 为预发布版本，**尚未推送 GitHub**（未新建 Release，也未覆盖 v0.11.1 Release）；
-> 旧版回退请使用 GitHub 上的 v0.11.1 Release。
+> 说明：`0.12.0-beta.6` 与 `0.12.0-beta.7` 已合并到 `main` 并发布为 GitHub **预发布（Prerelease）** Release；
+> GitHub Latest 与稳定回退版仍保持为 **v0.11.1**（分支 `v0.11` 与 tag `v0.11.1` 未改动）。
 
 ## [Unreleased]
 
-- 待办：推送 GitHub 并在发布时补 Release 链接（本地 `dist\qingtie.exe` 已更新为 beta.6）。
+- 待后续版本规划。
+
+## [0.12.0-beta.7] — 2027-01-02（预发布，GitHub Releases）
+
+> 主题：加入全自动更新（基于 GitHub Releases + SHA-256 校验，发布后无需手动替换）、区分启动来源（手动启动前台显示 / `--autostart` 开机后台驻留）、浮窗鼠标拖动（侧边栏除外），并彻底修复设置窗四角外侧白块残留。
+
+### 新增：自动更新（基于 GitHub Releases）
+
+- **默认全自动**：`auto_update` 默认 `true`（serde default 向后兼容旧 `config.json`），启动后延迟约 **20 秒**首次后台检查，此后每 **6 小时**检查一次；发现严格大于当前版本的新 Release 后，后台下载到 `data/update/qingtie-new.exe` 并校验 SHA-256，通过后保存配置与粘贴队列、由独立 `--apply-update` 进程替换并重启本程序。全程不弹窗，失败只写设置页状态（`QINGTIE_DEBUG=1` 时才写 `debug.log`）。
+- **SemVer 比较与绝不降级**：新增 `src/update.rs` 纯 Rust SemVer 解析比较（预发布标识按 semver 规则：数字标识符按数值、数字标识符 < 字母标识符、`0.12.0-beta.7 > 0.12.0-beta.6`、正式版 `0.12.0 > 0.12.0-beta.x`、忽略 `+build`）。过滤 `draft` 与不含 `qingtie.exe` 资产的 Release；`update_include_prerelease` 默认 `true`（当前处于 beta 预发布阶段且 Release 以 `--prerelease` 创建，故默认开启；设为 `false` 时跳过 prerelease 只升正式版）。即使 GitHub Latest 仍是 `v0.11.1` 也绝不降级回 0.11。
+- **网络与代理（WinHTTP）**：使用系统 `winhttp.dll`（windows crate `Win32_Networking_WinHttp` feature，无新增第三方 crate），跟随重定向并禁止 HTTPS 降级跳 HTTP，请求带 `User-Agent` 与 `Accept` 头。代理顺序：`config.update_proxy`（非空）→ 环境变量 `HTTPS_PROXY`/`https_proxy` → 系统代理注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`（`ProxyEnable`/`ProxyServer`，兼容分段串）→ 直连；显式代理连接失败自动回退直连重试一次。连接/收发超时 15–30 秒、下载总时限 180 秒、大小上限 100 MB。**不使用任何 token/凭据**。
+- **SHA-256 强校验**：新增纯 Rust `src/sha256.rs`（含 FIPS/NIST 已知向量与边界单测，无新增依赖）。期望哈希优先取 GitHub asset API `digest`（`sha256:...`），缺失时解析 Release body 中 SHA-256 行的 64 位十六进制串；两者皆无或哈希不一致均拒绝安装并清理临时 `.part` 文件。下载通过 asset API URL + `Accept: application/octet-stream`（回退 `browser_download_url`）跟随 302 重定向下载。
+- **自替换与重启**：独立 `--apply-update --pid <pid> --target <exe> --data-dir <dir>` 参数在 `main()` 最开头（单实例检测、`ensure_data_dir`、剪贴板监听与全局热键注册之前）拦截执行并退出，不读改历史/队列/设置文件。updater 持有 `Local\QingTieApplyUpdateMutex` 防并发更新：等待旧 PID 退出（最多 30 秒，超时放弃不覆盖运行中文件）→ `CopyFileW` 备份旧 exe 到 `data/update/qingtie.prev.exe` → 同卷暂存副本 + 宽字符 `MoveFileExW` 原子替换目标 → **不带 `--autostart`** 以 target 目录为工作目录启动新 `qingtie.exe`（更新后前台弹出主面板）→ 若新进程 1.5 秒内退出或启动失败则自动回滚备份并重启旧版。`data/update/qingtie-new.exe` 在新进程启动约 15 秒后自动清理。重启前主线程先 `config.save` 与 `queue_save`（`history.json` 原本每次变更即时落盘），再走 `WM_DESTROY` 正常卸载热键/监听与托盘图标退出。
+
+### 新增：启动来源区分与开机自启 `--autostart`（Owner 追加需求）
+
+- 手动正常启动（双击 exe、不带 `--autostart` 启动、退出后重启、自动更新完成重启、`--show`）→ 启动完成后在主线程复用 `show_panel` 呼出逻辑（增加 `BringWindowToTop`）把主面板在前台显示并激活，满足「每次重启软件要在前台显示」。
+- 开机自启动注册表 Run 键 `QingTie` 改为写入 `"<exe>" --autostart`；带 `--autostart` 启动保持后台/托盘驻留，不弹主窗口、不抢前台。启动时若开关为开但旧 Run 命令缺少 `--autostart`，静默纠正为当前 exe 路径 + `--autostart`（不改变开关状态，也不修正用户其它手动参数；快照模式不改注册表）。
+- 单实例分支调整：已存在主窗口时，不带 `--autostart` 的二次启动投递 `WM_ACTIVATE_SECOND` 通知已运行实例前台呼出面板后退出；带 `--autostart` 的二次启动静默退出，不通知、不弹窗。
+
+### 新增：浮窗鼠标拖动（Owner 追加需求，仅浮窗模式）
+
+- 仅当窗口形态为「浮窗」（`window_mode == 0`）可拖动，左/右侧边栏贴边模式行为不变（不可拖）；「屏幕中心」与「鼠标指针」两种 `panel_pos` 下均可拖动。
+- 热区：`panel_drag_zone` 选定三条纯壳层非交互空白带（顶部搜索/工具栏上方、搜索底边与过滤条之间、过滤条底边与列表内容面之间），避开 6 逻辑像素边缘缩放热区、原生搜索框、顶部按钮、过滤分段、卡片、空态按钮与右侧滚动条；命中时 `WM_NCHITTEST` 返回 `HTCAPTION` 走系统原生无边框拖动，`WM_SETCURSOR` 给 `IDC_SIZEALL` 四向移动光标。
+- 位置语义：打开期间保持拖动后的位置；隐藏后再次呼出仍按「浮窗位置」（屏幕中心/鼠标指针）定位（`show_panel` 原有 `reposition`），拖动位置不覆盖设置语义。`WM_MOVING` 中用纯函数 `clamp_drag_position` 将窗口夹在显示器工作区内（横向至少露出 80 逻辑像素、顶部不低于工作区顶边、底部至少露出 40 逻辑像素）；拖完 `WM_EXITSIZEMOVE` 复用原有玻璃刷新。
+
+### 修复：设置窗/自绘圆角窗四角外侧残留方块（Owner 追加需求）
+
+- **根因实证**：设置窗同时设置了 `DWMWCP_ROUND`（DWM 系统默认约 8~13 逻辑像素小圆角）与 `SetWindowRgn`（22 逻辑像素大圆角）及 GDI+ `clip_round`。实测离屏快照左上角可见**外圈细弧 + 内圈大圆角弧的双弧结构**，两弧之间残留一圈外角扇区（在浅色背景下呈白块/外角矩形残留，深色背景下呈灰圈）；`paint_content` 还在圆角裁剪前对全矩形铺了 `window_bg` 白底。
+- **修复**：新增 `src/corner.rs`，对所有自绘圆角 HRGN 窗口（苹果风设置窗、主面板、`menu.rs`、`preview.rs`、`rulesdlg.rs`）统一调用 `disable_dwm_rounding` 设置 `DWMWCP_DONOTROUND` 与 `DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE`，并由 `corner::apply_round_region` 统一 `round_region_spec` 计算并设置 HRGN（HRGN = 玻璃裁剪 = 描边 = DWM 裁剪同一半径，外角外侧完全透出下层画面）；`settings.rs` `paint_content` 去掉圆角裁剪前的全矩形白底填充。`apply_panel_region` 在切到 0.11 极简风时恢复清空 HRGN 并恢复 `DWMWCP_ROUND`。
+
+### 界面与文档
+
+- 两套设置 UI（`src/settings.rs` 苹果风与 `src/legacy/settings.rs` 极简风）「通用」页都加入「自动更新」开关与「检查更新」行（右侧按钮 + 副标题实时状态 `app.update_status`，错误状态用 `danger_text`，`DT_END_ELLIPSIS` 防溢出）。苹果风卡 1 扩为 5 行（快捷键/自启/暂停/自动更新/检查更新），极简风单卡扩为 10 行，`group_content_h(0)` 同步更新，超视口由现有自绘滚动条与滚轮承接。
+- 「关于」页原「离线运行」更新为「数据本地化」：「剪贴板只存本机不上云；仅更新检查/下载访问 GitHub」，准确反映自动更新的联网边界。
+- 修复苹果风设置窗侧栏底部版本号硬编码 `"v0.12.0-beta.6"`，改为 `env!("CARGO_PKG_VERSION")`（与「关于」页版本一致自动更新）；`Cargo.toml` / `Cargo.lock` 版本号升至 `0.12.0-beta.7`，release profile 保持不变。
+- 新增 `src/update.rs`、`src/sha256.rs`、`src/corner.rs`；更新 README、本文与 `docs/HANDOFF_V0.12.md`（记录自本版起自动更新访问 GitHub 是 Owner 于 2027-01-02 明确要求的联网例外，原「纯本地离线」指剪贴板数据不上云/不联网）。
+
+### 已知限制
+
+- **首次从旧版升级需要手动替换一次**：`0.12.0-beta.6` 及更早版本没有自动更新代码，必须手动替换到 `0.12.0-beta.7` 后，后续 GitHub Release 才会被自动下载与替换。
+- **GitHub 未认证限额与网络环境**：Releases API 未认证限额为每 IP 每小时 60 次（本程序每实例每 6 小时 1 次 + 手动点击，正常使用不会触发；手动频繁点「检查更新」或共享同一公网 IP 大量用户可能遇到 HTTP 403，状态栏会提示）。仅支持公开仓库 Release 的未认证下载（当前仓库为 Public）。
+- **直连速度**：国内网络直连 GitHub 资产 CDN 可能较慢（实测直连下载 2.9 MB 约 80 秒、走本地代理约 2.4 秒），自动更新在后台线程下载不影响剪贴板使用，下载总时限 180 秒。
+- **临时副本清理**：updater 以 `data/update/qingtie-new.exe` 自身运行，Windows 不允许进程删除自身 exe，因此该文件在新版本启动约 15 秒后由新主程序延迟删除；若提前退出可手动删除，不影响功能。
 
 ## [0.12.0-beta.6] — 2026-12-30（预发布，未推送 GitHub）
 
