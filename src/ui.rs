@@ -12,7 +12,6 @@ use windows::Win32::Graphics::Gdi::{
     DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, HALFTONE, NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS,
     PS_SOLID, SRCCOPY, TRANSPARENT,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 use crate::model::{format_time, now_ms, Entry};
@@ -2003,7 +2002,8 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
     };
     let sr_h = (sr_in.bottom - sr_in.top) as f32;
     let sr_r = sr_h / 2.0;
-    let focused = unsafe { GetFocus() } == app.edit;
+    // 焦点外观只读 App 跟踪的焦点状态（WM_SETFOCUS/WM_KILLFOCUS 维护），不在 WM_PAINT 时读瞬时 GetFocus()
+    let focused = app.search_focused();
     if let Some(g) = g {
         g.fill_round(
             sr_in.left as f32,

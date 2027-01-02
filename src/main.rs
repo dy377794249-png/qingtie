@@ -12,6 +12,7 @@ mod preview;
 mod rich;
 mod rules;
 mod rulesdlg;
+mod search_focus;
 mod secure;
 mod sensitive;
 mod settings;
@@ -58,7 +59,7 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, RegisterHotKey, ReleaseCapture, SendInput, SetCapture, SetFocus,
+    GetAsyncKeyState, GetFocus, GetKeyState, RegisterHotKey, ReleaseCapture, SendInput, SetCapture, SetFocus,
     TrackMouseEvent, UnregisterHotKey,
     HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
     KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY, VK_CONTROL, VK_DOWN,
@@ -87,7 +88,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CAPTURECHANGED,
     WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOVING,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
-    WM_SETFONT, WM_SIZE, WM_TIMER,
+    WM_SETFOCUS, WM_SETFONT, WM_SIZE, WM_KILLFOCUS, WM_TIMER,
     WNDCLASSW, WNDPROC,
 };
 
@@ -220,6 +221,66 @@ pub(crate) fn panel_drag_zone(
         return true;
     }
     false
+}
+
+/// 搜索胶囊保护区（外扩约 2 逻辑像素覆盖焦点蓝环最外沿），列表悬停脏矩形绝不落入此区域。
+fn search_protected_rect(app: &App, client_w: i32) -> search_focus::Rect {
+    let sr = if app.legacy_ui() {
+        legacy::ui::search_rect(client_w, app.config.window_mode, app.scale)
+    } else {
+        ui::search_rect(client_w, app.config.window_mode, app.scale)
+    };
+    let pad = ui::px(2.0, app.scale).max(2);
+    search_focus::Rect::from_win32(sr).expanded(pad)
+}
+
+/// 过滤后下标 `fi` 当前所在可视卡片的客户区矩形（与 paint 的 `fi = scroll + j*cols + col` 公式一致）。
+fn hover_cell_rect(
+    app: &App,
+    u: &uistyle::Ui,
+    fi: Option<usize>,
+    cw: i32,
+) -> Option<search_focus::Rect> {
+    let fi = fi?;
+    let cols = app.grid_cols().max(1);
+    for j in 0..app.rows_visible.max(1) {
+        for col in 0..cols {
+            if app.scroll + j * cols + col == fi {
+                return Some(search_focus::Rect::from_win32(u.cell_rect(app, j, col, cols, cw)));
+            }
+        }
+    }
+    None
+}
+
+/// 工具栏按钮悬停附加脏区（行内按钮在卡片矩形内已覆盖）；交给 `hover_dirty_rects` 扣除搜索保护区。
+fn toolbar_hover_extra_rect(app: &App, ha: Option<(usize, usize)>, cw: i32) -> Option<search_focus::Rect> {
+    let (row, _) = ha?;
+    if row != usize::MAX {
+        return None;
+    }
+    let left = if app.legacy_ui() {
+        legacy::ui::toolbar_block_left(cw, app.config.window_mode, app.scale)
+    } else {
+        ui::toolbar_block_left(cw, app.config.window_mode, app.scale)
+    } - ui::px(4.0, app.scale);
+    let top = ui::px(4.0, app.scale);
+    let bottom = ui::px(68.0, app.scale);
+    Some(search_focus::Rect::new(left, top, cw, bottom))
+}
+
+fn invalidate_dirty_list_rects(hwnd: HWND, rects: Vec<search_focus::Rect>) {
+    if rects.is_empty() {
+        return;
+    }
+    unsafe {
+        for r in rects {
+            if !r.is_empty() {
+                let wr = r.to_win32();
+                let _ = InvalidateRect(Some(hwnd), Some(&wr), false);
+            }
+        }
+    }
 }
 
 /// 拖动移动过程中把窗口夹在显示器工作区内：横向至少露出 `min_vis_x` 像素，纵向顶部不低于工作区顶边、
@@ -447,6 +508,8 @@ pub struct App {
     pub next_auto_update_at: Instant,
     pub update_started_at: Instant,
     pub update_cleanup_done: bool,
+    /// 搜索框焦点外观状态（只由 `app.edit` 的 WM_SETFOCUS / WM_KILLFOCUS 维护，列表悬停不改动）
+    pub search_focus: search_focus::SearchFocusState,
 }
 
 /// 后台更新线程投递给主线程的事件（网络与哈希校验均在后台线程完成）
@@ -1146,6 +1209,32 @@ impl App {
         }
     }
 
+    pub fn search_focused(&self) -> bool {
+        self.search_focus.is_focused()
+    }
+
+    /// 仅重绘搜索胶囊所在区域（外扩覆盖焦点蓝环），不改变列表区
+    pub fn invalidate_search_area(&self) {
+        unsafe {
+            let mut cr = RECT::default();
+            let _ = GetClientRect(self.hwnd, &mut cr);
+            let cw = (cr.right - cr.left).max(1);
+            let sr = if self.legacy_ui() {
+                legacy::ui::search_rect(cw, self.config.window_mode, self.scale)
+            } else {
+                ui::search_rect(cw, self.config.window_mode, self.scale)
+            };
+            let pad = ui::px(4.0, self.scale).max(4);
+            let r = RECT {
+                left: sr.left - pad,
+                top: sr.top - pad,
+                right: sr.right + pad,
+                bottom: sr.bottom + pad,
+            };
+            let _ = InvalidateRect(Some(self.hwnd), Some(&r), false);
+        }
+    }
+
     /// 启动动效步进定时器（已在跑则不重复挂）；只有真正 set/set_from 时才应调用
     fn anim_kick(&mut self) {
         if self.anim_last_tick.is_some() {
@@ -1230,7 +1319,27 @@ impl App {
             self.hide_when_settled = false;
             self.hide_panel();
         }
-        self.invalidate();
+        // 悬停 / 提示气泡 / 按压等局部动画帧只重绘搜索框以下区域，避免 16ms 帧把静态搜索栏反复重画；
+        // 面板开合 / 位移等会影响整体布局的弹簧仍在走时才全窗失效。
+        let panel_spring_active = self.slide_from_x.is_some()
+            || self.anim.active(anim::K_PANEL)
+            || self.anim.active(anim::K_PANEL_DY);
+        if panel_spring_active {
+            self.invalidate();
+        } else {
+            unsafe {
+                let mut cr = RECT::default();
+                let _ = GetClientRect(self.hwnd, &mut cr);
+                let top = search_protected_rect(self, (cr.right - cr.left).max(1)).bottom;
+                let r = RECT {
+                    left: 0,
+                    top,
+                    right: cr.right - cr.left,
+                    bottom: cr.bottom - cr.top,
+                };
+                let _ = InvalidateRect(Some(self.hwnd), Some(&r), false);
+            }
+        }
         unsafe {
             if !self.settings_hwnd.0.is_null() && IsWindow(Some(self.settings_hwnd)).as_bool() {
                 uistyle::settings_invalidate(self);
@@ -3443,6 +3552,20 @@ unsafe extern "system" fn edit_proc(
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
     if !ptr.is_null() {
         let app = &mut *ptr;
+        if msg == WM_SETFOCUS || msg == WM_KILLFOCUS {
+            let sig = if msg == WM_SETFOCUS {
+                search_focus::FocusSignal::EditSetFocus
+            } else if wparam.0 == app.hwnd.0 as usize {
+                search_focus::FocusSignal::EditKillFocusToOwnPanel
+            } else {
+                search_focus::FocusSignal::EditKillFocusElsewhere
+            };
+            if app.search_focus.apply_focus_signal(sig) {
+                // 只有真实焦点外观变化才重绘搜索胶囊区；列表悬停从不触发此分支
+                app.invalidate_search_area();
+            }
+            // 不拦截焦点消息，继续交原生 EDIT 处理光标/选区
+        }
         if msg == WM_KEYDOWN {
             let vk = wparam.0 as u16;
             let ctrl = key_down(VK_CONTROL.0 as i32);
@@ -3750,9 +3873,14 @@ unsafe extern "system" fn wnd_proc(
             let sb_hover = u.panel_scrollbar(app, cw)
                 .map(|sb| panel_scroll_hit(app, &sb, cw, x, y))
                 .unwrap_or(false);
+            let mut extra_dirty: Vec<search_focus::Rect> = Vec::new();
             if sb_hover != app.panel_scroll_hover {
                 app.panel_scroll_hover = sb_hover;
-                app.invalidate();
+                if let Some(sb) = u.panel_scrollbar(app, cw) {
+                    let pad = ui::px(4.0, app.scale).max(4);
+                    extra_dirty.push(search_focus::Rect::from_win32(sb.track).expanded(pad));
+                    extra_dirty.push(search_focus::Rect::from_win32(sb.thumb).expanded(pad));
+                }
             }
             let h = if sb_hover { None } else { u.row_index_at(app, x, y) };
             let ha = if sb_hover {
@@ -3772,7 +3900,12 @@ unsafe extern "system" fn wnd_proc(
             } else {
                 None
             };
-            if app.hover != h || app.hover_action != ha {
+            let prev_hover = app.hover;
+            let prev_ha = app.hover_action;
+            let tip_was_active = app.tip_ready || app.anim.get_or(anim::K_TIP, 0.0) > 0.01;
+            if prev_hover != h || prev_ha != ha {
+                // 先按旧状态取旧行矩形，再更新状态后取新行矩形，合并为一次局部脏矩形重绘
+                let prev_row_rect = hover_cell_rect(app, &u, prev_hover, cw);
                 app.hover = h;
                 app.hover_action = ha;
                 app.tip_ready = false;
@@ -3784,7 +3917,32 @@ unsafe extern "system" fn wnd_proc(
                 if ha.is_some() {
                     SetTimer(Some(hwnd), TIMER_TIP, 450, None);
                 }
-                app.invalidate();
+                let next_row_rect = hover_cell_rect(app, &u, h, cw);
+                if let Some(r) = toolbar_hover_extra_rect(app, prev_ha, cw) {
+                    extra_dirty.push(r);
+                }
+                if let Some(r) = toolbar_hover_extra_rect(app, ha, cw) {
+                    extra_dirty.push(r);
+                }
+                if tip_was_active {
+                    extra_dirty.push(search_focus::Rect::new(
+                        0,
+                        search_protected_rect(app, cw).bottom,
+                        cw,
+                        cr.bottom - cr.top,
+                    ));
+                }
+                let dirty = search_focus::hover_dirty_rects(
+                    prev_row_rect,
+                    next_row_rect,
+                    &extra_dirty,
+                    search_protected_rect(app, cw),
+                    search_focus::Rect::new(0, 0, cw, cr.bottom - cr.top),
+                );
+                invalidate_dirty_list_rects(hwnd, dirty);
+            } else if !extra_dirty.is_empty() {
+                // 仅滚动条悬停变化：滚动条轨道本就在搜索框下方，直接局部失效
+                invalidate_dirty_list_rects(hwnd, extra_dirty);
             }
             let mut tme = windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT {
                 cbSize: size_of::<windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT>()
@@ -3800,17 +3958,52 @@ unsafe extern "system" fn wnd_proc(
             let had = app.hover.is_some()
                 || app.hover_action.is_some()
                 || app.panel_scroll_hover;
-            app.hover = None;
-            app.hover_action = None;
-            app.tip_ready = false;
-            let _ = KillTimer(Some(hwnd), TIMER_TIP);
-            app.panel_scroll_hover = false;
-            if !u.legacy {
-                app.anim.set(anim::K_TIP, 0.0);
-                app.anim_kick();
-            }
             if had {
-                app.invalidate();
+                let prev_row_rect = hover_cell_rect(app, &u, app.hover, app.client_w.max(1));
+                let prev_tool_extra = toolbar_hover_extra_rect(app, app.hover_action, app.client_w.max(1));
+                let tip_was_active = app.tip_ready || app.anim.get_or(anim::K_TIP, 0.0) > 0.01;
+                app.hover = None;
+                app.hover_action = None;
+                app.tip_ready = false;
+                let _ = KillTimer(Some(hwnd), TIMER_TIP);
+                app.panel_scroll_hover = false;
+                if !u.legacy {
+                    app.anim.set(anim::K_TIP, 0.0);
+                    app.anim_kick();
+                }
+                let mut extra: Vec<search_focus::Rect> = Vec::new();
+                if let Some(r) = prev_tool_extra {
+                    extra.push(r);
+                }
+                if tip_was_active {
+                    extra.push(search_focus::Rect::new(
+                        0,
+                        search_protected_rect(app, app.client_w.max(1)).bottom,
+                        app.client_w.max(1),
+                        app.client_h.max(1),
+                    ));
+                }
+                let dirty = search_focus::hover_dirty_rects(
+                    prev_row_rect,
+                    None,
+                    &extra,
+                    search_protected_rect(app, app.client_w.max(1)),
+                    search_focus::Rect::new(0, 0, app.client_w.max(1), app.client_h.max(1)),
+                );
+                invalidate_dirty_list_rects(hwnd, dirty);
+            } else {
+                app.hover = None;
+                app.hover_action = None;
+                app.tip_ready = false;
+                let _ = KillTimer(Some(hwnd), TIMER_TIP);
+                app.panel_scroll_hover = false;
+            }
+            LRESULT(0)
+        }
+        WM_SETFOCUS => {
+            // 焦点落到主面板本体（如点到浮窗拖动空白带）时交还给搜索框，避免键盘输入丢失与蓝环跳变
+            if !app.edit.0.is_null() {
+                let _ = SetFocus(Some(app.edit));
             }
             LRESULT(0)
         }
@@ -4550,6 +4743,7 @@ fn main() {
             next_auto_update_at: Instant::now() + Duration::from_secs(update::DEFAULT_CHECK_DELAY_SECS),
             update_started_at: Instant::now(),
             update_cleanup_done: false,
+            search_focus: search_focus::SearchFocusState::new(true),
         });
         let app_ptr: *mut App = &mut *boxed;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
@@ -4670,6 +4864,8 @@ fn main() {
         if should_show_on_startup(&args, false) {
             app.show_panel();
         }
+        // 启动完成后对齐一次初始焦点态，之后只由 WM_SETFOCUS / WM_KILLFOCUS 增量维护
+        app.search_focus.sync_initial(GetFocus() == app.edit);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
