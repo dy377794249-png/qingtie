@@ -1235,6 +1235,35 @@ impl App {
         }
     }
 
+    /// 滚轮 / 滚动条 / 滚动相关局部动画 tick 共用的列表视口失效方法：
+    /// 只失效列表视口与滚动条区域，并扣除搜索框保护区（搜索胶囊与上方静态工具栏均不重绘）。
+    pub fn invalidate_scroll_area(&self) {
+        unsafe {
+            let mut cr = RECT::default();
+            let _ = GetClientRect(self.hwnd, &mut cr);
+            let cw = (cr.right - cr.left).max(1);
+            let ch = (cr.bottom - cr.top).max(1);
+            let u = uistyle::Ui::of(self);
+            let lv = search_focus::Rect::from_win32(u.list_viewport_rect(cw, ch, self.scale));
+            let client_r = search_focus::Rect::new(0, 0, cw, ch);
+            let mut extra = Vec::new();
+            if let Some(sb) = u.panel_scrollbar(self, cw) {
+                extra.push(search_focus::Rect::from_win32(sb.track));
+            }
+            if self.tip_ready || self.anim.get_or(anim::K_TIP, 0.0) > 0.01 {
+                extra.push(search_focus::Rect::new(0, lv.bottom, cw, ch));
+            }
+            let protected = search_protected_rect(self, cw);
+            let dirty = search_focus::scroll_dirty_rects(&client_r, &protected, &lv, &extra);
+            for r in dirty {
+                if !r.is_empty() {
+                    let wr = r.to_win32();
+                    let _ = InvalidateRect(Some(self.hwnd), Some(&wr), false);
+                }
+            }
+        }
+    }
+
     /// 启动动效步进定时器（已在跑则不重复挂）；只有真正 set/set_from 时才应调用
     fn anim_kick(&mut self) {
         if self.anim_last_tick.is_some() {
@@ -1319,7 +1348,7 @@ impl App {
             self.hide_when_settled = false;
             self.hide_panel();
         }
-        // 悬停 / 提示气泡 / 按压等局部动画帧只重绘搜索框以下区域，避免 16ms 帧把静态搜索栏反复重画；
+        // 悬停 / 提示气泡 / 滚动选中条等局部动画帧与滚轮滚动共用同一套列表视口局部失效，绝不重画搜索栏；
         // 面板开合 / 位移等会影响整体布局的弹簧仍在走时才全窗失效。
         let panel_spring_active = self.slide_from_x.is_some()
             || self.anim.active(anim::K_PANEL)
@@ -1327,18 +1356,7 @@ impl App {
         if panel_spring_active {
             self.invalidate();
         } else {
-            unsafe {
-                let mut cr = RECT::default();
-                let _ = GetClientRect(self.hwnd, &mut cr);
-                let top = search_protected_rect(self, (cr.right - cr.left).max(1)).bottom;
-                let r = RECT {
-                    left: 0,
-                    top,
-                    right: cr.right - cr.left,
-                    bottom: cr.bottom - cr.top,
-                };
-                let _ = InvalidateRect(Some(self.hwnd), Some(&r), false);
-            }
+            self.invalidate_scroll_area();
         }
         unsafe {
             if !self.settings_hwnd.0.is_null() && IsWindow(Some(self.settings_hwnd)).as_bool() {
@@ -1588,7 +1606,8 @@ impl App {
                     self.update_rows_visible();
                 }
             }
-            self.invalidate();
+            // 滚轮滚动 / 滚动条拖动翻页只重绘列表视口与滚动条，不清除搜索框输入焦点外观、不重画搜索栏
+            self.invalidate_scroll_area();
         }
     }
 
@@ -3911,7 +3930,9 @@ unsafe extern "system" fn wnd_proc(
                 app.tip_ready = false;
                 if !u.legacy {
                     app.anim.set(anim::K_TIP, 0.0);
-                    app.anim_kick();
+                    if tip_was_active {
+                        app.anim_kick();
+                    }
                 }
                 let _ = KillTimer(Some(hwnd), TIMER_TIP);
                 if ha.is_some() {
@@ -3969,7 +3990,9 @@ unsafe extern "system" fn wnd_proc(
                 app.panel_scroll_hover = false;
                 if !u.legacy {
                     app.anim.set(anim::K_TIP, 0.0);
-                    app.anim_kick();
+                    if tip_was_active {
+                        app.anim_kick();
+                    }
                 }
                 let mut extra: Vec<search_focus::Rect> = Vec::new();
                 if let Some(r) = prev_tool_extra {
@@ -4027,7 +4050,7 @@ unsafe extern "system" fn wnd_proc(
                     } else {
                         app.scroll_page(1);
                     }
-                    app.invalidate();
+                    app.invalidate_scroll_area();
                     return LRESULT(0);
                 }
             }
@@ -5857,6 +5880,61 @@ mod startup_and_drag_tests {
                 assert!(!panel_drag_zone(0, legacy, w, h, s, cx, ui::px(300.0, s)));
                 assert!(!panel_drag_zone(0, legacy, w, h, s, 1, cx));
                 assert!(!panel_drag_zone(0, legacy, w, h, s, w - 2, cx));
+            }
+        }
+    }
+
+    #[test]
+    fn list_viewport_clip_and_dirty_excludes_search_filter_toolbar_and_footer() {
+        for &s in &[1.0f32, 1.25, 1.5, 2.0] {
+            for w_logical in [460.0f32, 600.0, 920.0, 1100.0] {
+                let w = ui::px(w_logical, s);
+                let h = ui::px(720.0, s);
+                for legacy in [false, true] {
+                    let lv = if legacy {
+                        legacy::ui::list_viewport_rect(w, h, s)
+                    } else {
+                        ui::list_viewport_rect(w, h, s)
+                    };
+                    let sr = if legacy {
+                        legacy::ui::search_rect(w, 0, s)
+                    } else {
+                        ui::search_rect(w, 0, s)
+                    };
+                    let fr = if legacy {
+                        legacy::ui::filter_rect(w, s)
+                    } else {
+                        ui::filter_rect(w, s)
+                    };
+                    let tb = if legacy {
+                        legacy::ui::toolbar_btn_rect(w, s, 0)
+                    } else {
+                        ui::toolbar_btn_rect(w, s, 0)
+                    };
+                    let overlap = |a: windows::Win32::Foundation::RECT, b: windows::Win32::Foundation::RECT| {
+                        a.left.max(b.left) < a.right.min(b.right) && a.top.max(b.top) < a.bottom.min(b.bottom)
+                    };
+                    assert!(!overlap(lv, sr), "legacy={legacy} list viewport overlaps search: {:?}", lv);
+                    assert!(!overlap(lv, fr), "legacy={legacy} list viewport overlaps filter bar: {:?}", lv);
+                    assert!(!overlap(lv, tb), "legacy={legacy} list viewport overlaps toolbar btn: {:?}", lv);
+                    assert!(lv.left >= 0 && lv.right <= w && lv.top >= 0 && lv.bottom < h);
+                    assert!(lv.top >= sr.bottom && lv.bottom < h, "list viewport within list area below search & above footer");
+
+                    // 校验视口与滚动保护矩形（模拟 set_scroll_index / WM_MOUSEWHEEL 调用的 scroll_dirty_rects）不相交于搜索保护区
+                    let protected = search_focus::Rect::from_win32(sr).expanded(ui::px(2.0, s).max(2));
+                    let dirty = search_focus::scroll_dirty_rects(
+                        &search_focus::Rect::new(0, 0, w, h),
+                        &protected,
+                        &search_focus::Rect::from_win32(lv),
+                        &[],
+                    );
+                    assert!(!dirty.is_empty());
+                    let prot_win = protected.to_win32();
+                    for d in dirty {
+                        assert!(!overlap(d.to_win32(), prot_win));
+                        assert!(!overlap(d.to_win32(), sr));
+                    }
+                }
             }
         }
     }

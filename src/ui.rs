@@ -6,8 +6,8 @@ use windows::Win32::Foundation::{COLORREF, RECT};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateRoundRectRgn,
     CreateSolidBrush, DeleteObject, DrawTextW, FillRect, GetStockObject, GetTextExtentPoint32W,
-    HGDIOBJ, RoundRect, SelectClipRgn, SelectObject, SetBkMode, SetBrushOrgEx, SetStretchBltMode,
-    SetTextColor, StretchDIBits, BITMAPINFO, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_CHARSET,
+    HGDIOBJ, IntersectClipRect, RoundRect, SaveDC, RestoreDC, SelectClipRgn, SelectObject, SetBkMode,
+    SetBrushOrgEx, SetStretchBltMode, SetTextColor, StretchDIBits, BITMAPINFO, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_CHARSET,
     DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
     DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE, HALFTONE, NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS,
     PS_SOLID, SRCCOPY, TRANSPARENT,
@@ -819,6 +819,12 @@ pub fn content_surface_rect(client_w: i32, client_h: i32, scale: f32, dy: f32) -
         right: client_w - px(PAD, scale),
         bottom: client_h - px(FOOTER_H, scale),
     }
+}
+
+/// 列表视口矩形（稳定态内容面）：与 `paint` 行绘制裁剪、`invalidate_scroll_area` 局部失效共用同一份几何。
+/// 顶边在过滤分段条下方、底边在底栏上方，绝不包含搜索胶囊或顶部静态工具栏。
+pub fn list_viewport_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
+    content_surface_rect(client_w, client_h, scale, 0.0)
 }
 
 /// 空态整组流式布局矩形（图标砖 → 标题 → 副文案 → 可选「清除筛选」按钮）。
@@ -2240,6 +2246,20 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         let cols = grid_cols(app);
         let density = density_tier(app.config.panel_density);
         let single = density == 2;
+        // 局部重绘（如滚轮只失效列表视口）时也必须把行内容严格裁在列表视口内，防止画进搜索栏或底栏留下残影。
+        // GDI（文字/矩形）走 SaveDC + IntersectClipRect，GDI+（圆角卡片/图标）走 Graphics 状态保存与 clip_rect。
+        let lv = list_viewport_rect(w, h, sc);
+        let saved_dc = SaveDC(hdc);
+        let _ = IntersectClipRect(hdc, lv.left, lv.top, lv.right, lv.bottom);
+        let gp_saved = g.as_ref().and_then(|g| g.save_clip_state());
+        if let Some(g) = g {
+            g.clip_rect(
+                lv.left as f32,
+                lv.top as f32,
+                (lv.right - lv.left) as f32,
+                (lv.bottom - lv.top) as f32,
+            );
+        }
         for j in 0..rows {
             for col in 0..cols {
             let fi = app.scroll + j * cols + col;
@@ -2725,6 +2745,12 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             }
             }
         }
+
+        // 恢复列表裁剪，后续滚动条、底栏与提示气泡按各自区域正常绘制
+        if let Some(g) = g {
+            g.restore_clip_state(gp_saved);
+        }
+        let _ = RestoreDC(hdc, saved_dc);
 
         // 滚动条：与设置 / 预览共用同一套自绘组件，内容不足一屏不显示
         if let Some(sb) = panel_scrollbar(app, w) {

@@ -145,6 +145,20 @@ pub fn hover_dirty_rects(
         .collect()
 }
 
+/// 滚轮 / 滚动条 / 滚动动画 tick 的列表视口失效矩形列表：列表视口 ∪ 滚动条等附加区，裁剪到 `client`
+/// 并扣除 `protected_search`（搜索框胶囊外扩保护区）。保证不含搜索胶囊与上方静态工具栏。
+pub fn scroll_dirty_rects(
+    client: &Rect,
+    protected_search: &Rect,
+    list_viewport: &Rect,
+    extra: &[Rect],
+) -> Vec<Rect> {
+    let mut inputs: Vec<Rect> = Vec::with_capacity(1 + extra.len());
+    inputs.push(*list_viewport);
+    inputs.extend_from_slice(extra);
+    hover_dirty_rects(None, None, &inputs, *protected_search, *client)
+}
+
 // ---------------------------------------------------------------------------
 // 搜索框焦点外观状态
 // ---------------------------------------------------------------------------
@@ -303,6 +317,43 @@ mod tests {
         // 全部脏区都在 protected 内 -> 无可绘制区
         let all_in_search = hover_dirty_rects(None, None, &[search], protected, client);
         assert!(all_in_search.is_empty());
+    }
+
+    #[test]
+    fn scroll_dirty_rects_never_touch_search_or_toolbar_across_wheel_and_ticks() {
+        // 客户区 1200x1280，搜索胶囊 (32,40,828,124) 保护框外扩 4；工具栏按钮位于 y=48..116 右侧 x>=860
+        let search = Rect::new(32, 40, 828, 124);
+        let protected = search.expanded(4);
+        let toolbar_btn = Rect::new(860, 48, 928, 116);
+        let client = Rect::new(0, 0, 1200, 1280);
+        let list_vp = Rect::new(32, 240, 1168, 1132);
+        let sb_track = Rect::new(1160, 250, 1200, 1120);
+
+        for step in 0..80 {
+            // 交替模拟向下/向上滚轮多步及动画帧 tick；附加区覆盖右侧滚动条轨道
+            let extra = if step % 4 == 3 { vec![sb_track] } else { Vec::new() };
+            let dirty = scroll_dirty_rects(&client, &protected, &list_vp, &extra);
+            assert!(!dirty.is_empty(), "viewport dirty rects must be non-empty");
+            for r in &dirty {
+                assert!(!r.intersects(&protected), "scroll dirty touches protected: {:?}", r);
+                assert!(!r.intersects(&search), "scroll dirty touches search: {:?}", r);
+                assert!(!r.intersects(&toolbar_btn), "scroll dirty touches toolbar: {:?}", r);
+                assert!(client.intersect(&r).is_some());
+            }
+            // 行视口区域（不含被 protected 覆盖部分）面积守恒、无丢失
+            let expected_list = list_vp.intersect(&client).unwrap();
+            assert!(area_sum(&dirty) >= expected_list.area() || dirty.len() > 1);
+        }
+
+        // 滚轮导致 hover 被清空（prev=Some -> None）时局部失效同样不碰搜索保护区
+        let row_before = Rect::new(32, 260, 1150, 370);
+        let hover_cleared = hover_dirty_rects(Some(row_before), None, &[], protected, client);
+        assert!(!hover_cleared.is_empty());
+        for r in hover_cleared {
+            assert!(!r.intersects(&protected));
+            assert!(!r.intersects(&search));
+            assert!(!r.intersects(&toolbar_btn));
+        }
     }
 
     #[test]

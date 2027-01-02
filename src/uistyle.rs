@@ -192,6 +192,13 @@ impl Ui {
             ui::rows_for_view(app, w, h)
         }
     }
+    pub fn list_viewport_rect(&self, client_w: i32, client_h: i32, scale: f32) -> RECT {
+        if self.legacy {
+            legacy::ui::list_viewport_rect(client_w, client_h, scale)
+        } else {
+            ui::list_viewport_rect(client_w, client_h, scale)
+        }
+    }
     pub fn edit_rect(&self, w: i32, window_mode: u32, scale: f32) -> RECT {
         if self.legacy {
             legacy::ui::edit_rect(w, window_mode, scale)

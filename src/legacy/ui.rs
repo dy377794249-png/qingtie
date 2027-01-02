@@ -5,7 +5,7 @@ use windows::Win32::Foundation::{COLORREF, RECT};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, CreateRoundRectRgn,
     CreateSolidBrush, DeleteObject, DrawTextW, FillRect, GetStockObject, GetTextExtentPoint32W,
-    HGDIOBJ, RoundRect, SelectClipRgn, SelectObject, SetBkMode, SetBrushOrgEx, SetStretchBltMode,
+    HGDIOBJ, IntersectClipRect, RoundRect, SaveDC, RestoreDC, SelectClipRgn, SelectObject, SetBkMode, SetBrushOrgEx, SetStretchBltMode,
     SetTextColor, StretchDIBits, BITMAPINFO, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
     DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HALFTONE, NULL_BRUSH, NULL_PEN,
     PS_SOLID, SRCCOPY, TRANSPARENT,
@@ -670,6 +670,19 @@ pub fn footer_rect(client_h: i32, scale: f32) -> RECT {
         top: client_h - px(FOOTER_H, scale),
         right: 0,
         bottom: client_h,
+    }
+}
+
+/// 极简风列表视口矩形（与 `paint` 行绘制裁剪共用）：顶自 LIST_TOP、底至页脚顶，覆盖右侧滚动条轨道。
+/// 横向覆盖整个客户区宽（行左界 inner_l=8 小于 PAD=12，避免裁掉卡片左缘），纵向严格在搜索框与过滤条下方。
+pub fn list_viewport_rect(client_w: i32, client_h: i32, scale: f32) -> RECT {
+    let top = px(LIST_TOP, scale);
+    let bottom = (client_h - px(FOOTER_H, scale)).max(top + 1);
+    RECT {
+        left: 0,
+        top,
+        right: client_w.max(1),
+        bottom,
     }
 }
 
@@ -1704,6 +1717,10 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
         let density = density_tier(app.config.panel_density);
         let single = density == 2;
         let compact = density == 1;
+        // 局部失效重绘时列表文字与卡片必须严格裁在列表视口内，不外溢到搜索框或底栏
+        let lv = list_viewport_rect(w, h, sc);
+        let saved_dc = SaveDC(hdc);
+        let _ = IntersectClipRect(hdc, lv.left, lv.top, lv.right, lv.bottom);
         for j in 0..rows {
             for col in 0..cols {
             let fi = app.scroll + j * cols + col;
@@ -2016,6 +2033,9 @@ pub unsafe fn paint(app: &App, hdc: windows::Win32::Graphics::Gdi::HDC, w: i32, 
             }
             }
         }
+
+        // 恢复列表视口裁剪，滚动条与底栏正常绘制
+        let _ = RestoreDC(hdc, saved_dc);
 
         // 滚动条：与设置 / 预览共用同一套自绘组件，内容不足一屏不显示
         if let Some(sb) = panel_scrollbar(app, w) {

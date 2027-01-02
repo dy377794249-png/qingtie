@@ -19,10 +19,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Graphics::Gdi::HDC;
 use windows::Win32::Graphics::GdiPlus::{
-    CombineModeReplace, GdipAddPathArc, GdipAddPathLine, GdipClosePathFigure, GdipCreateFromHDC,
-    GdipCreateLineBrush, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush,
-    GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDrawEllipse, GdipDrawLine, GdipDrawPath,
-    GdipFillEllipse, GdipFillPath, GdipResetClip, GdipSetClipPath, GdipSetPathFillMode,
+    CombineModeIntersect, CombineModeReplace, GdipAddPathArc, GdipAddPathLine, GdipClosePathFigure,
+    GdipCreateFromHDC, GdipCreateLineBrush, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill,
+    GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDrawEllipse, GdipDrawLine,
+    GdipDrawPath, GdipFillEllipse, GdipFillPath, GdipResetClip, GdipRestoreGraphics, GdipSaveGraphics,
+    GdipSetClipPath, GdipSetClipRect, GdipSetPathFillMode,
     GdipSetPenEndCap, GdipSetPenLineJoin, GdipSetPenStartCap, GdipSetPixelOffsetMode,
     GdipSetSmoothingMode, GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, FillModeWinding,
     GpBrush, GpGraphics, GpLineGradient, GpPath, GpPen, GpSolidFill, LineCapRound, LineJoinRound,
@@ -609,6 +610,36 @@ impl Gfx {
             return;
         }
         let _ = GdipResetClip(self.g);
+    }
+
+    /// 与当前裁剪（如外壳圆角）取交集，把后续 GDI+ 绘制限制在矩形 `(x,y,w,h)` 内。
+    pub unsafe fn clip_rect(&self, x: f32, y: f32, w: f32, h: f32) {
+        if !self.valid() || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let _ = GdipSetClipRect(self.g, x, y, w, h, CombineModeIntersect);
+    }
+
+    /// 保存 GDI+ Graphics 状态（含当前裁剪），用于列表局部绘制裁剪后精确恢复外壳圆角裁剪。
+    pub unsafe fn save_clip_state(&self) -> Option<u32> {
+        if !self.valid() {
+            return None;
+        }
+        let mut st = 0u32;
+        if GdipSaveGraphics(self.g, &mut st).0 != 0 {
+            None
+        } else {
+            Some(st)
+        }
+    }
+
+    /// 恢复由 `save_clip_state` 保存的状态；传入 None 时不做操作。
+    pub unsafe fn restore_clip_state(&self, state: Option<u32>) {
+        if let Some(st) = state {
+            if self.valid() {
+                let _ = GdipRestoreGraphics(self.g, st);
+            }
+        }
     }
 
     // --- 内部 ---
