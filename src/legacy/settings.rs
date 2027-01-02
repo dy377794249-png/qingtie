@@ -58,11 +58,11 @@ const GAP: f32 = 10.0;
 pub const GROUP_COUNT: usize = 5;
 pub const GROUP_NAMES: [&str; GROUP_COUNT] = ["通用", "内容处理", "隐私", "存储与清理", "关于"];
 pub const GROUP_DESCS: [&str; GROUP_COUNT] = [
-    "呼出方式、快捷键预设、窗口形态、浮窗位置与分栏",
+    "呼出方式、快捷键预设、窗口形态、自动更新与分栏",
     "复制内容时自动做的整理与标记",
     "敏感信息在面板里的显示与留存",
     "历史保留多久、占用多少空间",
-    "版本、离线声明与开源许可",
+    "版本、数据存储与开源许可",
 ];
 const GROUP_1_FOOTNOTE: &str = "内置规则始终生效；自定义规则按关键词追加标签或自动置顶。";
 const GROUP_2_FOOTNOTE: &str = "遮罩只影响面板显示，history.json 已用 Windows 当前用户加密存储。";
@@ -90,6 +90,12 @@ pub struct Layout {
     pub toggle_auto: RECT,
     pub row_pause: RECT,
     pub toggle_pause: RECT,
+    /// 自动更新开关（config.auto_update）
+    pub row_update_auto: RECT,
+    pub toggle_update_auto: RECT,
+    /// 检查更新按钮行与右侧按钮
+    pub row_update_check: RECT,
+    pub btn_update_check: RECT,
     /// 快捷键方案三预设：Alt+V / Alt+Q / Win+V
     pub row_preset: RECT,
     pub seg_preset: [RECT; 3],
@@ -174,7 +180,7 @@ fn header_bottom(w: i32, s: f32) -> i32 {
 /// 分组内容总高（逻辑像素，含底部留白与脚注），超出视口时滚动
 pub fn group_content_h(group: usize) -> f32 {
     match group {
-        0 => 8.0 * ROW_H + 16.0,
+        0 => 10.0 * ROW_H + 16.0,
         1 => 3.0 * ROW_H + 12.0 + 20.0 + 16.0,
         2 => 2.0 * ROW_H + 12.0 + 20.0 + 16.0,
         3 => 3.0 * ROW_H + GAP + ROW_H2 + 16.0 + 18.0 + 4.0 + 2.0 * ROW_H2 + 16.0,
@@ -472,6 +478,10 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
     let mut toggle_auto = RECT::default();
     let mut row_pause = RECT::default();
     let mut toggle_pause = RECT::default();
+    let mut row_update_auto = RECT::default();
+    let mut toggle_update_auto = RECT::default();
+    let mut row_update_check = RECT::default();
+    let mut btn_update_check = RECT::default();
     let mut row_preset = RECT::default();
     let mut seg_preset = [RECT::default(); 3];
     let mut row_mode = RECT::default();
@@ -520,20 +530,24 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
 
     match group {
         0 => {
-            let c1 = RECT { bottom: ct + 8 * row_h, ..card_top };
+            let c1 = RECT { bottom: ct + 10 * row_h, ..card_top };
             cards[0] = c1;
             card_count = 1;
             row_hotkey = row(ct, 0);
             row_auto = row(ct, 1);
             row_pause = row(ct, 2);
-            row_preset = row(ct, 3);
-            row_mode = row(ct, 4);
-            row_pos = row(ct, 5);
-            row_cols = row(ct, 6);
-            row_style = row(ct, 7);
+            row_update_auto = row(ct, 3);
+            row_update_check = row(ct, 4);
+            row_preset = row(ct, 5);
+            row_mode = row(ct, 6);
+            row_pos = row(ct, 7);
+            row_cols = row(ct, 8);
+            row_style = row(ct, 9);
             hotkey = hotkey_for(row_hotkey);
             toggle_auto = toggle_for(row_auto);
             toggle_pause = toggle_for(row_pause);
+            toggle_update_auto = toggle_for(row_update_auto);
+            btn_update_check = btn_for(row_update_check, row_h, 88.0, 28.0);
             let pv = segs_n(row_preset, 3, 60.0);
             for (i, r) in seg_preset.iter_mut().enumerate() {
                 *r = pv[i];
@@ -667,6 +681,10 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
         toggle_auto,
         row_pause,
         toggle_pause,
+        row_update_auto,
+        toggle_update_auto,
+        row_update_check,
+        btn_update_check,
         row_preset,
         seg_preset,
         row_mode,
@@ -845,6 +863,8 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
         0 => {
             sep_at(l.row_auto.top, l.cards[0]);
             sep_at(l.row_pause.top, l.cards[0]);
+            sep_at(l.row_update_auto.top, l.cards[0]);
+            sep_at(l.row_update_check.top, l.cards[0]);
             sep_at(l.row_preset.top, l.cards[0]);
             sep_at(l.row_mode.top, l.cards[0]);
             sep_at(l.row_pos.top, l.cards[0]);
@@ -875,6 +895,33 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
             ui::draw_text(hdc, "暂停监听", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
             ui::draw_text(hdc, "开启后不再记录新的复制内容", d, &app.fonts.small, th.secondary, DT_LEFT | DT_VCENTER);
             draw_toggle(hdc, l.toggle_pause, app.paused, th, s);
+            let (t, d) = two_line(l.row_update_auto, s);
+            ui::draw_text(hdc, "自动更新", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+            ui::draw_text(hdc, "后台自动检查 GitHub 新版本并更新重启", d, &app.fonts.small, th.secondary, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+            draw_toggle(hdc, l.toggle_update_auto, app.config.auto_update, th, s);
+            let ut = RECT {
+                left: label_left,
+                top: l.row_update_check.top + ui::px(4.0, s),
+                right: l.btn_update_check.left - ui::px(10.0, s),
+                bottom: l.row_update_check.top + ui::px(24.0, s),
+            };
+            let ud = RECT {
+                left: label_left,
+                top: l.row_update_check.top + ui::px(23.0, s),
+                right: l.btn_update_check.left - ui::px(10.0, s),
+                bottom: l.row_update_check.bottom - ui::px(4.0, s),
+            };
+            ui::draw_text(hdc, "检查更新", ut, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+            ui::draw_text(hdc, &app.update_status, ud, &app.fonts.small, th.secondary, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+            draw_button(
+                hdc,
+                l.btn_update_check,
+                if app.update_busy { "检查中…" } else { "检查更新" },
+                th.bg,
+                th.text,
+                Some(th.separator),
+                app,
+            );
             // 快捷键方案：三个预设（当前为自定义时均不选中）
             draw_label("快捷键方案", l.row_preset, l.seg_preset[0].left - ui::px(10.0, s), &app.fonts.body);
             let preset_sel = if app.settings_recording {
@@ -1108,10 +1155,10 @@ unsafe fn paint_body(app: &App, hdc: HDC, l: &Layout, s: f32, group: usize) {
             let ver = format!("轻贴 v{}", env!("CARGO_PKG_VERSION"));
             ui::draw_text(hdc, &ver, l.ver_value, &app.fonts.meta, th.secondary, DT_RIGHT | DT_VCENTER);
             let (t, d) = two_line(l.row_offline, s);
-            ui::draw_text(hdc, "离线运行", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
+            ui::draw_text(hdc, "数据本地化", t, &app.fonts.body, th.text, DT_LEFT | DT_VCENTER);
             ui::draw_text(
                 hdc,
-                "不联网、无账号，剪贴板数据只保存在本机",
+                "剪贴板只存本机不上云；仅更新检查/下载访问 GitHub",
                 d,
                 &app.fonts.small,
                 th.secondary,
@@ -1533,6 +1580,26 @@ unsafe fn handle_click(app: &mut App, x: i32, y: i32) {
             );
             return;
         }
+    }
+    if hits(l.row_update_auto, x, y) || hits(inflate(l.toggle_update_auto, ui::px(6.0, s)), x, y) {
+        let on = !app.config.auto_update;
+        app.set_auto_update_enabled(on);
+        app.settings_note = Some((
+            if on {
+                "已开启自动更新".into()
+            } else {
+                "已关闭自动更新".into()
+            },
+            false,
+        ));
+        invalidate(app);
+        return;
+    }
+    if hits(inflate(l.btn_update_check, ui::px(4.0, s)), x, y) {
+        app.manual_check_update();
+        app.settings_note = None;
+        invalidate(app);
+        return;
     }
     if hits(l.row_auto, x, y) || hits(inflate(l.toggle_auto, ui::px(6.0, s)), x, y) {
         let on = !app.autostart_enabled();
@@ -2013,4 +2080,50 @@ pub unsafe fn create_window(app_ptr: *mut App) -> HWND {
         size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
     );
     hwnd
+}
+#[cfg(test)]
+mod legacy_update_layout_tests {
+    use super::*;
+
+    #[test]
+    fn general_group_new_update_rows_fit_card_and_scroll_height() {
+        for &s in &[1.0f32, 1.25, 1.5, 2.0] {
+            for (sw, sh) in [(WIN_W, WIN_H), (500.0, 480.0)] {
+                let w = ui::px(sw, s);
+                let h = ui::px(sh, s);
+                let l = layout(w, h, s, 0, 0);
+                assert_eq!(l.card_count, 1);
+                for r in [
+                    l.row_hotkey,
+                    l.row_auto,
+                    l.row_pause,
+                    l.row_update_auto,
+                    l.row_update_check,
+                    l.row_preset,
+                    l.row_mode,
+                    l.row_pos,
+                    l.row_cols,
+                    l.row_style,
+                ] {
+                    assert!(r.top >= l.cards[0].top && r.bottom <= l.cards[0].bottom);
+                }
+                assert!(l.row_pause.bottom <= l.row_update_auto.top);
+                assert!(l.row_update_auto.bottom <= l.row_update_check.top);
+                assert!(l.row_update_check.bottom <= l.row_preset.top);
+                assert!(l.toggle_update_auto.right <= l.row_update_auto.right);
+                assert!(l.btn_update_check.right <= l.row_update_check.right);
+                assert!(l.btn_update_check.left > l.row_update_check.left + ui::px(160.0, s));
+                assert!(l.btn_update_check.top >= l.row_update_check.top);
+                assert!(l.btn_update_check.bottom <= l.row_update_check.bottom);
+                // 声明的内容总高足以容纳整张卡底部，超出视口部分由 max_scroll / 滚动条承接
+                let used = (l.cards[0].bottom - l.viewport.top) as f32 / s;
+                assert!(used <= group_content_h(0));
+                let max_s = max_scroll(w, h, s, 0);
+                assert!(max_s >= 0);
+                // 滚到底部后最后一行完全进入视口，不破版
+                let l_bottom = layout(w, h, s, max_s, 0);
+                assert!(l_bottom.row_style.bottom <= l_bottom.viewport.bottom + ui::px(20.0, s));
+            }
+        }
+    }
 }

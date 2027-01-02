@@ -3,14 +3,10 @@ use std::ptr;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateRoundRectRgn,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
     DeleteObject, EndPaint, HBRUSH, HDC, HGDIOBJ, HFONT, IntersectClipRect, InvalidateRect,
     PAINTSTRUCT, RestoreDC, SRCCOPY, SaveDC, ScreenToClient, SelectObject, SetWindowOrgEx,
-    SetWindowRgn,
     CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_CHARSET, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
     DT_RIGHT, DT_VCENTER, FF_DONTCARE, OUT_DEFAULT_PRECIS,
 };
@@ -71,6 +67,7 @@ const TOGGLE_PAUSE: u32 = 2;
 const TOGGLE_RULES: u32 = 3;
 const TOGGLE_CLEAN: u32 = 4;
 const TOGGLE_MASK: u32 = 5;
+const TOGGLE_UPDATE_AUTO: u32 = 6;
 const SEG_PRESET: u32 = 1;
 const SEG_MODE: u32 = 2;
 const SEG_POS: u32 = 3;
@@ -88,6 +85,7 @@ const CTL_OPEN_DIR: u8 = 3;
 const CTL_CLEAR: u8 = 4;
 const CTL_RESET: u8 = 5;
 const CTL_HOTKEY: u8 = 6;
+const CTL_UPDATE_CHECK: u8 = 7;
 const fn ctl_toggle(id: u32) -> u8 {
     10 + id as u8
 }
@@ -117,11 +115,11 @@ thread_local! {
 pub const GROUP_COUNT: usize = 5;
 pub const GROUP_NAMES: [&str; GROUP_COUNT] = ["通用", "内容处理", "隐私", "存储与清理", "关于"];
 pub const GROUP_DESCS: [&str; GROUP_COUNT] = [
-    "呼出方式、快捷键、窗口形态与列表布局",
+    "呼出方式、快捷键、窗口形态、自动更新与列表布局",
     "复制内容时自动做的整理与标记",
     "敏感信息在面板里的显示与留存",
     "历史保留多久、占用多少空间",
-    "版本、离线声明与开源许可",
+    "版本、数据存储与开源许可",
 ];
 const GROUP_1_FOOTNOTE: &str = "内置规则始终生效；自定义规则按关键词追加标签或自动置顶。";
 const GROUP_2_FOOTNOTE: &str = "遮罩只影响面板显示，history.json 已用 Windows 当前用户加密存储。";
@@ -149,6 +147,12 @@ pub struct Layout {
     pub toggle_auto: RECT,
     pub row_pause: RECT,
     pub toggle_pause: RECT,
+    /// 自动更新开关（config.auto_update）
+    pub row_update_auto: RECT,
+    pub toggle_update_auto: RECT,
+    /// 手动检查更新按钮行 + 右侧按钮
+    pub row_update_check: RECT,
+    pub btn_update_check: RECT,
     /// 快捷键方案三预设：Alt+V / Alt+Q / Win+V
     pub row_preset: RECT,
     pub seg_preset: [RECT; 3],
@@ -233,7 +237,7 @@ fn header_bottom(w: i32, s: f32) -> i32 {
 /// 分组内容总高（逻辑像素，含底部留白与脚注），超出视口时滚动
 pub fn group_content_h(group: usize) -> f32 {
     match group {
-        0 => 3.0 * ROW_H + CARD_GAP0 + 5.0 * ROW_H + 16.0,
+        0 => 5.0 * ROW_H + CARD_GAP0 + 5.0 * ROW_H + 16.0,
         1 => 3.0 * ROW_H + 12.0 + 20.0 + 16.0,
         2 => 2.0 * ROW_H + 12.0 + 20.0 + 16.0,
         3 => 3.0 * ROW_H + GAP + ROW_H2 + 16.0 + 18.0 + 4.0 + 2.0 * ROW_H2 + 16.0,
@@ -356,6 +360,8 @@ enum Act {
     ToggleRules,
     ToggleClean,
     ToggleMask,
+    ToggleUpdateAuto,
+    BtnUpdateCheck,
     BtnCustom,
     BtnOpenDir,
     BtnClear,
@@ -381,6 +387,8 @@ fn ctl_id(act: Act) -> Option<u8> {
         Act::ToggleRules => Some(ctl_toggle(TOGGLE_RULES)),
         Act::ToggleClean => Some(ctl_toggle(TOGGLE_CLEAN)),
         Act::ToggleMask => Some(ctl_toggle(TOGGLE_MASK)),
+        Act::ToggleUpdateAuto => Some(ctl_toggle(TOGGLE_UPDATE_AUTO)),
+        Act::BtnUpdateCheck => Some(CTL_UPDATE_CHECK),
         Act::BtnCustom => Some(CTL_CUSTOM),
         Act::BtnOpenDir => Some(CTL_OPEN_DIR),
         Act::BtnClear => Some(CTL_CLEAR),
@@ -431,6 +439,8 @@ fn targets_for(group: usize, s: f32, l: &Layout) -> Vec<(Act, RECT)> {
             // 开关整行可点：行矩形覆盖标题、副标题与开关本体
             add(&mut t, Act::ToggleAuto, l.row_auto);
             add(&mut t, Act::TogglePause, l.row_pause);
+            add(&mut t, Act::ToggleUpdateAuto, l.row_update_auto);
+            add(&mut t, Act::BtnUpdateCheck, inflate(l.btn_update_check, ui::px(4.0, s)));
         }
         1 => {
             add(&mut t, Act::ToggleRules, l.row_rules);
@@ -620,6 +630,25 @@ unsafe fn activate(app: &mut App, act: Act) {
                 Err(e) => (e, true),
             });
             anim_toggle(app, TOGGLE_AUTO, on);
+            invalidate(app);
+        }
+        Act::ToggleUpdateAuto => {
+            let on = !app.config.auto_update;
+            app.set_auto_update_enabled(on);
+            app.settings_note = Some((
+                if on {
+                    "已开启自动更新：后台自动检查 GitHub 新版本并更新重启".into()
+                } else {
+                    "已关闭自动更新，不再自动下载或重启".into()
+                },
+                false,
+            ));
+            anim_toggle(app, TOGGLE_UPDATE_AUTO, on);
+            invalidate(app);
+        }
+        Act::BtnUpdateCheck => {
+            app.manual_check_update();
+            app.settings_note = None;
             invalidate(app);
         }
         Act::TogglePause => {
@@ -921,6 +950,10 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
     let mut toggle_auto = RECT::default();
     let mut row_pause = RECT::default();
     let mut toggle_pause = RECT::default();
+    let mut row_update_auto = RECT::default();
+    let mut toggle_update_auto = RECT::default();
+    let mut row_update_check = RECT::default();
+    let mut btn_update_check = RECT::default();
     let mut row_preset = RECT::default();
     let mut seg_preset = [RECT::default(); 3];
     let mut row_mode = RECT::default();
@@ -969,10 +1002,10 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
 
     match group {
         0 => {
-            // 通用页拆成上下两张白卡：卡 1 三行（呼出快捷键 / 开机自启动 / 暂停监听），
-            // 卡 2 五行（快捷键方案 / 窗口形态 / 浮窗位置 / 列表分栏 / 界面风格）
-            let c1 = RECT { bottom: ct + 3 * row_h, ..card_top };
-            let c2t = ct + 3 * row_h + gap0;
+            // 通用页两张白卡：卡 1 五行（呼出快捷键 / 开机自启动 / 暂停监听 / 自动更新 / 检查更新），
+            // 卡 2 五行（快捷键方案 / 窗口形态 / 浮窗位置 / 列表分栏 / 界面风格）；超出视口时沿用自绘滚动条
+            let c1 = RECT { bottom: ct + 5 * row_h, ..card_top };
+            let c2t = ct + 5 * row_h + gap0;
             let c2 = RECT {
                 left: card_l,
                 top: c2t,
@@ -985,6 +1018,8 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
             row_hotkey = row(ct, 0);
             row_auto = row(ct, 1);
             row_pause = row(ct, 2);
+            row_update_auto = row(ct, 3);
+            row_update_check = row(ct, 4);
             row_preset = row(c2t, 0);
             row_mode = row(c2t, 1);
             row_pos = row(c2t, 2);
@@ -993,6 +1028,8 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
             hotkey = hotkey_for(row_hotkey);
             toggle_auto = toggle_for(row_auto);
             toggle_pause = toggle_for(row_pause);
+            toggle_update_auto = toggle_for(row_update_auto);
+            btn_update_check = btn_for(row_update_check, row_h, 96.0, 32.0);
             let pv = segs_n(row_preset, 3, 64.0);
             for (i, r) in seg_preset.iter_mut().enumerate() {
                 *r = pv[i];
@@ -1126,6 +1163,10 @@ pub fn layout(w: i32, h: i32, s: f32, scroll: i32, group: usize) -> Layout {
         toggle_auto,
         row_pause,
         toggle_pause,
+        row_update_auto,
+        toggle_update_auto,
+        row_update_check,
+        btn_update_check,
         row_preset,
         seg_preset,
         row_mode,
@@ -1575,6 +1616,8 @@ unsafe fn paint_body(app: &App, g: &Option<Gfx>, hdc: HDC, l: &Layout, s: f32, g
         0 => {
             sep_at(l.row_auto.top, l.cards[0]);
             sep_at(l.row_pause.top, l.cards[0]);
+            sep_at(l.row_update_auto.top, l.cards[0]);
+            sep_at(l.row_update_check.top, l.cards[0]);
             sep_at(l.row_mode.top, l.cards[1]);
             sep_at(l.row_pos.top, l.cards[1]);
             sep_at(l.row_cols.top, l.cards[1]);
@@ -1595,6 +1638,54 @@ unsafe fn paint_body(app: &App, g: &Option<Gfx>, hdc: HDC, l: &Layout, s: f32, g
             ui::draw_text(hdc, "暂停监听", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
             ui::draw_text(hdc, "暂停记录新的复制内容", d, &app.fonts.small, colorref(p.text_secondary), DT_LEFT | DT_VCENTER);
             draw_toggle(app, g, l.toggle_pause, app.paused, p, TOGGLE_PAUSE);
+            row_tint(g, l.row_update_auto, ctl_toggle(TOGGLE_UPDATE_AUTO));
+            let (t, d) = two_line(l.row_update_auto, s);
+            ui::draw_text(hdc, "自动更新", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
+            ui::draw_text(
+                hdc,
+                "后台自动检查 GitHub 新版本并下载更新重启",
+                d,
+                &app.fonts.small,
+                colorref(p.text_secondary),
+                DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+            );
+            draw_toggle(app, g, l.toggle_update_auto, app.config.auto_update, p, TOGGLE_UPDATE_AUTO);
+            row_tint(g, l.row_update_check, CTL_UPDATE_CHECK);
+            let text_r = l.btn_update_check.left - ui::px(12.0, s);
+            let ut = RECT {
+                left: l.row_update_check.left + ui::px(18.0, s),
+                right: text_r,
+                top: l.row_update_check.top + ui::px(10.0, s),
+                bottom: l.row_update_check.top + ui::px(30.0, s),
+            };
+            let ud = RECT {
+                left: l.row_update_check.left + ui::px(18.0, s),
+                right: text_r,
+                top: l.row_update_check.top + ui::px(30.0, s),
+                bottom: l.row_update_check.top + ui::px(48.0, s),
+            };
+            ui::draw_text(hdc, "检查更新", ut, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
+            ui::draw_text(
+                hdc,
+                &app.update_status,
+                ud,
+                &app.fonts.small,
+                colorref(if app.update_status.starts_with("更新失败") { p.danger_text } else { p.text_secondary }),
+                DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+            );
+            let (hov, prv, foc) = ctl_state(app, l, CTL_UPDATE_CHECK);
+            draw_button(
+                &g,
+                hdc,
+                l.btn_update_check,
+                if app.update_busy { "检查中…" } else { "检查更新" },
+                p,
+                ButtonKind::Secondary,
+                &app.fonts.small,
+                hov,
+                prv,
+                foc,
+            );
             // 快捷键方案：三个预设（当前为自定义时均不选中）
             let (t, d) = two_line(l.row_preset, s);
             ui::draw_text(hdc, "快捷键方案", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
@@ -1891,10 +1982,10 @@ unsafe fn paint_body(app: &App, g: &Option<Gfx>, hdc: HDC, l: &Layout, s: f32, g
             let ver = format!("轻贴 v{}", env!("CARGO_PKG_VERSION"));
             ui::draw_text(hdc, &ver, l.ver_value, &app.fonts.meta, colorref(p.text_secondary), DT_RIGHT | DT_VCENTER);
             let (t, d) = two_line(l.row_offline, s);
-            ui::draw_text(hdc, "离线运行", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
+            ui::draw_text(hdc, "数据本地化", t, &app.fonts.body, colorref(p.text), DT_LEFT | DT_VCENTER);
             ui::draw_text(
                 hdc,
-                "不联网、无账号，剪贴板数据只保存在本机",
+                "剪贴板只存本机不上云；仅更新检查/下载访问 GitHub",
                 d,
                 &app.fonts.small,
                 colorref(p.text_secondary),
@@ -1922,13 +2013,8 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
     let scroll = app.settings_scroll.clamp(0, max_scroll(w, h, s, group));
     let l = layout(w, h, s, scroll, group);
 
-    // v0.12.0-beta.4：外壳圆角 = ui::px(SETTINGS_SHELL_R, scale)，与窗口区域 HRGN 完全同值；
-    // 先 GDI 铺底，玻璃按同一圆角做 GDI+ 抗锯齿裁剪，再建常驻 Gfx；内容同样裁剪在圆角内。
-    ui::fill_rect(
-        hdc,
-        RECT { left: 0, top: 0, right: w, bottom: h },
-        colorref(p.window_bg),
-    );
+    // 外壳圆角 = ui::px(SETTINGS_SHELL_R, scale)，与窗口区域 HRGN 完全同值；
+    // 不在圆角裁剪外做全矩形白底填充，玻璃/兜底色与侧栏底色全部落在圆角裁剪内，外角不残留白块。
     let shell_r = ui::px(SETTINGS_SHELL_R, s).max(1) as f32;
     let glass_on = unsafe { glass::paint_full_round(app.settings_hwnd, hdc, w, h, shell_r) };
     let g = Gfx::new(hdc);
@@ -2069,10 +2155,10 @@ unsafe fn paint_content(app: &App, hdc: HDC, w: i32, h: i32) {
                 );
             }
         }
-        // 底部版本小字
+        // 底部版本小字（取自 CARGO_PKG_VERSION，随 Cargo.toml 自动更新）
         ui::draw_text(
             hdc,
-            "v0.12.0-beta.6",
+            &format!("v{}", env!("CARGO_PKG_VERSION")),
             RECT {
                 left: ui::px(20.0, s),
                 top: h - ui::px(30.0, s),
@@ -2760,10 +2846,8 @@ pub unsafe extern "system" fn settings_proc(
                 );
             }
             clamp_scroll(app, w, h);
-            // Win10/11 统一圆角 region（v0.12.0-beta.4：半径统一走 SETTINGS_SHELL_R，与外壳描边/玻璃裁剪同值）
-            let rad = ui::px(SETTINGS_SHELL_R, app.scale).max(1);
-            let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, rad * 2, rad * 2);
-            let _ = SetWindowRgn(hwnd, Some(rgn), true);
+            // 圆角区域 + DWM 圆角策略统一走 corner::apply_round_region（关闭 DWM 自带 8px 圆角，避免双弧外角方块）
+            crate::corner::apply_round_region(hwnd, w, h, SETTINGS_SHELL_R, app.scale);
             refresh_glass_hwnd(hwnd, app.theme.dark, app.scale);
             invalidate(app);
             LRESULT(0)
@@ -2911,17 +2995,9 @@ pub unsafe fn create_window(app_ptr: *mut App) -> HWND {
     // 初次打开时对齐静态真值，避免分组淡入/导航胶囊动画缺省值导致闪烁
     app.anim.snap(anim::K_SET_CONTENT, 1.0);
     app.anim.snap(anim::K_SET_NAV, app.settings_group as f32);
-    let pref = DWMWCP_ROUND;
-    let _ = DwmSetWindowAttribute(
-        hwnd,
-        DWMWA_WINDOW_CORNER_PREFERENCE,
-        &pref as *const _ as *const core::ffi::c_void,
-        size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
-    );
-    // 初始圆角 region + 玻璃 / 阴影同步
-    let rad = ui::px(SETTINGS_SHELL_R, app.scale).max(1);
-    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, rad * 2, rad * 2);
-    let _ = SetWindowRgn(hwnd, Some(rgn), true);
+    crate::corner::disable_dwm_rounding(hwnd);
+    // 初始圆角 region + 玻璃同步
+    crate::corner::apply_round_region(hwnd, w, h, SETTINGS_SHELL_R, app.scale);
     refresh_glass_hwnd(hwnd, app.theme.dark, app.scale);
     LAST_DARK.with(|c| c.set(Some(app.theme.dark)));
     hwnd
@@ -3095,7 +3171,7 @@ mod settings_hit_tests {
         }
     }
 
-    /// 通用页拆成上下两张白卡：卡 1 三行（呼出快捷键 / 开机自启动 / 暂停监听），
+    /// 通用页拆成上下两张白卡：卡 1 五行（呼出快捷键 / 开机自启动 / 暂停监听 / 自动更新 / 检查更新），
     /// 卡 2 五行（快捷键方案 / 窗口形态 / 浮窗位置 / 列表分栏 / 界面风格），两卡间距 18~20 逻辑像素
     #[test]
     fn general_group_two_cards_split() {
@@ -3104,8 +3180,8 @@ mod settings_hit_tests {
             let h = ui::px(WIN_H, s);
             let l = layout(w, h, s, 0, 0);
             assert_eq!(l.card_count, 2);
-            // 卡 1：快捷键 / 自启 / 暂停监听
-            for r in [l.row_hotkey, l.row_auto, l.row_pause] {
+            // 卡 1：快捷键 / 自启 / 暂停监听 / 自动更新 / 检查更新
+            for r in [l.row_hotkey, l.row_auto, l.row_pause, l.row_update_auto, l.row_update_check] {
                 assert!(
                     r.top >= l.cards[0].top && r.bottom <= l.cards[0].bottom,
                     "行超出卡 1：{:?}",
@@ -3155,6 +3231,38 @@ mod settings_hit_tests {
                 assert_eq!(act_at(&ts, cx, cy), Some(Act::SegStyle(i)));
             }
             assert!(l.row_style.bottom <= l.cards[1].bottom);
+        }
+    }
+
+    /// 自动更新开关与检查更新按钮：中心命中、整行命中、互不重叠且按钮文本区不覆盖按钮矩形
+    #[test]
+    fn auto_update_controls_hit_and_do_not_overlap() {
+        for &s in &[1.0f32, 1.5] {
+            for (sw, sh) in [(WIN_W, WIN_H), (680.0, 620.0)] {
+                let w = ui::px(sw, s);
+                let h = ui::px(sh, s);
+                let l = layout(w, h, s, 0, 0);
+                let ts = targets_for(0, s, &l);
+                let (tx, ty) = center(l.toggle_update_auto);
+                assert_eq!(act_at(&ts, tx, ty), Some(Act::ToggleUpdateAuto));
+                let (rx, ry) = row_text_point(l.row_update_auto, s);
+                assert_eq!(act_at(&ts, rx, ry), Some(Act::ToggleUpdateAuto));
+                let (bx, by) = center(l.btn_update_check);
+                assert_eq!(act_at(&ts, bx, by), Some(Act::BtnUpdateCheck));
+                assert_eq!(
+                    ts.iter().filter(|(a, _)| *a == Act::ToggleUpdateAuto).count(),
+                    1
+                );
+                assert_eq!(ts.iter().filter(|(a, _)| *a == Act::BtnUpdateCheck).count(), 1);
+                // 行之间与卡内包含关系：新增行完整落在卡 1 内，且两卡底部不超过声明的内容总高
+                assert!(l.row_update_check.bottom <= l.cards[0].bottom);
+                assert!(l.row_update_auto.bottom <= l.row_update_check.top);
+                assert!(l.cards[0].bottom <= l.cards[1].top);
+                assert!(l.row_update_check.right - ui::px(70.0, s) > l.row_update_check.left);
+                assert!(l.btn_update_check.left >= l.row_update_check.left + ui::px(160.0, s));
+                let used = (l.cards[1].bottom - l.viewport.top) as f32 / s;
+                assert!(used <= group_content_h(0));
+            }
         }
     }
 }
