@@ -147,14 +147,14 @@ impl Default for Config {
             ui_style: UI_STYLE_APPLE,
         }
     }
+}
 
+impl Config {
     /// 是否使用 0.11 Rust 极简 UI
     pub fn is_legacy_ui(&self) -> bool {
         self.ui_style == UI_STYLE_LEGACY
     }
-}
 
-impl Config {
     pub fn load(dir: &Path) -> Self {
         let mut cfg: Config = fs::read_to_string(dir.join("config.json"))
             .ok()

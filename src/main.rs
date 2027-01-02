@@ -4,6 +4,7 @@ mod anim;
 mod clipboard;
 mod glass;
 mod img;
+mod legacy;
 mod menu;
 mod model;
 mod preview;
@@ -15,6 +16,7 @@ mod sensitive;
 mod settings;
 mod svg_icons;
 mod ui;
+mod uistyle;
 mod visual;
 
 use std::cell::RefCell;
@@ -74,6 +76,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MINMAXINFO, MSG,
     GUITHREADINFO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    CS_DROPSHADOW,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR,
     WM_CLIPBOARDUPDATE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
     WM_CAPTURECHANGED,
@@ -97,6 +100,8 @@ const EDIT_ID: i32 = 100;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_ACTIVATE_SECOND: u32 = WM_APP + 5;
 pub const WM_MENU_DONE: u32 = WM_APP + 6;
+/// 设置窗里切换界面风格后，投递到主窗口异步重建两套窗口（避免在设置窗 WndProc 内销毁自身）
+const WM_APPLY_UI_STYLE: u32 = WM_APP + 7;
 const EM_SETLIMITTEXT: u32 = 0x00C5;
 /// 左右内边距消息（占位文字改为 edit_proc 在原生 WM_PAINT 之后叠绘，见 ui::paint_edit_placeholder / edit_proc）
 const EM_SETMARGINS: u32 = 0x00D3;
@@ -155,7 +160,7 @@ fn panel_resize_hit(app: &App, x: i32, y: i32) -> i32 {
 /// 面板滚动条命中：去掉最外侧 3 逻辑像素，保留窗口右边缘缩放热区
 fn panel_scroll_hit(app: &App, sb: &ui::Scrollbar, cw: i32, x: i32, y: i32) -> bool {
     let reserve = ui::px(3.0, app.scale).max(2);
-    ui::scrollbar_hit(sb, x, y) && x < cw - reserve
+    uistyle::Ui::of(app).scrollbar_hit(sb, x, y) && x < cw - reserve
 }
 
 // ---------- Win+V 预设 ----------
@@ -234,6 +239,8 @@ pub struct App {
     pub edit_old_proc: isize,
     pub store: Store,
     pub theme: Theme,
+    /// 0.11 极简 UI 配色（与 theme 同步深浅，仅 legacy 模块使用）
+    pub legacy_theme: legacy::ui::Theme,
     pub fonts: Fonts,
     pub query: String,
     pub filtered: Vec<usize>,
@@ -361,6 +368,13 @@ pub(crate) const PANEL_SHELL_R: f32 = 26.0;
 /// v0.12.0-beta.4：把主浮窗的窗口区域设成圆角矩形，半径与外壳绘制完全一致。
 /// 由 relayout / reposition / WM_SIZE（无条件）调用；HRGN 交给系统后不 Delete。
 pub(crate) fn apply_panel_region(app: &App, w: i32, h: i32) {
+    if app.legacy_ui() {
+        // 0.11 极简 UI 使用标准矩形窗口；切换风格后清掉苹果风的圆角区域
+        unsafe {
+            let _ = SetWindowRgn(app.hwnd, None, true);
+        }
+        return;
+    }
     if w <= 0 || h <= 0 {
         return;
     }
@@ -372,9 +386,14 @@ pub(crate) fn apply_panel_region(app: &App, w: i32, h: i32) {
 }
 
 impl App {
+    /// 是否使用 0.11 Rust 极简 UI（0.12 苹果风为默认）
+    pub fn legacy_ui(&self) -> bool {
+        self.config.is_legacy_ui()
+    }
+
     /// 当前列表实际分栏数（1 / 2 / 3）：随窗口形态、分栏模式与当前面板宽度解析
     pub fn grid_cols(&self) -> usize {
-        ui::grid_cols(self)
+        uistyle::Ui::of(self).grid_cols(self)
     }
 
     /// 当前一屏可容纳的条目数 = 每个纵列行数 × 列数
@@ -387,7 +406,7 @@ impl App {
         if self.client_w > 0 {
             self.client_w
         } else {
-            ui::px(ui::PANEL_W, self.scale)
+            ui::px(uistyle::Ui::of(self).panel_w(), self.scale)
         }
     }
 
@@ -456,17 +475,18 @@ impl App {
     /// 面板当前应有的尺寸（物理像素）：记忆尺寸优先，否则标准/扩展视图默认，并按工作区收敛
     pub fn panel_dimensions(&self, _count: usize) -> (i32, i32) {
         let sc = self.scale;
+        let u = uistyle::Ui::of(self);
         // 侧边栏形态：贴边全高、宽度 300–560 逻辑像素（记住拖拽宽度），固定单栏
         if self.config.window_mode != 0 {
             let (l, t, r, b) = self.sidebar_work_rect();
             let phys_w = (r - l).max(1);
             let work_logical_w = phys_w as f32 / sc;
-            let max_w = (work_logical_w - 24.0).max(ui::SIDEBAR_MIN_W).min(ui::SIDEBAR_MAX_W);
-            let min_w = ui::SIDEBAR_MIN_W.min(max_w);
+            let max_w = (work_logical_w - 24.0).max(u.sidebar_min_w()).min(u.sidebar_max_w());
+            let min_w = u.sidebar_min_w().min(max_w);
             let lw = if self.config.sidebar_w != 0 {
                 self.config.sidebar_w as f32
             } else {
-                ui::SIDEBAR_W
+                u.sidebar_w()
             };
             let lw = lw.clamp(min_w, max_w);
             let w = ui::px(lw, sc).clamp(1, phys_w);
@@ -474,33 +494,29 @@ impl App {
             return (w, h);
         }
         let (wl, wh) = self.work_logical();
-        let mode = ui::cols_mode(self.config.panel_cols);
+        let mode = u.cols_mode(self.config.panel_cols);
         let min_w = ui::panel_min_width(0, mode);
-        let max_w = (wl - 16.0).max(min_w).min(ui::PANEL_MAX_W);
-        let min_h_logical = if self.filtered.is_empty() {
-            ui::EMPTY_MIN_PANEL_H
-        } else {
-            ui::PANEL_MIN_H
-        };
+        let max_w = (wl - 16.0).max(min_w).min(u.panel_max_w());
+        let min_h_logical = u.min_panel_h(self.filtered.is_empty());
         let max_h = (wh - 24.0).max(min_h_logical);
         let ext = self.config.panel_ext;
         // 自动与手动双栏默认 920 宽；单栏保持 560
-        let def_w = if ext || mode == 0 || mode == 2 { ui::EXT_W } else { ui::PANEL_W };
+        let def_w = if ext || mode == 0 || mode == 2 { u.ext_w() } else { u.panel_w() };
         let lw = if self.config.panel_w != 0 {
             self.config.panel_w as f32
         } else {
             def_w
         };
         let lw = lw.clamp(min_w.min(max_w), max_w);
-        let cols = ui::resolve_cols(0, mode, lw);
-        let density = ui::density_tier(self.config.panel_density);
+        let cols = u.resolve_cols(0, mode, lw);
+        let density = u.density_tier(self.config.panel_density);
         let raw_h = if self.config.panel_h != 0 {
             self.config.panel_h as f32
         } else if ext {
             // 扩展视图：目标显示 EXT_ROWS 行，超出工作区时收敛到工作区高度
-            (ui::LIST_TOP + ui::EXT_ROWS as f32 * ui::base_row_h(density) + ui::FOOTER_H).min(max_h)
+            (u.list_top() + u.ext_rows() as f32 * u.base_row_h(density) + u.footer_h()).min(max_h)
         } else {
-            ui::panel_height_for(
+            u.panel_height_for(
                 &self.store.entries,
                 &self.filtered,
                 cols,
@@ -526,7 +542,7 @@ impl App {
         } else {
             self.panel_dimensions(self.filtered.len()).1
         };
-        self.rows_visible = ui::rows_for_view(self, w, h);
+        self.rows_visible = uistyle::Ui::of(self).rows_for_view(self, w, h);
     }
 
     /// 按当前 rows_visible 钳制 scroll（卡片高度可变时可能需要迭代稳定）
@@ -557,7 +573,7 @@ impl App {
         self.rows_visible = if self.filtered.is_empty() {
             0
         } else {
-            ui::rows_for_view(self, w, h)
+            uistyle::Ui::of(self).rows_for_view(self, w, h)
         };
         if !self.filtered.is_empty() {
             self.clamp_scroll();
@@ -567,7 +583,7 @@ impl App {
         self.hover_action = None;
         unsafe {
             if !self.edit.0.is_null() {
-                let er = ui::edit_rect(w, self.config.window_mode, self.scale);
+                let er = uistyle::Ui::of(self).edit_rect(w, self.config.window_mode, self.scale);
                 let _ = SetWindowPos(
                     self.edit,
                     None,
@@ -604,7 +620,7 @@ impl App {
 
     /// 切换列表分栏（单栏 → 双栏 → 自动 → 单栏）：清空记忆尺寸并写回 panel_cols，随后按新布局刷新并重新定位
     fn toggle_cols_view(&mut self) {
-        let nx = ui::cols_mode_next(self.config.panel_cols);
+        let nx = uistyle::Ui::of(self).cols_mode_next(self.config.panel_cols);
         self.config.panel_cols = nx;
         self.config.panel_w = 0;
         self.config.panel_h = 0;
@@ -658,7 +674,7 @@ impl App {
         self.rows_visible = if self.filtered.is_empty() {
             0
         } else {
-            ui::rows_for_view(self, w_px, h_px)
+            uistyle::Ui::of(self).rows_for_view(self, w_px, h_px)
         };
         if self.filtered.is_empty() {
             self.selected = 0;
@@ -708,7 +724,7 @@ impl App {
         self.rows_visible = if self.filtered.is_empty() {
             0
         } else {
-            ui::rows_for_view(self, w, h)
+            uistyle::Ui::of(self).rows_for_view(self, w, h)
         };
         unsafe {
             let _ = SetWindowPos(
@@ -722,7 +738,7 @@ impl App {
             );
             // v0.12.0-beta.4：尺寸变了就立刻把窗口区域对齐到同一圆角（不依赖 WM_SIZE 的条件）
             apply_panel_region(self, w, h);
-            let er = ui::edit_rect(w, self.config.window_mode, self.scale);
+            let er = uistyle::Ui::of(self).edit_rect(w, self.config.window_mode, self.scale);
             let _ = SetWindowPos(
                 self.edit,
                 None,
@@ -833,7 +849,7 @@ impl App {
         self.invalidate();
         unsafe {
             if !self.settings_hwnd.0.is_null() && IsWindow(Some(self.settings_hwnd)).as_bool() {
-                settings::invalidate(self);
+                uistyle::settings_invalidate(self);
             }
             if !self.menu_hwnd.0.is_null() && IsWindow(Some(self.menu_hwnd)).as_bool() {
                 let _ = InvalidateRect(Some(self.menu_hwnd), None, false);
@@ -855,7 +871,7 @@ impl App {
             let off = sel.saturating_sub(self.scroll);
             let row = off / cols;
             let col = off % cols;
-            Some(ui::cell_rect(self, row, col, cols, w))
+            Some(uistyle::Ui::of(self).cell_rect(self, row, col, cols, w))
         };
         match rect {
             Some(r) => {
@@ -880,6 +896,9 @@ impl App {
 
     /// 记录按压起始：kind 0 行 / 1 筛选段 / 2 顶部按钮 / 3 行内按钮；index 为对应序号
     fn press_start(&mut self, kind: u8, index: i32) {
+        if self.legacy_ui() {
+            return;
+        }
         self.press_ui = Some((kind, index));
         self.press_prev = Some(self.selected);
         self.anim.set_from(anim::K_PRESS, 0.0, 1.0);
@@ -888,6 +907,9 @@ impl App {
 
     /// 清理按压态：松开 / 捕获丢失 / 面板隐藏时调用
     fn clear_press(&mut self) {
+        if self.legacy_ui() {
+            return;
+        }
         self.press_ui = None;
         self.press_prev = None;
         self.anim.set(anim::K_PRESS, 0.0);
@@ -1016,7 +1038,7 @@ impl App {
             0 => self.toggle_pin_id(entry.id),
             1 => {
                 self.hide_panel();
-                unsafe { preview::open(self, &entry) };
+                unsafe { uistyle::preview_open(self, &entry) };
             }
             2 => self.copy_only_entry(&entry),
             3 => self.delete_id(entry.id),
@@ -1099,9 +1121,58 @@ impl App {
 
     fn apply_theme(&mut self, dark: bool) {
         self.theme = if dark { Theme::dark() } else { Theme::light() };
-        self.refresh_panel_glass();
+        self.legacy_theme = if dark {
+            legacy::ui::Theme::dark()
+        } else {
+            legacy::ui::Theme::light()
+        };
+        if self.legacy_ui() {
+            self.refresh_legacy_brushes();
+        } else {
+            self.refresh_panel_glass();
+        }
         self.invalidate();
-        settings::invalidate(self);
+        uistyle::settings_invalidate(self);
+    }
+
+    /// 0.11 极简 UI 使用纯色主题画刷（无玻璃融合）
+    fn refresh_legacy_brushes(&mut self) {
+        unsafe {
+            let field = self.legacy_theme.field;
+            let bg = self.legacy_theme.bg;
+            self.edit_bg = field;
+            if !self.edit_brush.0.is_null() {
+                let _ = DeleteObject(HGDIOBJ(self.edit_brush.0));
+            }
+            self.edit_brush = CreateSolidBrush(field);
+            if !self.bg_brush.0.is_null() {
+                let _ = DeleteObject(HGDIOBJ(self.bg_brush.0));
+            }
+            self.bg_brush = CreateSolidBrush(bg);
+        }
+    }
+
+    /// 应用设置窗里选择的界面风格：销毁旧风格子窗、重建画刷与面板布局，再以新风格打开设置窗。
+    /// 通过 WM_APPLY_UI_STYLE 投递到主窗口消息循环调用，避免在设置窗 WndProc 内销毁自身。
+    pub fn apply_ui_style(&mut self) {
+        uistyle::menu_close(self);
+        uistyle::rulesdlg_hide(self);
+        unsafe {
+            if !self.settings_hwnd.0.is_null() {
+                let _ = DestroyWindow(self.settings_hwnd);
+                self.settings_hwnd = HWND(ptr::null_mut());
+            }
+        }
+        self.settings_recording = false;
+        self.settings_note = None;
+        self.settings_scroll = 0;
+        self.settings_drag = None;
+        let dark = self.theme.dark;
+        self.apply_theme(dark);
+        self.refresh_list();
+        self.relayout();
+        self.invalidate();
+        self.open_settings();
     }
 
     /// 刷新主面板玻璃背景缓存，并按顶部平均色重建搜索框底色画刷。
@@ -1147,7 +1218,7 @@ impl App {
                 Some(LPARAM(1)),
             );
         }
-        settings::invalidate(self);
+        uistyle::settings_invalidate(self);
     }
 
     /// 取某个显示器的工作区（物理像素）
@@ -1258,7 +1329,9 @@ impl App {
             self.refresh_list();
             self.reposition();
             // 抓屏缓存必须在窗口隐藏且位于最终目标位置时进行（侧边栏滑入前先按目标位抓屏）
-            self.refresh_panel_glass();
+            if !self.legacy_ui() {
+                self.refresh_panel_glass();
+            }
             // 侧边栏：记录目标位置并先放到屏幕边缘外的起点，由 anim_tick 按 K_PANEL 进度滑入
             if self.config.window_mode != 0 {
                 let mut rc = RECT::default();
@@ -1306,7 +1379,9 @@ impl App {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
             // 隐藏后让下次呼出重新抓屏：同位置矩形命中缓存会复用旧背景
-            glass::invalidate(self.hwnd);
+            if !self.legacy_ui() {
+                glass::invalidate(self.hwnd);
+            }
         }
         self.hide_when_settled = false;
         self.slide_from_x = None;
@@ -1863,7 +1938,7 @@ impl App {
         );
         self.anim.set_from(anim::K_MENU, self.anim.get(anim::K_MENU), 1.0);
         self.anim_kick();
-        menu::open(self, items, Some(entry), x, y);
+        uistyle::menu_open(self, items, Some(entry), x, y);
     }
 
     fn tray_menu(&mut self) {
@@ -1886,7 +1961,7 @@ impl App {
         }
         self.anim.set_from(anim::K_MENU, self.anim.get(anim::K_MENU), 1.0);
         self.anim_kick();
-        menu::open(self, items, None, pt.x, pt.y);
+        uistyle::menu_open(self, items, None, pt.x, pt.y);
     }
 
     fn execute_menu_cmd(&mut self, cmd: u32) {
@@ -1911,7 +1986,7 @@ impl App {
                 if let Some(e) = entry {
                     self.hide_panel();
                     unsafe {
-                        preview::open(self, &e);
+                        uistyle::preview_open(self, &e);
                     }
                 }
             }
@@ -2102,7 +2177,8 @@ impl App {
     }
 
     pub fn set_panel_density(&mut self, density: u32) {
-        let density = ui::density_tier(density);
+        let u = uistyle::Ui::of(self);
+        let density = u.density_tier(density);
         if self.config.panel_density == density {
             return;
         }
@@ -2119,15 +2195,16 @@ impl App {
         self.invalidate();
         let msg = format!(
             "密度：{}（再点切{} · Ctrl+Shift+D）",
-            ui::density_label(density),
-            ui::density_next_label(density)
+            u.density_label(density),
+            u.density_next_label(density)
         );
         self.set_status(&msg);
     }
 
     /// 卡片密度循环：舒适 → 紧凑 → 单行 → 舒适
     pub fn cycle_density_view(&mut self) {
-        let next = ui::density_next(self.config.panel_density);
+        let u = uistyle::Ui::of(self);
+        let next = u.density_next(self.config.panel_density);
         self.set_panel_density(next);
     }
 
@@ -2154,8 +2231,8 @@ impl App {
     fn density_menu_item_label(&self) -> String {
         format!(
             "卡片密度：{} → {}",
-            ui::density_label(self.config.panel_density),
-            ui::density_next_label(self.config.panel_density)
+            uistyle::Ui::of(self).density_label(self.config.panel_density),
+            uistyle::Ui::of(self).density_next_label(self.config.panel_density)
         )
     }
 
@@ -2256,7 +2333,7 @@ impl App {
     pub fn set_clean_links(&mut self, on: bool) {
         self.config.clean_links = on;
         self.config.save(&self.store.data_dir);
-        settings::invalidate(self);
+        uistyle::settings_invalidate(self);
     }
 
     pub fn set_mask_sensitive(&mut self, on: bool) {
@@ -2476,7 +2553,7 @@ impl App {
         let entry = self.store.entries[idx].clone();
         self.hide_panel();
         unsafe {
-            preview::open(self, &entry);
+            uistyle::preview_open(self, &entry);
         }
     }
 
@@ -2489,7 +2566,7 @@ impl App {
         }
         self.update_tray_tip();
         self.invalidate();
-        settings::invalidate(self);
+        uistyle::settings_invalidate(self);
     }
 
     fn update_tray_tip(&self) {
@@ -2585,7 +2662,7 @@ impl App {
         self.finish_timer_if_idle();
         self.refresh_list();
         self.invalidate();
-        settings::invalidate(self);
+        uistyle::settings_invalidate(self);
         true
     }
 
@@ -2639,7 +2716,7 @@ impl App {
         self.refresh_list();
         self.update_tray_tip();
         self.invalidate();
-        settings::invalidate(self);
+        uistyle::settings_invalidate(self);
         true
     }
 
@@ -2650,7 +2727,7 @@ impl App {
         }
         unsafe {
             if self.settings_hwnd.0.is_null() {
-                self.settings_hwnd = settings::create_window(self as *mut App);
+                self.settings_hwnd = uistyle::settings_create_window(self as *mut App);
                 if self.settings_hwnd.0.is_null() {
                     return;
                 }
@@ -2686,7 +2763,8 @@ impl App {
                 work_w = ow;
                 work_h = oh;
             }
-            let (lw, lh) = settings::initial_size(
+            let (lw, lh) = uistyle::settings_initial_size(
+                self.legacy_ui(),
                 work_w,
                 work_h,
                 self.config.settings_w,
@@ -2712,7 +2790,9 @@ impl App {
                 right: x + w,
                 bottom: y + h,
             };
-            let _ = glass::refresh(self.settings_hwnd, sr, self.theme.dark, self.scale);
+            if !self.legacy_ui() {
+                let _ = glass::refresh(self.settings_hwnd, sr, self.theme.dark, self.scale);
+            }
             let _ = ShowWindow(self.settings_hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.settings_hwnd);
             let _ = InvalidateRect(Some(self.settings_hwnd), None, false);
@@ -2733,7 +2813,7 @@ impl App {
             self.settings_recording = false;
             self.resume_hotkey();
         }
-        rulesdlg::hide(self);
+        uistyle::rulesdlg_hide(self);
         self.settings_note = None;
         if !self.settings_hwnd.0.is_null() {
             self.settings_scroll = 0;
@@ -3120,6 +3200,20 @@ unsafe extern "system" fn edit_proc(
             let _ = windows::Win32::Graphics::Gdi::FillRect(hdc, &rc, app.edit_brush);
             return LRESULT(1);
         } else if msg == WM_PAINT {
+            if app.legacy_ui() {
+                // 0.11 极简 UI：空搜索时由 legacy::ui 绘制占位提示
+                if app.query.is_empty() && GetWindowTextLengthW(hwnd) <= 0 {
+                    let mut ps = windows::Win32::Graphics::Gdi::PAINTSTRUCT::default();
+                    let hdc = windows::Win32::Graphics::Gdi::BeginPaint(hwnd, &mut ps);
+                    let mut rc = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut rc);
+                    uistyle::Ui::of(app).paint_edit_placeholder(app, hdc, rc);
+                    let _ = windows::Win32::Graphics::Gdi::EndPaint(hwnd, &ps);
+                    return LRESULT(0);
+                }
+                let old: WNDPROC = std::mem::transmute::<isize, WNDPROC>(app.edit_old_proc);
+                return CallWindowProcW(old, hwnd, msg, wparam, lparam);
+            }
             // 先让原生 EDIT 正常绘制文字 / 光标，再在空搜索时叠加占位提示（水平垂直居中）
             let old: WNDPROC = std::mem::transmute::<isize, WNDPROC>(app.edit_old_proc);
             let res = CallWindowProcW(old, hwnd, msg, wparam, lparam);
@@ -3172,6 +3266,7 @@ unsafe extern "system" fn wnd_proc(
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
     let app = &mut *ptr;
+    let u = uistyle::Ui::of(app);
     match msg {
         WM_HOTKEY => {
             match wparam.0 as i32 {
@@ -3202,13 +3297,17 @@ unsafe extern "system" fn wnd_proc(
             } else if wparam.0 == TIMER_EDGE {
                 app.tick_sidebar_edge();
             } else if wparam.0 == TIMER_ANIM {
-                app.anim_tick();
+                if !app.legacy_ui() {
+                    app.anim_tick();
+                }
             } else if wparam.0 == TIMER_TIP {
                 let _ = KillTimer(Some(app.hwnd), TIMER_TIP);
                 if app.hover_action.is_some() && !app.tip_ready {
                     app.tip_ready = true;
-                    app.anim.set_from(anim::K_TIP, 0.0, 1.0);
-                    app.anim_kick();
+                    if !app.legacy_ui() {
+                        app.anim.set_from(anim::K_TIP, 0.0, 1.0);
+                        app.anim_kick();
+                    }
                     app.invalidate();
                 }
             }
@@ -3225,7 +3324,12 @@ unsafe extern "system" fn wnd_proc(
         WM_CTLCOLOREDIT => {
             // WM_CTLCOLOREDIT 的 wParam 才是 HDC，lParam 是子控件 HWND（此前取反导致深色搜索框仍被按白底绘制）
             let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
-            SetTextColor(hdc, app.theme.text);
+            let text_col = if u.legacy {
+                app.legacy_theme.text
+            } else {
+                app.theme.text
+            };
+            SetTextColor(hdc, text_col);
             SetBkColor(hdc, app.edit_bg);
             LRESULT(app.edit_brush.0 as isize)
         }
@@ -3233,7 +3337,7 @@ unsafe extern "system" fn wnd_proc(
         WM_PAINT => {
             let mut ps = windows::Win32::Graphics::Gdi::PAINTSTRUCT::default();
             let hdc = windows::Win32::Graphics::Gdi::BeginPaint(hwnd, &mut ps);
-            ui::paint_window(app, hdc);
+            u.paint_window(app, hdc);
             let _ = windows::Win32::Graphics::Gdi::EndPaint(hwnd, &ps);
             LRESULT(0)
         }
@@ -3249,8 +3353,8 @@ unsafe extern "system" fn wnd_proc(
                 app.sidebar_outside_since = None;
             }
             if let Some(grab) = app.panel_scroll_drag {
-                if let Some(sb) = ui::panel_scrollbar(app, cw) {
-                    let target = ui::scroll_from_thumb_top(
+                if let Some(sb) = u.panel_scrollbar(app, cw) {
+                    let target = u.scroll_from_thumb_top(
                         sb.track,
                         sb.content_h,
                         sb.view_h,
@@ -3261,27 +3365,27 @@ unsafe extern "system" fn wnd_proc(
                 }
                 return LRESULT(0);
             }
-            let sb_hover = ui::panel_scrollbar(app, cw)
+            let sb_hover = u.panel_scrollbar(app, cw)
                 .map(|sb| panel_scroll_hit(app, &sb, cw, x, y))
                 .unwrap_or(false);
             if sb_hover != app.panel_scroll_hover {
                 app.panel_scroll_hover = sb_hover;
                 app.invalidate();
             }
-            let h = if sb_hover { None } else { ui::row_index_at(app, x, y) };
+            let h = if sb_hover { None } else { u.row_index_at(app, x, y) };
             let ha = if sb_hover {
                 None
-            } else if let Some(hit) = ui::row_action_at(app, x, y) {
+            } else if let Some(hit) = u.row_action_at(app, x, y) {
                 Some(hit)
-            } else if ui::hit_settings(app, x, y, cr.bottom - cr.top) {
+            } else if u.hit_settings(app, x, y, cr.bottom - cr.top) {
                 Some((usize::MAX, 0))
-            } else if ui::hit_ext(app, x, y, cr.bottom - cr.top) {
+            } else if u.hit_ext(app, x, y, cr.bottom - cr.top) {
                 Some((usize::MAX, 1))
-            } else if ui::hit_cols(app, x, y, cr.bottom - cr.top) {
+            } else if u.hit_cols(app, x, y, cr.bottom - cr.top) {
                 Some((usize::MAX, 2))
-            } else if ui::hit_density(app, x, y, cr.bottom - cr.top) {
+            } else if u.hit_density(app, x, y, cr.bottom - cr.top) {
                 Some((usize::MAX, 4))
-            } else if ui::hit_pin(app, x, y, cr.bottom - cr.top) {
+            } else if u.hit_pin(app, x, y, cr.bottom - cr.top) {
                 Some((usize::MAX, 3))
             } else {
                 None
@@ -3290,8 +3394,10 @@ unsafe extern "system" fn wnd_proc(
                 app.hover = h;
                 app.hover_action = ha;
                 app.tip_ready = false;
-                app.anim.set(anim::K_TIP, 0.0);
-                app.anim_kick();
+                if !u.legacy {
+                    app.anim.set(anim::K_TIP, 0.0);
+                    app.anim_kick();
+                }
                 let _ = KillTimer(Some(hwnd), TIMER_TIP);
                 if ha.is_some() {
                     SetTimer(Some(hwnd), TIMER_TIP, 450, None);
@@ -3317,8 +3423,10 @@ unsafe extern "system" fn wnd_proc(
             app.tip_ready = false;
             let _ = KillTimer(Some(hwnd), TIMER_TIP);
             app.panel_scroll_hover = false;
-            app.anim.set(anim::K_TIP, 0.0);
-            app.anim_kick();
+            if !u.legacy {
+                app.anim.set(anim::K_TIP, 0.0);
+                app.anim_kick();
+            }
             if had {
                 app.invalidate();
             }
@@ -3334,7 +3442,7 @@ unsafe extern "system" fn wnd_proc(
             let cw = (cr.right - cr.left).max(1);
             let ch = cr.bottom - cr.top;
             // 自绘滚动条：优先于行命中，滑块拖拽 / 轨道翻页
-            if let Some(sb) = ui::panel_scrollbar(app, cw) {
+            if let Some(sb) = u.panel_scrollbar(app, cw) {
                 if panel_scroll_hit(app, &sb, cw, x, y) {
                     if y >= sb.thumb.top && y < sb.thumb.bottom {
                         app.panel_scroll_drag = Some(y - sb.thumb.top);
@@ -3348,9 +3456,9 @@ unsafe extern "system" fn wnd_proc(
                     return LRESULT(0);
                 }
             }
-            if ui::hit_clear(app, x, y) {
+            if u.hit_clear(app, x, y) {
                 app.clear_query();
-            } else if ui::hit_empty_clear(app, x, y) {
+            } else if !u.legacy && ui::hit_empty_clear(app, x, y) {
                 // v0.12 空态「清除筛选」：清空搜索词并把分类重置为「全部」
                 if !app.query.trim().is_empty() {
                     app.clear_query();
@@ -3359,55 +3467,63 @@ unsafe extern "system" fn wnd_proc(
                     app.set_filter(0);
                 }
                 let _ = SetFocus(Some(app.edit));
-            } else if let Some(fi) = ui::hit_rich_pill(app, x, y) {
+            } else if let Some(fi) = u.hit_rich_pill(app, x, y) {
                 app.toggle_rich_plain_at(fi);
                 // 点击胶囊后把焦点还给搜索框，保证 Enter/方向键继续可用
                 let _ = SetFocus(Some(app.edit));
-            } else if let Some(i) = ui::hit_filter(app, x, y) {
+            } else if let Some(i) = u.hit_filter(app, x, y) {
                 app.press_start(1, i as i32);
                 app.set_filter(i);
                 let _ = SetFocus(Some(app.edit));
-            } else if ui::hit_ext(app, x, y, ch) {
+            } else if u.hit_ext(app, x, y, ch) {
                 app.press_start(2, 2);
                 app.toggle_extended_view();
                 let _ = SetFocus(Some(app.edit));
-            } else if ui::hit_cols(app, x, y, ch) {
+            } else if u.hit_cols(app, x, y, ch) {
                 app.press_start(2, 1);
                 app.toggle_cols_view();
                 let _ = SetFocus(Some(app.edit));
-            } else if ui::hit_density(app, x, y, ch) {
+            } else if u.hit_density(app, x, y, ch) {
                 app.press_start(2, 0);
                 app.cycle_density_view();
                 let _ = SetFocus(Some(app.edit));
-            } else if ui::hit_pin(app, x, y, ch) {
+            } else if u.hit_pin(app, x, y, ch) {
                 app.press_start(2, 4);
                 app.toggle_sidebar_pin();
                 let _ = SetFocus(Some(app.edit));
-            } else if ui::hit_settings(app, x, y, ch) {
+            } else if u.hit_settings(app, x, y, ch) {
                 app.press_start(2, 3);
                 app.open_settings();
-            } else if let Some((row, a)) = ui::row_action_at(app, x, y) {
+            } else if let Some((row, a)) = u.row_action_at(app, x, y) {
                 app.press_start(3, a as i32);
                 app.row_action(row, a);
-            } else if let Some(row) = ui::row_index_at(app, x, y) {
-                // v0.12：单击整行只选中；双击或 Enter 才粘贴
-                app.press_start(0, row as i32);
-                app.selected = row;
-                app.sync_selection_anim(true);
-                let _ = SetFocus(Some(app.edit));
+            } else if let Some(row) = u.row_index_at(app, x, y) {
+                if u.legacy {
+                    // 0.11 极简 UI：单击整行直接粘贴
+                    app.paste_at(row, false);
+                } else {
+                    // v0.12：单击整行只选中；双击或 Enter 才粘贴
+                    app.press_start(0, row as i32);
+                    app.selected = row;
+                    app.sync_selection_anim(true);
+                    let _ = SetFocus(Some(app.edit));
+                }
             } else {
                 let _ = SetFocus(Some(app.edit));
             }
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
+            if u.legacy {
+                return LRESULT(0);
+            }
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             app.tip_ready = false;
             let _ = KillTimer(Some(hwnd), TIMER_TIP);
             // 双击行内按钮 / 筛选段 / 顶部按钮不触发粘贴；仅整行双击粘贴
-            if ui::row_action_at(app, x, y).is_none() {
-                if let Some(row) = ui::row_index_at(app, x, y) {
+            if u.row_action_at(app, x, y).is_none() {
+                if let Some(row) = u.row_index_at(app, x, y) {
                     app.selected = row;
                     app.clear_press();
                     app.paste_at(row, false);
@@ -3421,17 +3537,19 @@ unsafe extern "system" fn wnd_proc(
                 app.invalidate();
             }
             // 整行按下后拖出再松开：回退到按下前选中；留在同行则保持选中。绝不粘贴
+            if !u.legacy {
             if let Some((kind, idx)) = app.press_ui {
                 if kind == 0 {
                     let ux = (lparam.0 & 0xFFFF) as i16 as i32;
                     let uy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-                    if ui::row_index_at(app, ux, uy) != Some(idx as usize) {
+                    if u.row_index_at(app, ux, uy) != Some(idx as usize) {
                         if let Some(prev) = app.press_prev {
                             app.selected = prev;
                             app.sync_selection_anim(false);
                         }
                     }
                 }
+            }
             }
             app.clear_press();
             LRESULT(0)
@@ -3446,9 +3564,13 @@ unsafe extern "system" fn wnd_proc(
         WM_RBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            if let Some(row) = ui::row_index_at(app, x, y) {
+            if let Some(row) = u.row_index_at(app, x, y) {
                 app.selected = row;
-                app.sync_selection_anim(true);
+                if u.legacy {
+                    app.invalidate();
+                } else {
+                    app.sync_selection_anim(true);
+                }
                 let mut pt = POINT { x, y };
                 let _ = ClientToScreen(app.hwnd, &mut pt);
                 app.context_menu_for_row(row, pt.x, pt.y);
@@ -3475,9 +3597,11 @@ unsafe extern "system" fn wnd_proc(
                     app.apply_theme(dark);
                 }
             }
-            // 重读系统“减少动画”，并按当前位置重抓玻璃背景
-            app.anim.reduce_motion = read_reduce_motion();
-            app.refresh_panel_glass();
+            if !u.legacy {
+                // 重读系统“减少动画”，并按当前位置重抓玻璃背景
+                app.anim.reduce_motion = read_reduce_motion();
+                app.refresh_panel_glass();
+            }
             LRESULT(0)
         }
         WM_DPICHANGED => {
@@ -3487,20 +3611,23 @@ unsafe extern "system" fn wnd_proc(
                 app.scale = new_dpi as f32 / 96.0;
                 app.rebuild_fonts();
                 app.relayout();
-                app.sync_selection_anim(false);
-                app.refresh_panel_glass();
+                if !u.legacy {
+                    app.sync_selection_anim(false);
+                    app.refresh_panel_glass();
+                }
             }
             LRESULT(0)
         }
         WM_GETMINMAXINFO => {
             let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
             let sc = app.scale;
+            let u = uistyle::Ui::of(app);
             if app.config.window_mode != 0 {
                 // 侧边栏：宽 300–560 逻辑像素可拖，高度锁死为工作区全高
                 let (l, t, r, b) = app.sidebar_work_rect();
                 let phys_w = (r - l).max(1);
-                let min_w = ui::px(ui::SIDEBAR_MIN_W, sc).min(phys_w);
-                let max_w = ui::px(ui::SIDEBAR_MAX_W, sc)
+                let min_w = ui::px(u.sidebar_min_w(), sc).min(phys_w);
+                let max_w = ui::px(u.sidebar_max_w(), sc)
                     .min((phys_w - ui::px(24.0, sc)).max(min_w))
                     .max(min_w);
                 let h = (b - t).max(1);
@@ -3511,13 +3638,9 @@ unsafe extern "system" fn wnd_proc(
                 return LRESULT(0);
             }
             let (wl, wh) = app.work_logical();
-            let min_w = ui::panel_min_width(0, app.config.panel_cols);
-            let max_w = (wl - 16.0).max(min_w).min(ui::PANEL_MAX_W);
-            let min_h_logical = if app.filtered.is_empty() {
-                ui::EMPTY_MIN_PANEL_H
-            } else {
-                ui::PANEL_MIN_H
-            };
+            let min_w = u.panel_min_width(0, app.config.panel_cols);
+            let max_w = (wl - 16.0).max(min_w).min(u.panel_max_w());
+            let min_h_logical = u.min_panel_h(app.filtered.is_empty());
             let max_h = (wh - 24.0).max(min_h_logical);
             mmi.ptMinTrackSize.x = ui::px(min_w, sc);
             mmi.ptMinTrackSize.y = ui::px(min_h_logical, sc);
@@ -3530,13 +3653,14 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_EXITSIZEMOVE => {
+            let u = uistyle::Ui::of(app);
             let start = app.panel_resize_start.take();
             let (w, h) = (app.client_w, app.client_h);
             if let Some((sw, sh)) = start {
                 if app.config.window_mode != 0 {
                     if sw != w && w > 0 {
                         let nw = ((w as f32 / app.scale).round() as u32)
-                            .clamp(ui::SIDEBAR_MIN_W as u32, ui::SIDEBAR_MAX_W as u32);
+                            .clamp(u.sidebar_min_w() as u32, u.sidebar_max_w() as u32);
                         app.config.sidebar_w = nw;
                         app.config.save(&app.store.data_dir);
                         app.relayout();
@@ -3548,28 +3672,39 @@ unsafe extern "system" fn wnd_proc(
                     app.config.save(&app.store.data_dir);
                 }
             }
-            app.refresh_panel_glass();
+            if !u.legacy {
+                app.refresh_panel_glass();
+            }
             LRESULT(0)
         }
         WM_SIZE => {
             let w = (lparam.0 & 0xFFFF) as i32;
             let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
             if w > 0 && h > 0 {
-                // v0.12.0-beta.4：圆角窗口区域**无条件**跟随客户区尺寸刷新。
-                // 以前放在 `w != client_w || h != client_h` 条件里，而 relayout() 会先把 client_w/h
-                // 同步成新值再 SetWindowPos，WM_SIZE 里条件恒假 → 区域从未被设置 → 窗口实际是矩形，
-                // 只被 DWM 按系统 8dip 圆角硬裁，四角露出矩形玻璃（双层圆角 / 蓝灰月牙）。
-                unsafe {
-                    // 圆角裁剪（HRGN 交给系统后不再 Delete）
-                    let r = ui::px(26.0, app.scale).max(1);
-                    let hrgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
-                    let _ = SetWindowRgn(app.hwnd, Some(hrgn), true);
-                }
-                if w != app.client_w || h != app.client_h {
-                    app.client_w = w;
-                    app.client_h = h;
-                    app.on_client_resized();
-                    app.refresh_panel_glass();
+                if u.legacy {
+                    // 0.11 极简 UI：矩形窗口，无玻璃与圆角裁剪
+                    if w != app.client_w || h != app.client_h {
+                        app.client_w = w;
+                        app.client_h = h;
+                        app.on_client_resized();
+                    }
+                } else {
+                    // v0.12.0-beta.4：圆角窗口区域**无条件**跟随客户区尺寸刷新。
+                    // 以前放在 `w != client_w || h != client_h` 条件里，而 relayout() 会先把 client_w/h
+                    // 同步成新值再 SetWindowPos，WM_SIZE 里条件恒假 → 区域从未被设置 → 窗口实际是矩形，
+                    // 只被 DWM 按系统 8dip 圆角硬裁，四角露出矩形玻璃（双层圆角 / 蓝灰月牙）。
+                    unsafe {
+                        // 圆角裁剪（HRGN 交给系统后不再 Delete）
+                        let r = ui::px(26.0, app.scale).max(1);
+                        let hrgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
+                        let _ = SetWindowRgn(app.hwnd, Some(hrgn), true);
+                    }
+                    if w != app.client_w || h != app.client_h {
+                        app.client_w = w;
+                        app.client_h = h;
+                        app.on_client_resized();
+                        app.refresh_panel_glass();
+                    }
                 }
             }
             LRESULT(0)
@@ -3581,7 +3716,7 @@ unsafe extern "system" fn wnd_proc(
             let mut pt = POINT { x: sx, y: sy };
             let _ = ScreenToClient(hwnd, &mut pt);
             // 滚动条热区位于右侧缩放手势带内；最外侧 3 逻辑像素仍留给窗口右边缘缩放
-            if let Some(sb) = ui::panel_scrollbar(app, app.client_w.max(1)) {
+            if let Some(sb) = u.panel_scrollbar(app, app.client_w.max(1)) {
                 if panel_scroll_hit(app, &sb, app.client_w.max(1), pt.x, pt.y) {
                     return LRESULT(1); // HTCLIENT（保持箭头、不触发缩放）
                 }
@@ -3599,7 +3734,7 @@ unsafe extern "system" fn wnd_proc(
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 let _ = ScreenToClient(hwnd, &mut pt);
-                let over_scroll = ui::panel_scrollbar(app, app.client_w.max(1))
+                let over_scroll = u.panel_scrollbar(app, app.client_w.max(1))
                     .map(|sb| panel_scroll_hit(app, &sb, app.client_w.max(1), pt.x, pt.y))
                     .unwrap_or(false);
                 let code = if over_scroll { 0 } else { panel_resize_hit(app, pt.x, pt.y) };
@@ -3635,11 +3770,17 @@ unsafe extern "system" fn wnd_proc(
             app.execute_menu_cmd(wparam.0 as u32);
             LRESULT(0)
         }
+        WM_APPLY_UI_STYLE => {
+            app.apply_ui_style();
+            LRESULT(0)
+        }
         WM_DESTROY => {
             // beta.3：不再有窗外分层阴影窗，无需 remove
-            glass::invalidate(app.hwnd);
-            menu::close(app);
-            app.anim.snap(anim::K_MENU, 0.0);
+            if !u.legacy {
+                glass::invalidate(app.hwnd);
+                app.anim.snap(anim::K_MENU, 0.0);
+            }
+            uistyle::menu_close(app);
             if app.tray_added {
                 let nid = NOTIFYICONDATAW {
                     cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -3672,7 +3813,11 @@ unsafe extern "system" fn wnd_proc(
                 // 侧边栏固定展开时，点击其他窗口不自动收起；浮窗与未固定的侧边栏仍按原逻辑收起
                 let pinned_sidebar = app.config.window_mode != 0 && app.sidebar_pinned;
                 if active == 0 && !app.in_menu && !pinned_sidebar && IsWindowVisible(hwnd).as_bool() {
-                    app.dismiss_panel_animated();
+                    if app.legacy_ui() {
+                        app.hide_panel();
+                    } else {
+                        app.dismiss_panel_animated();
+                    }
                 }
                 return LRESULT(0);
             }
@@ -3740,13 +3885,17 @@ fn main() {
             }
         }
 
+        let data_dir = ensure_data_dir();
+        let cfg = Config::load(&data_dir);
+        let legacy_ui = cfg.is_legacy_ui();
         let hmodule = GetModuleHandleW(None).unwrap_or_default();
         let hinstance = HINSTANCE(hmodule.0);
         let class_name = w!("QingTiePanel");
         let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
         let icon = load_app_icon();
         let wc = WNDCLASSW {
-            style: CS_DBLCLKS,
+            // 0.11 极简 UI 恢复系统窗口投影；0.12 苹果风按用户要求不加阴影
+            style: if legacy_ui { CS_DBLCLKS | CS_DROPSHADOW } else { CS_DBLCLKS },
             lpfnWndProc: Some(wnd_proc),
             cbClsExtra: 0,
             cbWndExtra: 0,
@@ -3766,7 +3915,7 @@ fn main() {
             WINDOW_STYLE(0x80000000), // WS_POPUP
             0,
             0,
-            ui::px(ui::PANEL_W, 1.0),
+            ui::px(if legacy_ui { legacy::ui::PANEL_W } else { ui::PANEL_W }, 1.0),
             400,
             None,
             None,
@@ -3786,20 +3935,20 @@ fn main() {
             }
         };
         let scale = dpi as f32 / 96.0;
-        let data_dir = ensure_data_dir();
-        let cfg = Config::load(&data_dir);
         let mut store = Store::open(data_dir);
         store.configure(&cfg);
         let force_dark = std::env::var_os("QINGTIE_FORCE_DARK").is_some();
         let force_light = std::env::var_os("QINGTIE_FORCE_LIGHT").is_some();
-        let theme = if (ui::system_uses_dark() || force_dark) && !force_light {
-            Theme::dark()
+        let dark = (ui::system_uses_dark() || force_dark) && !force_light;
+        let theme = if dark { Theme::dark() } else { Theme::light() };
+        let legacy_theme = if dark {
+            legacy::ui::Theme::dark()
         } else {
-            Theme::light()
+            legacy::ui::Theme::light()
         };
         let fonts = Fonts::new(scale);
-        let edit_brush = CreateSolidBrush(theme.field);
-        let bg_brush = CreateSolidBrush(theme.bg);
+        let edit_brush = CreateSolidBrush(if legacy_ui { legacy_theme.field } else { theme.field });
+        let bg_brush = CreateSolidBrush(if legacy_ui { legacy_theme.bg } else { theme.bg });
 
         let mut boxed = Box::new(App {
             hwnd,
@@ -3807,6 +3956,7 @@ fn main() {
             edit_old_proc: 0,
             store,
             theme,
+            legacy_theme,
             fonts,
             query: String::new(),
             filtered: Vec::new(),
@@ -3821,7 +3971,7 @@ fn main() {
             last_clipboard_seq: GetClipboardSequenceNumber(),
             in_menu: false,
             edit_brush,
-            edit_bg: theme.field,
+            edit_bg: if legacy_ui { legacy_theme.field } else { theme.field },
             hide_when_settled: false,
             slide_from_x: None,
             slide_target_x: 0,
