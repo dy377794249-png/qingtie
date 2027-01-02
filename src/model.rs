@@ -111,6 +111,15 @@ pub struct Config {
     /// 界面风格：0 = 0.12 苹果风（默认），1 = 0.11 Rust 极简；功能与数据完全一致，仅 UI 外观与交互不同
     #[serde(default)]
     pub ui_style: u32,
+    /// 自动检查并安装新版本（默认开启；仅更新检查/下载访问 GitHub，剪贴板功能本身不联网）
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
+    /// 更新检查/下载专用代理（如 http://127.0.0.1:7168）；留空按环境变量 HTTPS_PROXY -> 系统代理 -> 直连
+    #[serde(default)]
+    pub update_proxy: String,
+    /// 更新是否包含预发布版本（当前处于 beta 阶段默认 true；false 时只升级正式版）
+    #[serde(default = "default_true")]
+    pub update_include_prerelease: bool,
 }
 
 pub const UI_STYLE_APPLE: u32 = 0;
@@ -145,6 +154,9 @@ impl Default for Config {
             sidebar_w: 0,
             ui_revision: 3,
             ui_style: UI_STYLE_APPLE,
+            auto_update: true,
+            update_proxy: String::new(),
+            update_include_prerelease: true,
         }
     }
 }
@@ -1370,6 +1382,33 @@ mod config_migration_tests {
         assert_eq!(again.panel_w, 620);
         assert_eq!(again.panel_h, 480);
         assert_eq!(again.ui_revision, 3);
+    }
+
+    #[test]
+    fn auto_update_defaults_and_backwards_compat() {
+        let dir = tmp_dir("autoupdate");
+        // 旧配置（无新字段）：auto_update=true、update_proxy 空、include_prerelease=true，且原有 hotkey 等不丢
+        fs::write(
+            dir.join("config.json"),
+            r#"{"hotkey_vk":81,"ui_revision":3,"ui_style":0}"#,
+        )
+        .unwrap();
+        let mut cfg = Config::load(&dir);
+        assert!(cfg.auto_update);
+        assert!(cfg.update_proxy.is_empty());
+        assert!(cfg.update_include_prerelease);
+        assert_eq!(cfg.hotkey_vk, 81);
+
+        cfg.auto_update = false;
+        cfg.update_proxy = "http://127.0.0.1:7168".into();
+        cfg.update_include_prerelease = false;
+        cfg.save(&dir);
+        let again = Config::load(&dir);
+        assert!(!again.auto_update);
+        assert_eq!(again.update_proxy, "http://127.0.0.1:7168");
+        assert!(!again.update_include_prerelease);
+        assert_eq!(again.hotkey_vk, 81);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

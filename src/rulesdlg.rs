@@ -12,9 +12,6 @@ use std::ptr;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateRoundRectRgn, EndPaint, GetMonitorInfoW, InvalidateRect,
     MonitorFromPoint, MonitorFromWindow, ScreenToClient, SetBkColor, SetTextColor, SetWindowRgn,
@@ -1050,13 +1047,7 @@ unsafe fn create_window(app_ptr: *mut App) -> HWND {
         Err(_) => return HWND(ptr::null_mut()),
     };
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
-    let pref = DWMWCP_ROUND;
-    let _ = DwmSetWindowAttribute(
-        hwnd,
-        DWMWA_WINDOW_CORNER_PREFERENCE,
-        &pref as *const _ as *const core::ffi::c_void,
-        std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
-    );
+    crate::corner::disable_dwm_rounding(hwnd);
 
     let key = create_edit(app, hwnd, hinstance, "例如：发票、合同、报销（不区分大小写）"
     );

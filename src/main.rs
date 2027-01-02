@@ -2,6 +2,7 @@
 
 mod anim;
 mod clipboard;
+mod corner;
 mod glass;
 mod img;
 mod legacy;
@@ -14,7 +15,9 @@ mod rulesdlg;
 mod secure;
 mod sensitive;
 mod settings;
+mod sha256;
 mod svg_icons;
+mod update;
 mod ui;
 mod uistyle;
 mod visual;
@@ -22,9 +25,11 @@ mod visual;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem::size_of;
+use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::{Arc, Mutex};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -35,7 +40,7 @@ use windows::Win32::Graphics::Dwm::{
     DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject,
+    ClientToScreen, CreateSolidBrush, DeleteObject,
     GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow, ScreenToClient, SetBkColor,
     SetTextColor, SetWindowRgn, UpdateWindow, HBRUSH, HDC,
     HGDIOBJ, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -69,10 +74,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
     IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    BringWindowToTop, RegisterClassW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW,
     ShowWindow, TranslateMessage, CS_DBLCLKS, EN_CHANGE, GA_ROOT, GWLP_USERDATA,
-    GWLP_WNDPROC, HICON, HWND_TOPMOST, IDC_ARROW, IDC_SIZENS, IDC_SIZENESW, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, IDYES, LR_DEFAULTCOLOR,
+    GWLP_WNDPROC, HICON, HWND_TOPMOST, IDC_ARROW, IDC_SIZENS, IDC_SIZENESW, IDC_SIZENWSE, IDC_SIZEWE, IDC_SIZEALL, IDI_APPLICATION, IDYES, LR_DEFAULTCOLOR,
     MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MINMAXINFO, MSG,
     GUITHREADINFO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
@@ -80,7 +85,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR,
     WM_CLIPBOARDUPDATE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
     WM_CAPTURECHANGED,
-    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOVING,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
     WM_SETFONT, WM_SIZE, WM_TIMER,
     WNDCLASSW, WNDPROC,
@@ -102,6 +107,11 @@ const WM_ACTIVATE_SECOND: u32 = WM_APP + 5;
 pub const WM_MENU_DONE: u32 = WM_APP + 6;
 /// 设置窗里切换界面风格后，投递到主窗口异步重建两套窗口（避免在设置窗 WndProc 内销毁自身）
 const WM_APPLY_UI_STYLE: u32 = WM_APP + 7;
+/// 后台更新线程投递结果/进度回主线程，保证 UI 线程从不做网络请求
+pub const WM_UPDATE_EVENT: u32 = WM_APP + 8;
+const TIMER_UPDATE: usize = 5;
+/// 开机自启动注册表 Run 键专用参数：带此参数启动时只驻留后台托盘，不弹主窗口
+pub const AUTOSTART_ARG: &str = "--autostart";
 const EM_SETLIMITTEXT: u32 = 0x00C5;
 /// 左右内边距消息（占位文字改为 edit_proc 在原生 WM_PAINT 之后叠绘，见 ui::paint_edit_placeholder / edit_proc）
 const EM_SETMARGINS: u32 = 0x00D3;
@@ -161,6 +171,81 @@ fn panel_resize_hit(app: &App, x: i32, y: i32) -> i32 {
 fn panel_scroll_hit(app: &App, sb: &ui::Scrollbar, cw: i32, x: i32, y: i32) -> bool {
     let reserve = ui::px(3.0, app.scale).max(2);
     uistyle::Ui::of(app).scrollbar_hit(sb, x, y) && x < cw - reserve
+}
+
+/// 浮窗可拖动判定（纯逻辑）：仅 `window_mode == 0`（标准浮窗）可拖，左/右侧边栏贴边行为不变（false）。
+/// 与 `panel_pos`（屏幕中心 0 / 鼠标指针 1）无关，两种浮窗位置下均可拖。
+///
+/// 热区只取三条纯壳层水平空白带，完整避开搜索框/搜索胶囊、顶部工具栏按钮、过滤分段、列表卡片、
+/// 空态「清除筛选」按钮与右侧自绘滚动条；最外圈 6 逻辑像素缩放进深仍返回给 `panel_resize_hit` 处理。
+pub(crate) fn panel_drag_zone(
+    window_mode: u32,
+    legacy: bool,
+    client_w: i32,
+    client_h: i32,
+    scale: f32,
+    x: i32,
+    y: i32,
+) -> bool {
+    if window_mode != 0 || client_w <= 0 || client_h <= 0 || scale <= 0.0 {
+        return false;
+    }
+    let b = ui::px(6.0, scale).max(3); // 与 panel_resize_hit 的 6 逻辑像素缩放进深一致
+    if x < b || y < b || x >= client_w - b || y >= client_h - b {
+        return false;
+    }
+    // (search_top, search_h, filter_top, filter_h, list_top) 与 ui.rs / legacy/ui.rs 常量保持一致
+    let (st, sh, ft, fh, lt) = if legacy {
+        (12.0, 40.0, 60.0, 28.0, 96.0)
+    } else {
+        (20.0, 42.0, 74.0, 34.0, 120.0)
+    };
+    let (st_px, sb_px, ft_px, fb_px, lt_px) = (
+        ui::px(st, scale),
+        ui::px(st + sh, scale),
+        ui::px(ft, scale),
+        ui::px(ft + fh, scale),
+        ui::px(lt, scale),
+    );
+    // 1. 顶部工具栏/搜索框上方的壳层空白带
+    if y >= b && y < st_px {
+        return true;
+    }
+    // 2. 搜索胶囊底边与过滤分段顶边之间的空白带
+    if y >= sb_px && y < ft_px {
+        return true;
+    }
+    // 3. 过滤分段底边与列表内容面顶边之间的空白带
+    if y >= fb_px && y < lt_px {
+        return true;
+    }
+    false
+}
+
+/// 拖动移动过程中把窗口夹在显示器工作区内：横向至少露出 `min_vis_x` 像素，纵向顶部不低于工作区顶边、
+/// 底部至少露出 `min_vis_y` 像素，防止把无边框浮窗拖丢在屏幕外。返回新的窗口左上角 `(x, y)`。
+pub(crate) fn clamp_drag_position(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    work_l: i32,
+    work_t: i32,
+    work_r: i32,
+    work_b: i32,
+    min_vis_x: i32,
+    min_vis_y: i32,
+) -> (i32, i32) {
+    if w <= 0 || h <= 0 || work_r <= work_l {
+        return (x, y);
+    }
+    let mvx = min_vis_x.max(1).min(w).min(work_r - work_l);
+    let mvy = min_vis_y.max(1).min(h).min((work_b - work_t).max(1));
+    let min_x = work_l - (w - mvx);
+    let max_x = (work_r - mvx).max(min_x);
+    let min_y = work_t;
+    let max_y = (work_b - mvy).max(min_y);
+    (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
 }
 
 // ---------- Win+V 预设 ----------
@@ -351,6 +436,25 @@ pub struct App {
     pub press_prev: Option<usize>,
     /// 动效步进定时器上次 tick 时刻；None 表示定时器未启动
     pub anim_last_tick: Option<std::time::Instant>,
+    /// 设置页「通用 → 检查更新」显示的状态文案（当前版本 / 进度 / 结果）
+    pub update_status: String,
+    /// 是否有后台更新检查或下载正在进行（防止自动与手动并发）
+    pub update_busy: bool,
+    /// 当前进行中的更新是否由自动定时触发（自动更新中途被用户关闭开关时，下载完也不强装）
+    pub update_auto_in_flight: bool,
+    /// 后台更新线程 -> 主线程的事件队列（配合 WM_UPDATE_EVENT 唤醒消息循环）
+    pub update_events: Arc<Mutex<Vec<UpdateEvent>>>,
+    pub next_auto_update_at: Instant,
+    pub update_started_at: Instant,
+    pub update_cleanup_done: bool,
+}
+
+/// 后台更新线程投递给主线程的事件（网络与哈希校验均在后台线程完成）
+pub enum UpdateEvent {
+    Progress(String),
+    Failed(String),
+    UpToDate,
+    Ready { tag: String, exe_path: PathBuf },
 }
 
 /// 验收用工作区覆盖：QINGTIE_FORCE_WORK_AREA=宽x高（逻辑像素），模拟小屏/高缩放或大屏
@@ -369,19 +473,299 @@ pub(crate) const PANEL_SHELL_R: f32 = 26.0;
 /// 由 relayout / reposition / WM_SIZE（无条件）调用；HRGN 交给系统后不 Delete。
 pub(crate) fn apply_panel_region(app: &App, w: i32, h: i32) {
     if app.legacy_ui() {
-        // 0.11 极简 UI 使用标准矩形窗口；切换风格后清掉苹果风的圆角区域
+        // 0.11 极简 UI 使用标准矩形窗口；切换风格后清掉苹果风的圆角区域并恢复 DWM 默认圆角策略
         unsafe {
             let _ = SetWindowRgn(app.hwnd, None, true);
+            corner::restore_dwm_rounding(app.hwnd);
         }
         return;
     }
-    if w <= 0 || h <= 0 {
+    // 苹果风自绘圆角：HRGN、GDI+ 裁剪与 DWM 圆角策略统一由 corner 模块管理，关闭 DWM 8px 圆角避免外角白块
+    unsafe {
+        corner::apply_round_region(app.hwnd, w, h, PANEL_SHELL_R, app.scale);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 启动来源判定与开机自启命令（纯函数，便于单测覆盖分支）
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SecondInstanceAction {
+    /// 不带 --autostart 的二次手动启动：通知已运行实例前台呼出主面板后本进程退出
+    NotifyForeground,
+    /// 带 --autostart 的二次启动：已有实例在跑，静默退出不弹窗
+    ExitSilently,
+}
+
+pub(crate) fn is_autostart_args(args: &[String]) -> bool {
+    args.iter().any(|a| a == AUTOSTART_ARG)
+}
+
+pub(crate) fn second_instance_action(args: &[String]) -> SecondInstanceAction {
+    if is_autostart_args(args) {
+        SecondInstanceAction::ExitSilently
+    } else {
+        SecondInstanceAction::NotifyForeground
+    }
+}
+
+/// 启动完成后是否应在主线程前台显示并激活主面板：
+/// - 快照模式 false；
+/// - 带 `--autostart` 且不带 `--show`：false（开机自启后台驻留）；
+/// - 其它正常启动（双击 exe、退出后重启、自动更新后重启、`--show`）：true。
+pub(crate) fn should_show_on_startup(args: &[String], snap_only: bool) -> bool {
+    if snap_only {
+        return false;
+    }
+    args.iter().any(|a| a == "--show") || !is_autostart_args(args)
+}
+
+pub(crate) fn autostart_run_command(exe: &Path) -> String {
+    format!("\"{}\" {}", exe.display(), AUTOSTART_ARG)
+}
+
+/// 已存在的自启命令若没带独立 `--autostart` 参数（旧版写入的纯路径），需要静默纠正；不改动用户开关状态。
+pub(crate) fn autostart_command_needs_fix(cmd: &str) -> bool {
+    !cmd.split_whitespace().any(|tok| tok == AUTOSTART_ARG)
+}
+
+fn read_autostart_value() -> Option<String> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+    use winreg::RegKey;
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags("Software\\Microsoft\\Windows\\CurrentVersion\\Run", KEY_READ)
+        .and_then(|k| k.get_value::<String, _>("QingTie"))
+        .ok()
+}
+
+fn write_autostart_value(on: bool) -> Result<(), String> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+    use winreg::RegKey;
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            KEY_SET_VALUE,
+        )
+        .map_err(|e| format!("无法写入注册表：{e}"))?;
+    if on {
+        let exe = std::env::current_exe().map_err(|e| format!("无法确定程序路径：{e}"))?;
+        let val = autostart_run_command(&exe);
+        key.set_value("QingTie", &val)
+            .map_err(|e| format!("写入开机自启失败：{e}"))?;
+    } else {
+        match key.delete_value("QingTie") {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("关闭开机自启失败：{e}")),
+        }
+    }
+    Ok(())
+}
+
+/// 若开机自启已开启但注册表命令缺少 `--autostart`，用当前 exe 路径静默纠正为带参命令。
+fn fix_legacy_autostart_command_if_needed() {
+    if let Some(cmd) = read_autostart_value() {
+        if autostart_command_needs_fix(&cmd) {
+            let _ = write_autostart_value(true);
+        }
+    }
+}
+
+fn update_debug_log(data_dir: &Path, msg: &str) {
+    if std::env::var_os("QINGTIE_DEBUG").is_some() {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(data_dir.join("debug.log"))
+        {
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let _ = writeln!(f, "[{ms}] [update] {msg}");
+        }
+    }
+}
+
+fn post_update_event(
+    events: &Arc<Mutex<Vec<UpdateEvent>>>,
+    hwnd: HWND,
+    ev: UpdateEvent,
+) {
+    if let Ok(mut q) = events.lock() {
+        q.push(ev);
+    }
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_UPDATE_EVENT, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// 主线程执行：检查更新/下载（后台线程）或启动 updater 后优雅退出本进程（主线程）。
+fn start_update_check(app: &mut App, manual: bool) {
+    if !manual && !app.config.auto_update {
         return;
     }
-    let r = ui::px(PANEL_SHELL_R, app.scale).max(1);
-    unsafe {
-        let hrgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
-        let _ = SetWindowRgn(app.hwnd, Some(hrgn), true);
+    if app.update_busy {
+        if manual {
+            app.update_status = "正在检查或下载更新，请稍候…".into();
+            uistyle::settings_invalidate(app);
+        }
+        return;
+    }
+    app.update_busy = true;
+    app.update_auto_in_flight = !manual;
+    app.update_status = "正在检查更新…".into();
+    uistyle::settings_invalidate(app);
+
+    let data_dir = app.store.data_dir.clone();
+    let current_ver = env!("CARGO_PKG_VERSION").to_string();
+    let include_pre = app.config.update_include_prerelease;
+    let proxy_cfg = app.config.update_proxy.clone();
+    let events = app.update_events.clone();
+    let hwnd_raw = app.hwnd.0 as isize;
+    let dbg_dir = data_dir.clone();
+
+    std::thread::spawn(move || {
+        // 后台线程不跨线程发送原生指针类型；用整数句柄值回到本线程 API 调用中投递窗口消息
+        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+        let cur = match update::Version::parse(&current_ver) {
+            Some(v) => v,
+            None => {
+                post_update_event(&events, hwnd, UpdateEvent::Failed("当前版本号解析失败".into()));
+                return;
+            }
+        };
+        let proxy = update::effective_proxy(&proxy_cfg);
+        let list_bytes = match update::github_api_get(&update::releases_api_url(), proxy.as_deref()) {
+            Ok(b) => b,
+            Err(e) => {
+                update_debug_log(&dbg_dir, &format!("检查更新失败：{e}"));
+                post_update_event(&events, hwnd, UpdateEvent::Failed(e));
+                return;
+            }
+        };
+        let releases = match update::parse_releases_json(&list_bytes) {
+            Ok(r) => r,
+            Err(e) => {
+                update_debug_log(&dbg_dir, &format!("解析 releases 失败：{e}"));
+                post_update_event(&events, hwnd, UpdateEvent::Failed(e));
+                return;
+            }
+        };
+        let cand = match update::select_update(&releases, &cur, include_pre) {
+            Ok(c) => c,
+            Err(e) => {
+                update_debug_log(&dbg_dir, &format!("筛选版本失败：{e}"));
+                post_update_event(&events, hwnd, UpdateEvent::Failed(e));
+                return;
+            }
+        };
+        let Some(cand) = cand else {
+            post_update_event(&events, hwnd, UpdateEvent::UpToDate);
+            return;
+        };
+        post_update_event(
+            &events,
+            hwnd,
+            UpdateEvent::Progress(format!("发现 {}，下载中…", cand.tag)),
+        );
+        let dest = data_dir.join("update").join("qingtie-new.exe");
+        let _ = std::fs::remove_file(&dest);
+        match update::download_and_verify_to_file(&cand, &dest, proxy.as_deref()) {
+            Ok(sha) => {
+                update_debug_log(
+                    &dbg_dir,
+                    &format!("已下载并校验 {}（sha256={}），准备重启更新", cand.tag, sha),
+                );
+                post_update_event(
+                    &events,
+                    hwnd,
+                    UpdateEvent::Ready {
+                        tag: cand.tag,
+                        exe_path: dest,
+                    },
+                );
+            }
+            Err(e) => {
+                update_debug_log(&dbg_dir, &format!("下载/校验 {} 失败：{e}", cand.tag));
+                post_update_event(&events, hwnd, UpdateEvent::Failed(e));
+            }
+        }
+    });
+}
+
+/// 主线程：收到更新器就绪事件后，保存数据并拉起 `--apply-update` 副本，随后走正常窗口销毁流程退出。
+fn apply_ready_update(app: &mut App, tag: String, exe_path: PathBuf, manual_origin: bool) {
+    app.update_busy = false;
+    if !manual_origin && !app.config.auto_update {
+        app.update_status = format!("已下载 {tag}（自动更新已关闭，未自动重启）");
+        uistyle::settings_invalidate(app);
+        return;
+    }
+    // 双保险：新 exe 必须存在且非空，避免空文件替换目标
+    let len_ok = std::fs::metadata(&exe_path).map(|m| m.len() > 0).unwrap_or(false);
+    if !len_ok {
+        app.update_status = "更新失败：更新包文件不存在或为空，已取消替换".into();
+        uistyle::settings_invalidate(app);
+        return;
+    }
+
+    // 重启前确保配置与粘贴队列落盘（剪贴板历史 Store 在每次变更时已即时 save）
+    app.config.save(&app.store.data_dir);
+    app.queue_save();
+
+    let Ok(target) = std::env::current_exe() else {
+        app.update_status = "更新失败：无法确定当前 exe 路径，已取消更新".into();
+        uistyle::settings_invalidate(app);
+        return;
+    };
+    let mut cmd = std::process::Command::new(&exe_path);
+    cmd.arg("--apply-update")
+        .arg("--pid")
+        .arg(std::process::id().to_string())
+        .arg("--target")
+        .arg(&target)
+        .arg("--data-dir")
+        .arg(&app.store.data_dir);
+    if let Some(dir) = target.parent() {
+        cmd.current_dir(dir);
+    }
+    match cmd.spawn() {
+        Ok(child) => {
+            drop(child);
+            app.update_status = format!("正在重启更新到 {tag}…");
+            uistyle::settings_invalidate(app);
+            // 走正常 WM_DESTROY 清理托盘/热键/监听并 PostQuitMessage，updater 等待本 PID 退出后原子替换
+            unsafe {
+                let _ = DestroyWindow(app.hwnd);
+            }
+        }
+        Err(e) => {
+            app.update_status = format!("更新失败：无法启动更新程序（{}）", update::brief_error(&e.to_string()));
+            uistyle::settings_invalidate(app);
+        }
+    }
+}
+
+fn tick_update_timer(app: &mut App) {
+    // 新进程启动满 15 秒且当前没有下载任务时，清理上次 updater 留下的下载副本与残留半包
+    if !app.update_cleanup_done
+        && !app.update_busy
+        && app.update_started_at.elapsed().as_secs() >= 15
+    {
+        app.update_cleanup_done = true;
+        let upd = app.store.data_dir.join("update");
+        let _ = std::fs::remove_file(upd.join("qingtie-new.exe"));
+        let _ = std::fs::remove_file(upd.join("qingtie-new.exe.part"));
+    }
+    let now = Instant::now();
+    if now >= app.next_auto_update_at {
+        app.next_auto_update_at = now + Duration::from_secs(update::CHECK_INTERVAL_SECS);
+        if app.config.auto_update && !app.update_busy {
+            start_update_check(app, false);
+        }
     }
 }
 
@@ -1359,6 +1743,7 @@ impl App {
             }
             let _ = ShowWindow(self.hwnd, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
             if activate {
+                let _ = BringWindowToTop(self.hwnd);
                 let _ = SetForegroundWindow(self.hwnd);
                 let _ = SetFocus(Some(self.edit));
             }
@@ -2590,36 +2975,31 @@ impl App {
     }
 
     pub fn autostart_enabled(&self) -> bool {
-        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
-        use winreg::RegKey;
-        RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey_with_flags("Software\\Microsoft\\Windows\\CurrentVersion\\Run", KEY_READ)
-            .and_then(|k| k.get_value::<String, _>("QingTie"))
-            .is_ok()
+        read_autostart_value().is_some()
     }
 
     pub fn set_autostart(&mut self, on: bool) -> Result<(), String> {
-        use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
-        use winreg::RegKey;
-        let key = RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey_with_flags(
-                "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                KEY_SET_VALUE,
-            )
-            .map_err(|e| format!("无法写入注册表：{e}"))?;
+        write_autostart_value(on)
+    }
+
+    /// 设置页「自动更新」开关：写入 config.json 立即生效；开启后尽快触发一次后台检查。
+    pub fn set_auto_update_enabled(&mut self, on: bool) {
+        self.config.auto_update = on;
+        self.config.save(&self.store.data_dir);
         if on {
-            let exe = std::env::current_exe().map_err(|e| format!("无法确定程序路径：{e}"))?;
-            let val = format!("\"{}\"", exe.display());
-            key.set_value("QingTie", &val)
-                .map_err(|e| format!("写入开机自启失败：{e}"))?;
-        } else {
-            match key.delete_value("QingTie") {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("关闭开机自启失败：{e}")),
+            self.next_auto_update_at = Instant::now();
+            if self.update_status.starts_with("当前 ") || self.update_status.starts_with("已关闭") {
+                self.update_status = format!("当前 v{}", env!("CARGO_PKG_VERSION"));
             }
+        } else {
+            self.update_status = format!("已关闭自动更新（当前 v{}）", env!("CARGO_PKG_VERSION"));
         }
-        Ok(())
+        uistyle::settings_invalidate(self);
+    }
+
+    /// 设置页「检查更新」按钮：后台线程检查 + 下载 + 校验，发现新版后同样自动安装重启。
+    pub fn manual_check_update(&mut self) {
+        start_update_check(self, true);
     }
 
     pub fn open_data_dir(&self) {
@@ -3310,6 +3690,8 @@ unsafe extern "system" fn wnd_proc(
                     }
                     app.invalidate();
                 }
+            } else if wparam.0 == TIMER_UPDATE {
+                tick_update_timer(app);
             }
             LRESULT(0)
         }
@@ -3694,10 +4076,8 @@ unsafe extern "system" fn wnd_proc(
                     // 同步成新值再 SetWindowPos，WM_SIZE 里条件恒假 → 区域从未被设置 → 窗口实际是矩形，
                     // 只被 DWM 按系统 8dip 圆角硬裁，四角露出矩形玻璃（双层圆角 / 蓝灰月牙）。
                     unsafe {
-                        // 圆角裁剪（HRGN 交给系统后不再 Delete）
-                        let r = ui::px(26.0, app.scale).max(1);
-                        let hrgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
-                        let _ = SetWindowRgn(app.hwnd, Some(hrgn), true);
+                        // 圆角裁剪（HRGN 交给系统后不再 Delete），关闭 DWM 自带圆角防止双半径夹心白块
+                        corner::apply_round_region(app.hwnd, w, h, PANEL_SHELL_R, app.scale);
                     }
                     if w != app.client_w || h != app.client_h {
                         app.client_w = w;
@@ -3725,10 +4105,71 @@ unsafe extern "system" fn wnd_proc(
             if code != 0 {
                 return LRESULT(code as isize);
             }
+            // 浮窗模式下的非交互空白带返回 HTCAPTION，由系统原生无边框拖动（不抢列表/按钮/搜索框点击）
+            if panel_drag_zone(
+                app.config.window_mode,
+                u.legacy,
+                app.client_w,
+                app.client_h,
+                app.scale,
+                pt.x,
+                pt.y,
+            ) {
+                return LRESULT(2); // HTCAPTION
+            }
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_MOVING => {
+            // 系统拖动模态循环中实时夹紧，保证窗口始终至少有一部分留在当前显示器工作区内
+            if lparam.0 != 0 {
+                unsafe {
+                    let rc = &mut *(lparam.0 as *mut RECT);
+                    let w = rc.right - rc.left;
+                    let h = rc.bottom - rc.top;
+                    if w > 0 && h > 0 {
+                        let center = POINT {
+                            x: rc.left + w / 2,
+                            y: rc.top + (h / 4),
+                        };
+                        let mon = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
+                        let mut mi = MONITORINFO {
+                            cbSize: size_of::<MONITORINFO>() as u32,
+                            ..Default::default()
+                        };
+                        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                            let work = mi.rcWork;
+                            let (nx, ny) = clamp_drag_position(
+                                rc.left,
+                                rc.top,
+                                w,
+                                h,
+                                work.left,
+                                work.top,
+                                work.right,
+                                work.bottom,
+                                ui::px(80.0, app.scale),
+                                ui::px(40.0, app.scale),
+                            );
+                            rc.left = nx;
+                            rc.top = ny;
+                            rc.right = nx + w;
+                            rc.bottom = ny + h;
+                        }
+                    }
+                }
+                return LRESULT(1);
+            }
+            LRESULT(0)
         }
         WM_SETCURSOR => {
             let hit = ((lparam.0 >> 16) & 0xFFFF) as u32;
+            if hit == 2 {
+                // HTCAPTION 可拖空白带：四向箭头光标提示可拖动（返回非零阻止默认箭头覆盖）
+                if let Ok(cur) = LoadCursorW(None, IDC_SIZEALL) {
+                    SetCursor(Some(cur));
+                    return LRESULT(1);
+                }
+            }
             if hit == 1 {
                 // HTCLIENT：靠近面板四边时切换缩放光标；滚动条热区内保持箭头
                 let mut pt = POINT::default();
@@ -3772,6 +4213,39 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_APPLY_UI_STYLE => {
             app.apply_ui_style();
+            LRESULT(0)
+        }
+        WM_UPDATE_EVENT => {
+            let pending: Vec<UpdateEvent> = match app.update_events.lock() {
+                Ok(mut q) => std::mem::take(&mut *q),
+                Err(_) => Vec::new(),
+            };
+            for ev in pending {
+                match ev {
+                    UpdateEvent::Progress(s) => {
+                        app.update_status = s;
+                        uistyle::settings_invalidate(app);
+                    }
+                    UpdateEvent::UpToDate => {
+                        app.update_busy = false;
+                        app.update_auto_in_flight = false;
+                        app.update_status = format!("当前 v{} · 已是最新", env!("CARGO_PKG_VERSION"));
+                        uistyle::settings_invalidate(app);
+                    }
+                    UpdateEvent::Failed(e) => {
+                        app.update_busy = false;
+                        app.update_auto_in_flight = false;
+                        app.update_status = format!("更新失败：{}", update::brief_error(&e));
+                        uistyle::settings_invalidate(app);
+                    }
+                    UpdateEvent::Ready { tag, exe_path } => {
+                        let manual_origin = !app.update_auto_in_flight;
+                        app.update_auto_in_flight = false;
+                        apply_ready_update(app, tag, exe_path, manual_origin);
+                        return LRESULT(0);
+                    }
+                }
+            }
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -3868,9 +4342,20 @@ unsafe fn add_tray_icon(app: &mut App) {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    // 自动更新替换进程模式：必须在单实例窗口检测、互斥体、剪贴板监听与全局热键注册之前执行并退出，
+    // 不触碰 data/history/queue/config 等用户数据文件。
+    if let Some(parsed) = update::parse_updater_args(&args) {
+        let code = match parsed {
+            Ok(uargs) => update::run_updater(&uargs),
+            Err(_) => 40,
+        };
+        std::process::exit(code);
+    }
+
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        // 已有实例：通知它打开面板后退出（离屏截图模式不与正在运行的实例抢单例）
+        // 已有实例：手动二次启动通知它前台打开面板后退出；--autostart 二次启动静默退出；离屏截图模式跳过单例
         let snap_only = std::env::var("QINGTIE_SNAPSHOT_DIR").map(|v| !v.trim().is_empty()).unwrap_or(false)
             || std::env::var("QINGTIE_SNAPSHOT_EMPTY_DIR").map(|v| !v.trim().is_empty()).unwrap_or(false)
             || std::env::var("QINGTIE_SNAPSHOT_LEGACY_DIR").map(|v| !v.trim().is_empty()).unwrap_or(false);
@@ -3880,13 +4365,22 @@ fn main() {
                 w!("轻贴"),
             ) {
                 if !existing.0.is_null() {
-                    let _ = PostMessageW(Some(existing), WM_ACTIVATE_SECOND, WPARAM(0), LPARAM(0));
+                    match second_instance_action(&args) {
+                        SecondInstanceAction::NotifyForeground => {
+                            let _ = PostMessageW(Some(existing), WM_ACTIVATE_SECOND, WPARAM(0), LPARAM(0));
+                        }
+                        SecondInstanceAction::ExitSilently => {}
+                    }
                     return;
                 }
             }
         }
 
         let data_dir = ensure_data_dir();
+        // 已开启开机自启但注册表命令还是旧的无参数写法：静默补上 --autostart（不改用户开关状态；快照测试不碰注册表）
+        if !snap_only {
+            fix_legacy_autostart_command_if_needed();
+        }
         let cfg = Config::load(&data_dir);
         let legacy_ui = cfg.is_legacy_ui();
         let hmodule = GetModuleHandleW(None).unwrap_or_default();
@@ -3938,6 +4432,15 @@ fn main() {
         let scale = dpi as f32 / 96.0;
         let mut store = Store::open(data_dir);
         store.configure(&cfg);
+        // 若上次自动更新在替换阶段失败/回滚，在设置页显示原因供查看（一次性读取后清除标记文件）
+        let mut init_update_status = format!("当前 v{}", env!("CARGO_PKG_VERSION"));
+        let last_err_path = store.data_dir.join("update").join("last_update_error.txt");
+        if let Ok(msg) = std::fs::read_to_string(&last_err_path) {
+            if !msg.trim().is_empty() {
+                init_update_status = format!("更新失败：{}", update::brief_error(&msg));
+            }
+            let _ = std::fs::remove_file(&last_err_path);
+        }
         let force_dark = std::env::var_os("QINGTIE_FORCE_DARK").is_some();
         let force_light = std::env::var_os("QINGTIE_FORCE_LIGHT").is_some();
         let dark = (ui::system_uses_dark() || force_dark) && !force_light;
@@ -4040,6 +4543,13 @@ fn main() {
             press_ui: None,
             press_prev: None,
             anim_last_tick: None,
+            update_status: init_update_status,
+            update_busy: false,
+            update_auto_in_flight: false,
+            update_events: Arc::new(Mutex::new(Vec::new())),
+            next_auto_update_at: Instant::now() + Duration::from_secs(update::DEFAULT_CHECK_DELAY_SECS),
+            update_started_at: Instant::now(),
+            update_cleanup_done: false,
         });
         let app_ptr: *mut App = &mut *boxed;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
@@ -4154,8 +4664,10 @@ fn main() {
             return;
         }
 
-        // 便于调试与首次使用：带 --show 启动时直接呼出面板
-        if std::env::args().any(|a| a == "--show") {
+        // 手动正常启动（双击 exe、退出后重启、自动更新后重启、--show）：启动完成在主线程前台呼出主面板；
+        // --autostart 开机自启保持后台/托盘驻留，不弹主窗口、不抢前台。快照模式已在上面提前退出。
+        let _ = SetTimer(Some(app.hwnd), TIMER_UPDATE, 5000, None);
+        if should_show_on_startup(&args, false) {
             app.show_panel();
         }
 
@@ -4475,7 +4987,9 @@ unsafe fn snapshot_legacy_run(app: &mut App, dir: &str) {
 
         let mut cr = RECT::default();
         let _ = GetClientRect(app.settings_hwnd, &mut cr);
-        let lay = legacy::settings::layout(cr.right, cr.bottom, sc, 0, 0);
+        // 通用页新增自动更新两行后「界面风格」位于卡内下方，先滚动到可见位置再按当前滚动偏移计算点击坐标
+        app.settings_scroll = legacy::settings::max_scroll(cr.right, cr.bottom, sc, 0);
+        let lay = legacy::settings::layout(cr.right, cr.bottom, sc, app.settings_scroll, 0);
         // 点击「苹果风」段：命中表 -> config 持久化 -> WM_APPLY_UI_STYLE -> 重建设置窗
         let cx = (lay.seg_style[0].left + lay.seg_style[0].right) / 2;
         let cy = (lay.seg_style[0].top + lay.seg_style[0].bottom) / 2;
@@ -4492,7 +5006,8 @@ unsafe fn snapshot_legacy_run(app: &mut App, dir: &str) {
         if !app.settings_hwnd.0.is_null() {
             let mut cr = RECT::default();
             let _ = GetClientRect(app.settings_hwnd, &mut cr);
-            let lay = settings::layout(cr.right, cr.bottom, sc, 0, 0);
+            app.settings_scroll = settings::max_scroll(cr.right, cr.bottom, sc, 0);
+            let lay = settings::layout(cr.right, cr.bottom, sc, app.settings_scroll, 0);
             let cx = (lay.seg_style[1].left + lay.seg_style[1].right) / 2;
             let cy = (lay.seg_style[1].top + lay.seg_style[1].bottom) / 2;
             let lp = (((cy as u32) & 0xFFFF) << 16) | ((cx as u32) & 0xFFFF);
@@ -4605,6 +5120,26 @@ unsafe fn snap_window(owner: HWND, path: &str, margin: i32) {
         bottom: rc.bottom + margin,
     };
     snap_grab(r, path);
+    // 记录每张快照里窗口客户/外框矩形在 PNG 中的精确偏移，供外角像素/布局自动核对
+    if let Some(dir) = std::path::Path::new(path).parent() {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("windows_manifest.txt"))
+        {
+            let fname = std::path::Path::new(path)
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let _ = writeln!(
+                f,
+                "{fname} offset_x={margin} offset_y={margin} win_w={} win_h={}",
+                rc.right - rc.left,
+                rc.bottom - rc.top
+            );
+        }
+    }
 }
 
 /// 把握手/入场动效对齐到终态并重绘，等一帧合成稳定。
@@ -5004,5 +5539,145 @@ mod view_shortcut_tests {
         assert_eq!(view_shortcut_action(b'D' as u16, true, false, true), None);
         assert_eq!(view_shortcut_action(b'D' as u16, false, true, true), None);
         assert_eq!(view_shortcut_action(b'P' as u16, true, true, true), None);
+    }
+}
+
+#[cfg(test)]
+mod startup_and_drag_tests {
+    use super::*;
+
+    fn svec(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn autostart_and_foreground_launch_modes_distinguished() {
+        // 双击 / 手动重启 / 更新器重启（updater 只传无 --autostart 参数）→ 前台显示
+        assert!(should_show_on_startup(&svec(&[]), false));
+        assert!(should_show_on_startup(&svec(&["--show"]), false));
+        // 开机自启动 --autostart → 后台驻留不弹窗
+        assert!(!should_show_on_startup(&svec(&["--autostart"]), false));
+        assert!(should_show_on_startup(&svec(&["--autostart", "--show"]), false));
+        // 离屏快照模式永不弹窗
+        assert!(!should_show_on_startup(&svec(&[]), true));
+
+        // 二次实例：手动二次启动通知已有实例前台显示；--autostart 二次启动静默退出
+        assert_eq!(
+            second_instance_action(&svec(&[])),
+            SecondInstanceAction::NotifyForeground
+        );
+        assert_eq!(
+            second_instance_action(&svec(&["--autostart"])),
+            SecondInstanceAction::ExitSilently
+        );
+    }
+
+    #[test]
+    fn autostart_registry_command_includes_flag_and_detects_legacy() {
+        let exe = Path::new(r"E:\工作区\Orca工作区\轻贴\dist\qingtie.exe");
+        let cmd = autostart_run_command(exe);
+        assert!(cmd.starts_with('"'));
+        assert!(cmd.ends_with("\" --autostart"));
+        assert!(cmd.contains("qingtie.exe\""));
+        assert!(!autostart_command_needs_fix(&cmd));
+
+        // 旧写法（纯路径无参数）需要纠正
+        assert!(autostart_command_needs_fix(r#""E:\工作区\轻贴\dist\qingtie.exe""#));
+        // 文件名里恰好含 --autostart 字样不算独立参数
+        assert!(autostart_command_needs_fix(r#""C:\tools\--autostart-helper.exe""#));
+    }
+
+    #[test]
+    fn drag_zone_only_for_floating_mode_and_both_positions() {
+        for legacy in [false, true] {
+            for &s in &[1.0f32, 1.25, 1.5, 2.0] {
+                let w = ui::px(600.0, s);
+                let h = ui::px(640.0, s);
+                // 侧边栏模式 1/2：全窗口所有采样点均不可拖（保持贴边不变）
+                for &mode in &[1u32, 2] {
+                    for y in (0..h).step_by(3) {
+                        for x in (0..w).step_by(5) {
+                            assert!(
+                                !panel_drag_zone(mode, legacy, w, h, s, x, y),
+                                "sidebar mode {mode} must not drag at ({x},{y})"
+                            );
+                        }
+                    }
+                }
+                // 浮窗模式：panel_pos = 0（屏幕中心）与 1（鼠标指针）共享同一套空白热区判定
+                let (b, st, sb, ft, fb, lt) = if legacy {
+                    (
+                        ui::px(6.0, s),
+                        ui::px(12.0, s),
+                        ui::px(52.0, s),
+                        ui::px(60.0, s),
+                        ui::px(88.0, s),
+                        ui::px(96.0, s),
+                    )
+                } else {
+                    (
+                        ui::px(6.0, s),
+                        ui::px(20.0, s),
+                        ui::px(62.0, s),
+                        ui::px(74.0, s),
+                        ui::px(108.0, s),
+                        ui::px(120.0, s),
+                    )
+                };
+                let cx = w / 2;
+                let top_band_y = (b + st) / 2;
+                let gap1_y = (sb + ft) / 2;
+                let gap2_y = (fb + lt) / 2;
+                for _panel_pos in [0u32, 1u32] {
+                    assert!(panel_drag_zone(0, legacy, w, h, s, cx, top_band_y));
+                    assert!(panel_drag_zone(0, legacy, w, h, s, cx, gap1_y));
+                    assert!(panel_drag_zone(0, legacy, w, h, s, cx, gap2_y));
+                }
+
+                // 不抢搜索框、工具栏按钮、过滤分段、列表区点击：这些点一律不可作为拖动热区
+                let sr = if legacy {
+                    legacy::ui::search_rect(w, 0, s)
+                } else {
+                    ui::search_rect(w, 0, s)
+                };
+                assert!(!panel_drag_zone(0, legacy, w, h, s, (sr.left + sr.right) / 2, (sr.top + sr.bottom) / 2));
+                for i in 0..4 {
+                    let tr = if legacy {
+                        legacy::ui::toolbar_btn_rect(w, s, i)
+                    } else {
+                        ui::toolbar_btn_rect(w, s, i)
+                    };
+                    assert!(!panel_drag_zone(0, legacy, w, h, s, (tr.left + tr.right) / 2, (tr.top + tr.bottom) / 2));
+                }
+                for i in 0..6 {
+                    let fr = if legacy {
+                        legacy::ui::filter_seg_rect(w, s, i)
+                    } else {
+                        ui::filter_seg_rect(w, s, i)
+                    };
+                    assert!(!panel_drag_zone(0, legacy, w, h, s, (fr.left + fr.right) / 2, (fr.top + fr.bottom) / 2));
+                }
+                // 列表中部区域与最外侧缩放进深均不可拖
+                assert!(!panel_drag_zone(0, legacy, w, h, s, cx, ui::px(300.0, s)));
+                assert!(!panel_drag_zone(0, legacy, w, h, s, 1, cx));
+                assert!(!panel_drag_zone(0, legacy, w, h, s, w - 2, cx));
+            }
+        }
+    }
+
+    #[test]
+    fn clamp_drag_position_keeps_window_reachable_on_work_area() {
+        let (wl, wt, wr, wb) = (0, 0, 1920, 1040);
+        // 拖到左上角屏幕外很远：顶部不低于 0，右侧至少露出 min_vis_x=80
+        let (x, y) = clamp_drag_position(-2000, -500, 800, 600, wl, wt, wr, wb, 80, 40);
+        assert_eq!(y, 0);
+        assert!(x + 800 >= wl + 80, "right edge must remain visible: x={x}");
+        // 拖到右下角屏幕外很远：左侧至少露出 80px，底部至少露出 40px
+        let (x2, y2) = clamp_drag_position(5000, 5000, 800, 600, wl, wt, wr, wb, 80, 40);
+        assert!(x2 <= wr - 80);
+        assert!(y2 <= wb - 40);
+        assert!(x2 + 800 > wr || x2 + 800 > 0);
+        // 工作区内部正常位置不被修改
+        assert_eq!(clamp_drag_position(300, 120, 800, 600, wl, wt, wr, wb, 80, 40), (300, 120));
     }
 }
