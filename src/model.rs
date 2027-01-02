@@ -108,7 +108,13 @@ pub struct Config {
     /// UI 配置版本：0/缺省 = 旧版（保存了旧版面板/设置窗尺寸），3 = 已迁移到 v0.12.0-beta.5 新行高默认尺寸
     #[serde(default)]
     pub ui_revision: u32,
+    /// 界面风格：0 = 0.12 苹果风（默认），1 = 0.11 Rust 极简；功能与数据完全一致，仅 UI 外观与交互不同
+    #[serde(default)]
+    pub ui_style: u32,
 }
+
+pub const UI_STYLE_APPLE: u32 = 0;
+pub const UI_STYLE_LEGACY: u32 = 1;
 
 fn default_panel_cols() -> u32 {
     1
@@ -138,7 +144,13 @@ impl Default for Config {
             window_mode: 0,
             sidebar_w: 0,
             ui_revision: 3,
+            ui_style: UI_STYLE_APPLE,
         }
+    }
+
+    /// 是否使用 0.11 Rust 极简 UI
+    pub fn is_legacy_ui(&self) -> bool {
+        self.ui_style == UI_STYLE_LEGACY
     }
 }
 
@@ -192,6 +204,9 @@ impl Config {
         }
         if cfg.sidebar_w != 0 && !(300..=560).contains(&cfg.sidebar_w) {
             cfg.sidebar_w = 0;
+        }
+        if cfg.ui_style > UI_STYLE_LEGACY {
+            cfg.ui_style = UI_STYLE_APPLE;
         }
         // v0.12.0-beta.2 起对旧版记忆尺寸作废清零；beta.5 调整行高为 62px、外壳 padding 16 后，
         // 旧记忆高度（如 beta.4 的 610）会挤压行布局，故升级到 revision 3 再清零一次回到新默认尺寸；
@@ -1355,5 +1370,25 @@ mod config_migration_tests {
         assert_eq!(again.panel_w, 620);
         assert_eq!(again.panel_h, 480);
         assert_eq!(again.ui_revision, 3);
+    }
+
+    #[test]
+    fn ui_style_defaults_to_apple_and_persists_legacy() {
+        let dir = tmp_dir("style");
+        // 旧版配置没有 ui_style 字段：默认保持 0.12 苹果风
+        let cfg = Config::load(&dir);
+        assert_eq!(cfg.ui_style, UI_STYLE_APPLE);
+        assert!(!cfg.is_legacy_ui());
+
+        let mut cfg = Config::load(&dir);
+        cfg.ui_style = UI_STYLE_LEGACY;
+        cfg.save(&dir);
+        let again = Config::load(&dir);
+        assert_eq!(again.ui_style, UI_STYLE_LEGACY);
+        assert!(again.is_legacy_ui());
+
+        // 非法值安全回退苹果风
+        fs::write(dir.join("config.json"), r#"{"ui_style":9}"#).unwrap();
+        assert_eq!(Config::load(&dir).ui_style, UI_STYLE_APPLE);
     }
 }
