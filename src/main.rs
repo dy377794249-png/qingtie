@@ -3872,7 +3872,8 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // 已有实例：通知它打开面板后退出（离屏截图模式不与正在运行的实例抢单例）
         let snap_only = std::env::var("QINGTIE_SNAPSHOT_DIR").map(|v| !v.trim().is_empty()).unwrap_or(false)
-            || std::env::var("QINGTIE_SNAPSHOT_EMPTY_DIR").map(|v| !v.trim().is_empty()).unwrap_or(false);
+            || std::env::var("QINGTIE_SNAPSHOT_EMPTY_DIR").map(|v| !v.trim().is_empty()).unwrap_or(false)
+            || std::env::var("QINGTIE_SNAPSHOT_LEGACY_DIR").map(|v| !v.trim().is_empty()).unwrap_or(false);
         if !snap_only {
             if let Ok(existing) = windows::Win32::UI::WindowsAndMessaging::FindWindowW(
                 w!("QingTiePanel"),
@@ -4187,6 +4188,13 @@ fn snapshot_if_requested(app: &mut App) -> bool {
             return true;
         }
     }
+    if let Ok(d) = std::env::var("QINGTIE_SNAPSHOT_LEGACY_DIR") {
+        if !d.trim().is_empty() {
+            let _ = std::fs::create_dir_all(&d);
+            unsafe { snapshot_legacy_run(app, &d) };
+            return true;
+        }
+    }
     let dir = match std::env::var("QINGTIE_SNAPSHOT_DIR") {
         Ok(d) if !d.trim().is_empty() => d,
         _ => return false,
@@ -4367,6 +4375,141 @@ unsafe fn snapshot_empty_run(app: &mut App, dir: &str) {
         glass::invalidate(app.hwnd);
     }
     let _ = std::fs::write(format!("{}\\empty_snapshot_report.txt", dir), report);
+}
+
+/// v0.11 极简 UI 专项离屏快照（QINGTIE_SNAPSHOT_LEGACY_DIR）：
+/// 仅用 ShowWindow(SW_SHOWNOACTIVATE) + 投递消息 + BitBlt 验证极简 UI 渲染与风格切换命中，
+/// 不抢鼠标键盘、不抢前台焦点、不污染真实剪贴板历史；结束后还原 config.json。
+#[cfg(target_os = "windows")]
+unsafe fn snapshot_legacy_run(app: &mut App, dir: &str) {
+    for id in [TIMER_STATUS, TIMER_EDGE, TIMER_TIP] {
+        let _ = KillTimer(Some(app.hwnd), id);
+    }
+    let cfg_path = app.store.data_dir.join("config.json");
+    let original_cfg = std::fs::read(&cfg_path).ok();
+    app.config.ui_style = model::UI_STYLE_LEGACY;
+    app.config.window_mode = 0;
+    app.config.panel_cols = 1;
+    app.config.panel_density = 0;
+    app.config.panel_ext = false;
+    app.config.panel_w = 0;
+    app.config.panel_h = 0;
+    app.sidebar_pinned = false;
+    app.filter = 0;
+    app.query.clear();
+    let mut report = String::new();
+
+    let sc = app.scale;
+    let margin = ui::px(24.0, sc).max(16);
+    let (dis_l, _dis_t, dis_r, _dis_b) = app.monitor_work_rect();
+    // 供快照使用的示例列表（直接放在内存里，不改磁盘历史）
+    if app.store.entries.is_empty() {
+        let now = model::now_ms();
+        let mk = |id: u64, kind: &str, text: &str| -> model::Entry {
+            serde_json::from_str(&format!(
+                r#"{{"id":{id},"kind":"{kind}","text":"{text}","app":"终端","tags":[],"sensitive":[],"created_at":{now}}}"#
+            ))
+            .unwrap()
+        };
+        app.store.entries = vec![
+            mk(5, "text", "ORIGINAL"),
+            mk(4, "text", "https://example.com/release"),
+            mk(3, "text", "验证码 483920，5 分钟内有效"),
+            mk(2, "text", "明天上午十点开会改到下午两点"),
+            mk(1, "file", "报告_2026.pdf"),
+        ];
+    }
+
+    // 主浮窗浅色 / 深色
+    for dark in [false, true] {
+        let theme = if dark { Theme::dark() } else { Theme::light() };
+        let ltheme = if dark {
+            legacy::ui::Theme::dark()
+        } else {
+            legacy::ui::Theme::light()
+        };
+        app.theme = theme;
+        app.legacy_theme = ltheme;
+        app.refresh_legacy_brushes();
+        app.refresh_list();
+        let (pw, ph) = app.panel_dimensions(app.filtered.len());
+        let tx = (dis_r - pw - 120).max(dis_l);
+        let ty = 160;
+        let _ = SetWindowPos(app.hwnd, None, tx, ty, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+        app.client_w = pw;
+        app.client_h = ph;
+        app.rows_visible = uistyle::Ui::of(app).rows_for_view(app, pw, ph);
+        apply_panel_region(app, pw, ph);
+        let _ = ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
+        let _ = InvalidateRect(Some(app.hwnd), None, false);
+        let _ = UpdateWindow(app.hwnd);
+        snap_pump(120);
+        let name = if dark {
+            "v011_panel_dark.png"
+        } else {
+            "v011_panel_light.png"
+        };
+        snap_window(app.hwnd, &format!("{}\\{}", dir, name), margin);
+        report.push_str(&format!("{name}: client={pw}x{ph} filtered={}\n", app.filtered.len()));
+        let _ = ShowWindow(app.hwnd, SW_HIDE);
+    }
+
+    // 设置窗浅色 + 界面风格分段端到端点击验证
+    app.theme = Theme::light();
+    app.legacy_theme = legacy::ui::Theme::light();
+    app.refresh_legacy_brushes();
+    app.settings_hwnd = uistyle::settings_create_window(app as *mut App);
+    if !app.settings_hwnd.0.is_null() {
+        let (lw, lh) = legacy::settings::initial_size(1200.0, 900.0, 0, 0);
+        let sw = ui::px(lw, sc);
+        let sh = ui::px(lh, sc);
+        let sx = dis_l + ((dis_r - dis_l - sw) / 2).max(0);
+        let sy = _dis_t + ((_dis_b - _dis_t - sh) / 2).max(0);
+        app.settings_group = 0;
+        app.settings_scroll = 0;
+        let _ = SetWindowPos(app.settings_hwnd, Some(HWND_TOPMOST), sx, sy, sw, sh, SWP_NOACTIVATE);
+        let _ = ShowWindow(app.settings_hwnd, SW_SHOWNOACTIVATE);
+        uistyle::settings_invalidate(app);
+        snap_pump(160);
+        snap_window(app.settings_hwnd, &format!("{}\\v011_settings_light.png", dir), margin);
+
+        let mut cr = RECT::default();
+        let _ = GetClientRect(app.settings_hwnd, &mut cr);
+        let lay = legacy::settings::layout(cr.right, cr.bottom, sc, 0, 0);
+        // 点击「苹果风」段：命中表 -> config 持久化 -> WM_APPLY_UI_STYLE -> 重建设置窗
+        let cx = (lay.seg_style[0].left + lay.seg_style[0].right) / 2;
+        let cy = (lay.seg_style[0].top + lay.seg_style[0].bottom) / 2;
+        let lp = (((cy as u32) & 0xFFFF) << 16) | ((cx as u32) & 0xFFFF);
+        let _ = PostMessageW(Some(app.settings_hwnd), WM_LBUTTONDOWN, WPARAM(1), LPARAM(lp as isize));
+        let _ = PostMessageW(Some(app.settings_hwnd), WM_LBUTTONUP, WPARAM(0), LPARAM(lp as isize));
+        snap_pump(220);
+        report.push_str(&format!(
+            "click_apple_seg: ui_style={} settings_class_switched={}\n",
+            app.config.ui_style,
+            !app.settings_hwnd.0.is_null()
+        ));
+        // 再点「极简」段切回 0.11
+        if !app.settings_hwnd.0.is_null() {
+            let mut cr = RECT::default();
+            let _ = GetClientRect(app.settings_hwnd, &mut cr);
+            let lay = settings::layout(cr.right, cr.bottom, sc, 0, 0);
+            let cx = (lay.seg_style[1].left + lay.seg_style[1].right) / 2;
+            let cy = (lay.seg_style[1].top + lay.seg_style[1].bottom) / 2;
+            let lp = (((cy as u32) & 0xFFFF) << 16) | ((cx as u32) & 0xFFFF);
+            let _ = PostMessageW(Some(app.settings_hwnd), WM_LBUTTONDOWN, WPARAM(1), LPARAM(lp as isize));
+            let _ = PostMessageW(Some(app.settings_hwnd), WM_LBUTTONUP, WPARAM(0), LPARAM(lp as isize));
+            snap_pump(220);
+            report.push_str(&format!("click_legacy_seg: ui_style={}\n", app.config.ui_style));
+        }
+        let _ = ShowWindow(app.settings_hwnd, SW_HIDE);
+    }
+    let _ = std::fs::write(format!("{}\\legacy_snapshot_report.txt", dir), report);
+    // 快照模式不改动用户真实配置
+    if let Some(bytes) = original_cfg {
+        let _ = std::fs::write(&cfg_path, bytes);
+    } else {
+        let _ = std::fs::remove_file(&cfg_path);
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
